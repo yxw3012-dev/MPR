@@ -2,7 +2,7 @@ name: MPR Windows APK
 
 on:
   push:
-    branches: [main, ci/android-windows-wireless]
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
@@ -23,10 +23,10 @@ jobs:
     name: Windows environment, JVM tests and arm64 APK
     if: >-
       github.repository_id == '1471482999' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/android-windows-wireless') &&
+      github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      (github.event_name == 'workflow_dispatch' || vars.MPR_WINDOWS_CI_ENABLED == 'true' || github.ref == 'refs/heads/ci/android-windows-wireless')
+      (github.event_name == 'workflow_dispatch' || vars.MPR_WINDOWS_CI_ENABLED == 'true')
     runs-on: mpr-windows-android
     timeout-minutes: 60
     defaults:

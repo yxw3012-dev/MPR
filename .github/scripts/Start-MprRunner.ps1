@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$MprWorkspace,
     [string]$GradleLauncher,
     [uri]$Proxy,
+    [switch]$DirectArtifactStorage,
     [switch]$Offline
 )
 . (Join-Path $PSScriptRoot 'MprAndroid.ps1')
@@ -34,11 +35,17 @@ if ($Proxy) {
     $env:MPR_GRADLE_PROXY_HOST = $Proxy.DnsSafeHost
     $env:MPR_GRADLE_PROXY_PORT = [string]$Proxy.Port
 }
+if ($DirectArtifactStorage) {
+    $env:NO_PROXY = (@($env:NO_PROXY -split ',') + '.blob.core.windows.net' | Where-Object { $_ } | Select-Object -Unique) -join ','
+}
 $env:MPR_GRADLE = $GradleLauncher
 $env:MPR_NATIVE_DIR = Join-Path $workspace 'work/native-prebuilt'
 $env:MPR_AAR_DIR = Join-Path $workspace "$MprHostPath/app/libs"
 $env:MPR_SOURCE_ARCHIVE = Join-Path $workspace "$MprHostPath/app/src/mediaSpace/assets/legal/MPR-source.zip"
 $env:MPR_GRADLE_OFFLINE = if ($Offline) { '1' } else { '0' }
+if (!$env:MPR_DEVICE_REPORT_ROOT) {
+    $env:MPR_DEVICE_REPORT_ROOT = Join-Path $workspace 'outputs/mpr-automation/pkt110'
+}
 $pwshDirectory = Split-Path -Parent (Get-Process -Id $PID).Path
 $env:PATH = "$pwshDirectory;$(Join-Path $env:ANDROID_HOME 'platform-tools');$env:PATH"
 

@@ -6,8 +6,8 @@
 
 - Android 宿主：work/source/Mpv-infinity-2.1.5
 - 前端：work/development/MediaSpace-Prototype，通过 integration-ui 接入宿主。
-- 日常开发使用 GitHub 分支和 Pull Request。推送 `main`、提交 PR 或手动运行 `Android checks` 后，GitHub Actions 编译 MPR 并运行 JVM 单元测试。测试报告可在运行页面下载。
-- 日常检查只生成测试报告。需要验证原生播放、手势或其他设备行为时，再明确安排真机验收。
+- 日常开发使用 GitHub 分支和 Pull Request。`Android checks` 执行 Android Lint 和 JVM 单元测试，并提供报告。受信任的 Windows Runner 通过 `MPR Windows APK` 生成测试包。通过 `MPR deploy to PKT110` 手动授权无线覆盖安装。
+- Runner 配置、无线配对、APK 获取、测试范围和排查方法见 [Android 自动化开发与部署](docs/android-automation.md)。
 - 需要交付 APK 时，可在本机用项目根目录的 `build-mpr.ps1 -Offline` 构建。原签名密钥、本机 SDK、工具链和交付产物在电脑上保留。Actions 按校验值从上游取得编译依赖。
 - 真机覆盖安装保留数据。按项目约定，不在电脑上备份手机数据，不卸载或清空应用。
 
