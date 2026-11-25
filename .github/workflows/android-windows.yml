@@ -1,0 +1,77 @@
+name: MPR Windows APK
+
+on:
+  push:
+    branches: [main, ci/android-windows-wireless]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Validate the runner or build a test APK'
+        type: choice
+        options: [validate, build]
+        default: validate
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mpr-windows-apk
+  cancel-in-progress: false
+
+jobs:
+  android-windows:
+    name: Windows environment, JVM tests and arm64 APK
+    if: >-
+      github.repository_id == '1471482999' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/android-windows-wireless') &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      (github.event_name == 'workflow_dispatch' || vars.MPR_WINDOWS_CI_ENABLED == 'true' || github.ref == 'refs/heads/ci/android-windows-wireless')
+    runs-on: mpr-windows-android
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      MPR_JOB_DIR: ${{ runner.temp }}/mpr-build-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify the interactive Windows environment
+        run: ./.github/scripts/Invoke-MprWindowsBuild.ps1 -Mode Validate
+
+      - name: Run Windows JVM tests
+        if: github.event_name == 'push' || inputs.mode == 'build'
+        run: ./.github/scripts/Invoke-MprWindowsBuild.ps1 -Mode Test -OutputDirectory $env:MPR_JOB_DIR
+
+      - name: Assemble and verify test APK
+        if: github.event_name == 'push' || inputs.mode == 'build'
+        run: ./.github/scripts/Invoke-MprWindowsBuild.ps1 -Mode Package -OutputDirectory $env:MPR_JOB_DIR
+
+      - name: Upload test APK and build metadata
+        if: github.event_name == 'push' || inputs.mode == 'build'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mpr-test-apk-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ env.MPR_JOB_DIR }}/artifact/
+          if-no-files-found: error
+          archive: true
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload Windows JVM reports
+        if: ${{ !cancelled() && (github.event_name == 'push' || inputs.mode == 'build') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mpr-windows-jvm-reports-${{ github.run_attempt }}
+          path: |
+            work/source/Mpv-infinity-2.1.5/app/build/reports/tests/testStandardMediaSpaceUnitTest/
+            work/source/Mpv-infinity-2.1.5/app/build/test-results/testStandardMediaSpaceUnitTest/TEST-*.xml
+            work/source/Mpv-infinity-2.1.5/subtitle-libass/build/reports/tests/testDebugUnitTest/
+            work/source/Mpv-infinity-2.1.5/subtitle-libass/build/test-results/testDebugUnitTest/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 14
