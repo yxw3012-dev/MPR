@@ -1,0 +1,421 @@
+package app.infinity.mpvz.integration
+
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import app.infinity.mpvz.database.repository.PlaylistRepository
+import app.infinity.mpvz.domain.download.AppDownloadManager
+import app.infinity.mpvz.music.*
+import com.mediaspace.prototype.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.koin.core.component.KoinComponent
+import org.koin.core.component.inject
+import java.util.UUID
+
+class ConnectedOnlineRepository private constructor(private val app:Context,private val restored:OnlineStartupState?=null):OnlineBackend,KoinComponent {
+  private data class OnlineStartupState(val json:JSONObject,val artwork:Map<String,String?>)
+  companion object {
+    @Volatile private var instance:ConnectedOnlineRepository?=null
+    fun get(context:Context)=instance?:synchronized(this){instance?:ConnectedOnlineRepository(context.applicationContext).also{instance=it}}
+    suspend fun prepare(context:Context):ConnectedOnlineRepository {
+      instance?.let{return it}
+      val saved=withContext(Dispatchers.IO){ run {
+        OnlineMusic.get(context)
+        val json=runCatching{JSONObject(context.getSharedPreferences("mediaspace_online_v1",0).getString("state","{}")!!)}.getOrDefault(JSONObject())
+        val covers=mutableMapOf<String,String?>()
+        json.optJSONArray("remoteEntities")?.let{rows->repeat(rows.length()){i->val cover=rows.getJSONObject(i).optString("cover");covers[cover]=MusicArtworkStore.cached(context,cover)?.absolutePath}}
+        OnlineStartupState(json,covers)
+      } }
+      return withContext(Dispatchers.Main.immediate){ run { instance?:synchronized(this@Companion){instance?:ConnectedOnlineRepository(context.applicationContext,saved).also{instance=it}} } }
+    }
+    val platforms=listOf("wy","tx","kg","kw","mg","bili")
+  }
+  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
+  private val repo=OnlineMusic.get(app)
+  private val audio=LocalAudioRepository.get(app)
+  private val playlists:PlaylistRepository by inject()
+  private val downloads:AppDownloadManager by inject()
+  private val prefs=app.getSharedPreferences("mediaspace_online_v1",0)
+  private val mutable=MutableStateFlow(OnlineSnapshot())
+  override val state=mutable.asStateFlow()
+  private val rawSongs=mutableMapOf<String,OnlineSong>()
+  private val rawEntities=mutableMapOf<String,PlatformCollection>()
+  private val remoteEntities=mutableMapOf<String,OnlineEntityData>()
+  private val localMembers=mutableMapOf<String,List<String>>()
+  private val localEntities=mutableMapOf<String,OnlineEntityData>()
+  private val savedEntities=mutableSetOf<String>()
+  private val cloudEntities=mutableSetOf<String>()
+  private val seededLikes=mutableSetOf<String>()
+  private var favoritePaths=emptySet<String>()
+  private val searchHistory=mutableMapOf<String,List<String>>()
+  private var searchPlatform=-1
+  private val ownerCache=OnlineOwnerCache()
+  private val activeOwners=platforms.indices.associateWith{owner(it)}.toMutableMap()
+  private val downloadOwners=mutableMapOf<String,String>()
+  private val recordedDownloads=mutableSetOf<Long>()
+  private val pendingDownloads=mutableMapOf<Long,OnlineDownloadData>()
+  private val pendingJobs=mutableMapOf<Long,Job>()
+  private val artworkJobs=mutableMapOf<String,Job>()
+  private val entityArtworkJobs=mutableMapOf<String,Job>()
+  private val artworkFailures=mutableMapOf<String,Long>()
+  private val artworkUpdates=kotlinx.coroutines.channels.Channel<OnlineTrackData>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+  private var pendingSequence=-1L
+  private var physicalDownloads=emptyList<OnlineDownloadData>()
+  private fun publishDownloads(){mutable.update{it.copy(downloads=(pendingDownloads.values+physicalDownloads).filter{row->visible(row.trackId)}.distinctBy{row->row.trackId})}}
+  private val pageJobs=mutableMapOf<String,Job>()
+  private val stores=mutableMapOf<String,PlatformPageStore>()
+  private val profileChecks=mutableMapOf<String,Long>()
+  private val candidates=mutableMapOf<String,MusicSourceCandidate>()
+  private var searchGeneration=0L
+  private var searchPage=0
+  private var searchJob:Job?=null
+  var loginLauncher:((Int,Boolean,(Boolean)->Unit)->Unit)?=null
+  private fun owner(p:Int):String {
+    val account=repo.accounts.value[platforms[p]]
+    return ownerCache.owner(p,account?.uid)
+  }
+  private fun prefix(p:Int)="online:${platforms[p]}:${owner(p)}:"
+  private fun historyKey()=if(searchPlatform<0)platforms.indices.joinToString("|"){prefix(it)} else prefix(searchPlatform)
+  private fun trackId(song:OnlineSong)=prefix(platforms.indexOf(song.platform))+song.kind+":"+song.id
+  private fun visible(id:String)=platforms.indices.any{id.startsWith(prefix(it))}
+  private fun safe(error:Throwable)=error.message?.takeIf{it.isNotBlank()&&!Regex("cookie|token|authorization",RegexOption.IGNORE_CASE).containsMatchIn(it)}?.replace(Regex("https?://[^\\s]+"),"[接口地址]")?.take(240)?:"在线请求失败，请稍后重试"
+  private fun fail(error:Throwable){mutable.update{it.copy(error=safe(error))}}
+  private fun perform(block:suspend ()->Unit){scope.launch{try{block()}catch(e:CancellationException){throw e}catch(e:Exception){fail(e)}}}
+  private fun persist(){
+    val json=JSONObject().put("schema",1).put("saved",JSONArray(savedEntities.toList())).put("cloudEntities",JSONArray(cloudEntities.toList())).put("seededLikes",JSONArray(seededLikes.toList()))
+      .put("entities",JSONArray(localEntities.values.map{e->JSONObject().put("id",e.id).put("platform",e.platform).put("name",e.name).put("kind",e.kind)}))
+      .put("remoteEntities",JSONArray(remoteEntities.values.map{e->JSONObject().put("id",e.id).put("platform",e.platform).put("name",e.name).put("subtitle",e.subtitle).put("kind",e.kind).put("owned",e.owned).put("native",rawEntities[e.id]?.id.orEmpty()).put("cover",rawEntities[e.id]?.cover.orEmpty())}))
+      .put("members",JSONObject().apply{localMembers.forEach{(id,members)->put(id,JSONArray(members))}})
+      .put("downloadOwners",JSONObject(downloadOwners.toMap())).put("recordedDownloads",JSONArray(recordedDownloads.toList()))
+      .put("searchHistory",JSONObject().apply{searchHistory.forEach{(key,rows)->put(key,JSONArray(rows))}})
+    prefs.edit().putString("state",json.toString()).apply()
+  }
+  init {
+    audio.artworkRecovery={path->
+      val track=audio.state.value.tracks.firstOrNull{it.artworkPath==path&&visible(it.id)}
+      val song=track?.let{rawSongs[it.id]?:repo.find(it.uri)}
+      val cover=song?.cover?.ifBlank{repo.normalize(song.platform,song.raw)?.cover.orEmpty()}.orEmpty()
+      val restored=if(cover.isNotBlank())MusicArtworkStore.resolve(app,cover)?.absolutePath else null
+      if(restored!=null&&track!=null&&visible(track.id)){
+        audio.stageOnlineTracks(listOf(track.copy(artworkPath=restored)))
+        mutable.update{s->s.tracks[track.id]?.let{value->s.copy(tracks=s.tracks+(track.id to value.copy(artwork=restored)))}?:s}
+        restored
+      }else null
+    }
+    scope.launch{
+      for(first in artworkUpdates){
+        delay(40)
+        val batch=linkedMapOf(first.id to first)
+        while(true){val next=artworkUpdates.tryReceive().getOrNull()?:break;batch[next.id]=next}
+        val current=batch.values.filter{visible(it.id)&&rawSongs.containsKey(it.id)}
+        if(current.isNotEmpty()){
+          mutable.update{it.copy(tracks=it.tracks+current.associateBy{track->track.id})}
+          audio.stageOnlineTracks(current.map{value->LocalAudioTrack(value.id,rawSongs.getValue(value.id).identity,value.title,value.artist,value.durationMs,value.artwork)})
+        }
+      }
+    }
+    runCatching{val json=restored?.json ?: JSONObject(prefs.getString("state","{}")!!) 
+      json.optJSONArray("saved")?.let{a->repeat(a.length()){savedEntities.add(a.getString(it))}}
+      json.optJSONArray("seededLikes")?.let{a->repeat(a.length()){seededLikes.add(a.getString(it))}}
+      json.optJSONArray("cloudEntities")?.let{a->repeat(a.length()){cloudEntities.add(a.getString(it))}}
+      json.optJSONArray("entities")?.let{a->repeat(a.length()){val e=a.getJSONObject(it);val value=OnlineEntityData(e.getString("id"),e.getInt("platform"),e.getString("name"),kind=e.optString("kind","playlist"),owned=true);localEntities[value.id]=value}}
+      json.optJSONArray("remoteEntities")?.let{a->repeat(a.length()){val e=a.getJSONObject(it);val value=OnlineEntityData(e.getString("id"),e.getInt("platform"),e.getString("name"),e.optString("subtitle"),e.optString("kind","playlist"),if(restored!=null)restored.artwork[e.optString("cover")] else MusicArtworkStore.cached(app,e.optString("cover"))?.absolutePath,e.optBoolean("owned"));remoteEntities[value.id]=value;rawEntities[value.id]=PlatformCollection(e.getString("native"),value.name,e.optString("cover"),value.subtitle,value.kind)}}
+      json.optJSONObject("members")?.let{o->o.keys().forEach{id->val a=o.getJSONArray(id);localMembers[id]=List(a.length()){a.getString(it)}}}
+      localEntities.keys.toList().forEach{id->localEntities[id]=localEntities.getValue(id).copy(subtitle="${localMembers[id].orEmpty().size} 首")}
+      json.optJSONObject("downloadOwners")?.let{o->o.keys().forEach{id->downloadOwners[id]=o.getString(id)}}
+      json.optJSONArray("recordedDownloads")?.let{a->repeat(a.length()){recordedDownloads.add(a.getLong(it))}}
+      json.optJSONObject("searchHistory")?.let{o->o.keys().forEach{key->val a=o.getJSONArray(key);searchHistory[key]=List(a.length()){a.getString(it)}}}
+    }
+    scope.launch{
+      var observedRevision=repo.platformAccountRevision.value
+      var firstAccountSnapshot=true
+      combine(repo.accounts,repo.platformAccountRevision){accounts,revision->accounts to revision}.collect{(accounts,revision)->
+      var contextChanged=observedRevision!=revision
+      observedRevision=revision
+      audio.state.value.queue.filter{it.startsWith("online:")&&!visible(it)}.map{it.substringBefore(":song:")+":"}.distinct().forEach(audio::dropOnlineContext)
+      platforms.indices.forEach{p->val current=owner(p);val previous=activeOwners.put(p,current);if(previous!=null&&previous!=current){
+        contextChanged=true
+        val oldPrefix="online:${platforms[p]}:$previous:"
+        audio.dropOnlineContext(oldPrefix)
+        artworkJobs.keys.filter{it.startsWith(oldPrefix)}.forEach{id->artworkJobs.remove(id)?.cancel()}
+        pendingDownloads.values.filter{it.trackId.startsWith(oldPrefix)}.map{it.id}.forEach{id->pendingJobs.remove(id)?.cancel();pendingDownloads.remove(id)}
+        downloads.downloads.value.filter{it.isActive&&downloadOwners[it.entity.sourceUrl?:it.entity.url]?.startsWith(oldPrefix)==true}.forEach{downloads.pause(it.id)}
+      }}
+      if(contextChanged){pageJobs.values.forEach{it.cancel()};pageJobs.clear();stores.clear();searchJob?.cancel();searchGeneration++}
+      mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,
+        accounts=platforms.take(3).map{p->accounts[p]?.let{OnlineAccountData(it.nickname,true,it.verified,MusicArtworkStore.cached(app,it.avatar)?.absolutePath)}?:OnlineAccountData()})}
+      platforms.take(3).forEachIndexed{p,key->accounts[key]?.takeIf{it.avatar.isNotBlank()}?.let{account->
+        val capturedOwner=owner(p)
+        scope.launch{
+          val url=account.avatar.let{if(it.startsWith("//"))"https:$it" else it}
+          val image=MusicArtworkStore.resolve(app,url)?.absolutePath
+          if(image!=null&&capturedOwner==owner(p)&&repo.accounts.value[key]?.avatar==account.avatar)mutable.update{s->
+            s.copy(accounts=s.accounts.mapIndexed{index,value->if(index==p)value.copy(avatar=image) else value})
+          }
+        }
+      }}
+      if(firstAccountSnapshot||contextChanged)stage(audio.state.value.tracks.filter{track->track.id.startsWith("online:")&&visible(track.id)}.mapNotNull{repo.find(it.uri)},fetchArtwork=false)
+      firstAccountSnapshot=false
+      publishDownloads()
+    }}
+    scope.launch{combine(repo.sources,repo.options){sources,options->sources to options}.collect{(sources,options)->
+      mutable.update{it.copy(sources=sources.map{s->OnlineSourceData(s.id,s.name,s.version,s.digest,s.origin,s.enabled,runCatching{s.requireAuthorization()}.isSuccess,s.authorization?.permissions?.publicInternet==true,s.authorization?.permissions?.insecureHttp==true,s.status)},fixedSource=options.lockedSource.takeIf{it.isNotBlank()})}
+    }}
+    scope.launch{playlists.observeAudioFavoritePaths().collect{paths->favoritePaths=paths.toSet();mutable.update{s->s.copy(favorites=s.tracks.keys.filter{it in favoritePaths}.toSet())}}}
+    scope.launch{downloads.downloads.collect{records->
+      val rows=records.filter{it.entity.isAudio&&downloadOwners[it.entity.sourceUrl?:it.entity.url]?.let(::visible)==true}
+      physicalDownloads=rows.map{d->OnlineDownloadData(d.id,downloadOwners[d.entity.sourceUrl?:d.entity.url]!!,d.status.name,d.entity.progress/100f,d.entity.failureReason)};publishDownloads()
+      rows.filter{it.isPlayable&&it.id !in recordedDownloads}.forEach{d->
+        val id=downloadOwners[d.entity.sourceUrl?:d.entity.url]!!;val song=rawSongs[id]
+        audio.registerDownloaded(d.id,d.file,song?.title?:d.displayTitle,song?.artist.orEmpty(),(song?.duration?:0)*1000L,mutable.value.tracks[id]?.artwork,song?.album)
+        recordedDownloads.add(d.id);persist()
+      }
+    }}
+  }
+  private suspend fun stage(songs:List<OnlineSong>,fetchArtwork:Boolean=true):List<String> {
+    if(songs.isEmpty())return emptyList()
+    val expected=songs.map{platforms.indexOf(it.platform)}.distinct().associateWith{owner(it)}
+    val prepared=songs.map{song->if(song.cover.isBlank())song.copy(cover=repo.normalize(song.platform,song.raw)?.cover.orEmpty()) else song}
+    val changedSongs=prepared.filter{rawSongs[trackId(it)]!=it}
+    if(changedSongs.isNotEmpty())repo.rememberSongs(changedSongs)
+    if(expected.any{(p,value)->owner(p)!=value})return emptyList()
+    val identified=prepared.map{song->trackId(song) to song}
+    val previousArtwork=audio.state.value.tracks.associate{it.id to it.artworkPath}+mutable.value.tracks.mapValues{it.value.artwork}
+    val artwork=withContext(Dispatchers.IO){identified.associate{(id,song)->id to
+      (previousArtwork[id]?.takeIf{rawSongs[id]?.cover==song.cover&&(!fetchArtwork||MusicArtworkCachePolicy.existing(it)!=null)}?:MusicArtworkStore.cached(app,song.cover)?.absolutePath
+        ?:if(!fetchArtwork)MusicArtworkStore.expectedPath(app,song.cover) else null)}}
+    if(expected.any{(p,value)->owner(p)!=value})return emptyList()
+    val values=identified.map{(id,song)->
+      if(rawSongs[id]?.cover!=song.cover){artworkJobs.remove(id)?.cancel();artworkFailures.remove(id)}
+      rawSongs[id]=song
+      OnlineTrackData(id,platforms.indexOf(song.platform),song.title,song.artist,song.duration*1000L,artwork[id],song.kind)}
+    mutable.update{val merged=it.tracks+values.associateBy{track->track.id};it.copy(tracks=merged,favorites=merged.keys.filter{key->key in favoritePaths}.toSet())}
+    audio.stageOnlineTracks(values.map{value->LocalAudioTrack(value.id,rawSongs.getValue(value.id).identity,value.title,value.artist,value.durationMs,value.artwork)})
+    values.forEach{value->val raw=rawSongs.getValue(value.id);if(fetchArtwork&&raw.cover.isNotBlank()&&value.artwork==null&&artworkJobs[value.id]?.isActive!=true&&artworkFailures[value.id]?.let{android.os.SystemClock.elapsedRealtime()-it<60_000}!=true){
+      artworkJobs[value.id]=scope.launch{
+        try{val path=MusicArtworkStore.resolve(app,raw.cover)?.absolutePath
+          if(path==null)artworkFailures[value.id]=android.os.SystemClock.elapsedRealtime()
+          else if(rawSongs[value.id]?.cover==raw.cover){artworkFailures.remove(value.id);artworkUpdates.send(value.copy(artwork=path))}
+        }catch(e:CancellationException){throw e}catch(_:Exception){artworkFailures[value.id]=android.os.SystemClock.elapsedRealtime()}
+        finally{artworkJobs.remove(value.id)}
+      }
+    }}
+    return values.map{it.id}
+  }
+  override suspend fun load(platform:Int,section:String,id:String,more:Boolean) {
+    if(platform !in 0..2){fail(IllegalStateException("当前平台未提供此内容接口"));return}
+    val key=onlinePageKey(platform,section,id)
+    if(id in localEntities){mutable.update{it.copy(pages=it.pages+(key to OnlinePageData(tracks=localMembers[id].orEmpty())))};return}
+    if(pageJobs[key]?.isActive==true)return
+    val capturedOwner=owner(platform)
+    val job=scope.launch{
+      try {
+        val rawId=rawEntities[id]?.id?:id
+        val accountRequired=section in listOf("daily","liked","my","sub","artists","albums","heartbeat")
+        val savedUid=repo.accounts.value[platforms[platform]]?.uid.orEmpty()
+        val accountOwner=if(savedUid.isNotBlank()&&repo.cookie(platforms[platform]).isNotBlank())"uid:$savedUid" else repo.platformCacheOwner(platforms[platform],accountRequired)
+        if(capturedOwner!=owner(platform))return@launch
+        val store=stores.getOrPut(key){repo.platformLists.store(PlatformCacheKey(platforms[platform],accountOwner,section,rawId),{page->repo.platformApi.load(platforms[platform],section,page,rawId)},::safe)}
+        store.restore()
+        publishPlatformPage(platform,section,key,capturedOwner,store.state.value)
+        try{repo.platformCacheOwner(platforms[platform],accountRequired)}catch(e:CancellationException){throw e}catch(e:Exception){
+          if(store.state.value.page>0||store.state.value.complete)return@launch
+          throw e
+        }
+        if(capturedOwner!=owner(platform))return@launch
+        val profileKey="${platforms[platform]}:$capturedOwner"
+        val checkedAt=android.os.SystemClock.elapsedRealtime()
+        if(section=="liked"&&!more&&profileChecks[profileKey]?.let{checkedAt-it<60_000}!=true){
+          profileChecks[profileKey]=checkedAt
+          scope.launch{try{repo.refreshAccount(platforms[platform])}catch(e:CancellationException){throw e}catch(_:Exception){}}
+        }
+        if(more)store.next()
+        else if(section in setOf("liked","my","sub","artists","albums","playlist","artist","album"))store.synchronize{publishPlatformPage(platform,section,key,capturedOwner,store.state.value)}
+        else store.open()
+        publishPlatformPage(platform,section,key,capturedOwner,store.state.value)
+      }catch(e:CancellationException){throw e}catch(e:Exception){if(capturedOwner==owner(platform))mutable.update{it.copy(pages=it.pages+(key to OnlinePageData(error=safe(e))),error=safe(e))}}
+    }
+    pageJobs[key]=job;job.join()
+  }
+  private suspend fun publishPlatformPage(platform:Int,section:String,key:String,capturedOwner:String,result:PlatformListState){
+    if(capturedOwner!=owner(platform))return
+    val previous=mutable.value.pages[key]
+    val previousEntityIds=previous?.entities.orEmpty().toSet()
+    val usable=result.initialized&&(result.page>0||result.complete)
+    val error=result.error.takeUnless{usable}
+    if(!result.initialized){mutable.update{it.copy(pages=it.pages+(key to (previous?:OnlinePageData()).copy(loading=result.loading,error=error)))};return}
+    val expectedTracks=result.songs.map(::trackId)
+    val expectedEntities=result.collections.map{prefix(platform)+it.kind+":"+it.id}
+    val same=previous!=null&&previous.tracks==expectedTracks&&previous.entities==expectedEntities&&result.songs.all{song->
+      val old=rawSongs[trackId(song)]
+      old!=null&&old.copy(raw=song.raw)==song&&trackId(song) in mutable.value.tracks
+    }&&result.collections.all{rawEntities[prefix(platform)+it.kind+":"+it.id]==it}
+    if(same){
+      if(result.songs.any{rawSongs[trackId(it)]!=it}){repo.rememberSongs(result.songs);result.songs.forEach{rawSongs[trackId(it)]=it}}
+      if(capturedOwner!=owner(platform))return
+      mutable.update{it.copy(pages=it.pages+(key to previous!!.copy(loading=false,more=result.more,error=error)))}
+      recoverEntityArtwork(expectedEntities)
+      val missing=result.songs.filter{song->mutable.value.tracks[trackId(song)]?.artwork.let{it==null||MusicArtworkCachePolicy.existing(it)==null}}
+      if(missing.isNotEmpty())stage(missing)
+      return
+    }
+    val changed=result.songs.filter{song->val old=rawSongs[trackId(song)];old!=song||trackId(song) !in mutable.value.tracks}
+    if(changed.isNotEmpty())stage(changed)
+    val tracks=expectedTracks
+    if(capturedOwner!=owner(platform))return
+    val entities=result.collections.map{item->val entityId=prefix(platform)+item.kind+":"+item.id;rawEntities[entityId]=item
+      OnlineEntityData(entityId,platform,item.title,item.subtitle,item.kind,MusicArtworkStore.cached(app,item.cover)?.absolutePath,section=="my")}
+    if(section in listOf("my","sub","artists","albums")){
+      val removed=previousEntityIds-entities.map{it.id}.toSet()
+      removed.filter{id->id in cloudEntities&&mutable.value.pages.filterKeys{it!=key}.values.none{id in it.entities}}.forEach{id->savedEntities.remove(id);cloudEntities.remove(id);remoteEntities.remove(id);rawEntities.remove(id)}
+      savedEntities.addAll(entities.map{it.id});cloudEntities.addAll(entities.map{it.id})
+    }
+    remoteEntities.putAll(entities.associateBy{it.id})
+    mutable.update{it.copy(entities=it.entities.filterKeys{id->id !in previousEntityIds||id in remoteEntities||id in localEntities}+entities.associateBy{e->e.id},savedEntities=savedEntities.filter(::visible).toSet(),pages=it.pages+(key to OnlinePageData(tracks,entities.map{e->e.id},result.loading&&!usable,result.more,error)))}
+    recoverEntityArtwork(expectedEntities)
+    error?.let{message->mutable.update{it.copy(error=message)}}
+    persist()
+  }
+  private fun recoverEntityArtwork(ids:List<String>){
+    ids.forEach{id->
+      val entity=mutable.value.entities[id]?:return@forEach
+      val cover=rawEntities[id]?.cover.orEmpty()
+      val now=android.os.SystemClock.elapsedRealtime()
+      if(cover.isBlank()||entityArtworkJobs[id]?.isActive==true||entity.artwork?.let{MusicArtworkCachePolicy.existing(it)}!=null||
+        artworkFailures[id]?.let{now-it<60_000}==true)return@forEach
+      entityArtworkJobs[id]=scope.launch{
+        try{
+          val path=MusicArtworkStore.resolve(app,cover)?.absolutePath
+          if(path==null)artworkFailures[id]=android.os.SystemClock.elapsedRealtime()
+          else if(visible(id)&&rawEntities[id]?.cover==cover){artworkFailures.remove(id);mutable.update{s->s.entities[id]?.let{current->s.copy(entities=s.entities+(id to current.copy(artwork=path)))}?:s}}
+        }catch(e:CancellationException){throw e}catch(_:Exception){artworkFailures[id]=android.os.SystemClock.elapsedRealtime()}
+        finally{entityArtworkJobs.remove(id)}
+      }
+    }
+  }
+  override suspend fun search(query:String,platform:Int,more:Boolean,contentType:String) {
+    searchPlatform=platform
+    searchJob?.cancel();val generation=++searchGeneration
+    if(query.isBlank()){mutable.update{it.copy(pages=it.pages-"search",searchHistory=searchHistory[historyKey()].orEmpty())};return}
+    val historyScope=historyKey()
+    val next=if(more)searchPage+1 else 1
+    val previous=if(more)state.value.pages["search"]?.tracks.orEmpty() else emptyList()
+    searchJob=scope.launch{
+      mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,loading=true)))}
+      try{val result=if(contentType=="mv")repo.platformApi.searchMvs(query,if(platform<0)"all" else platforms[platform],next)else repo.search(query,if(platform<0)"all" else platforms[platform],next)
+        if(generation!=searchGeneration||historyScope!=historyKey())return@launch
+
+        val tracks=stage(result.songs);if(generation!=searchGeneration||historyScope!=historyKey())return@launch
+        val entities=if(contentType=="mv")emptyList()else deriveEntities(result.songs)
+        searchHistory[historyScope]=(listOf(query.trim())+searchHistory[historyScope].orEmpty().filterNot{it==query.trim()}).take(20);persist()
+        searchPage=next;mutable.update{it.copy(searchHistory=searchHistory[historyScope].orEmpty(),entities=it.entities+entities.associateBy{entity->entity.id},pages=it.pages+("search" to OnlinePageData((previous+tracks).distinct(),((if(more)it.pages["search"]?.entities.orEmpty() else emptyList())+entities.map{e->e.id}).distinct(),more=result.hasMore)),error=if(contentType=="mv")null else repo.status.value.takeIf{message->message.isNotBlank()})}
+      }catch(e:CancellationException){throw e}catch(e:Exception){if(generation==searchGeneration)mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,error=safe(e))),error=safe(e))}}
+    };searchJob?.join()
+  }
+  private fun deriveEntities(songs:List<OnlineSong>):List<OnlineEntityData> {
+    val found=mutableListOf<OnlineEntityData>()
+    songs.forEach{song->val p=platforms.indexOf(song.platform)
+      val artists=(song.raw["singer"] as? JsonArray)?: (song.raw["ar"] as? JsonArray)?: (song.raw["artists"] as? JsonArray)
+      fun add(row:JsonObject,kind:String,fallback:String){
+        val id=PlatformContentCodec.id(row,"mid","id");if(id.isBlank())return
+        val title=PlatformContentCodec.text(row,"name","title").ifBlank{fallback}
+        val cover=PlatformContentCodec.text(row,"picUrl","cover").ifBlank{if(kind=="album")song.cover else ""}
+        val key=prefix(p)+kind+":"+id;rawEntities[key]=PlatformCollection(id,title,cover,kind=kind)
+        found.add(OnlineEntityData(key,p,title,song.artist,kind,MusicArtworkStore.cached(app,cover)?.absolutePath))
+      }
+      artists?.mapNotNull{it as? JsonObject}?.forEach{add(it,"artist",song.artist)}
+      ((song.raw["al"] as? JsonObject)?: (song.raw["album"] as? JsonObject))?.let{add(it,"album",song.album)}
+    }
+    return found.distinctBy{it.id}.also{entities->remoteEntities.putAll(entities.associateBy{it.id})}
+  }
+  override fun clearSearchHistory(){searchHistory.remove(historyKey());persist();mutable.update{it.copy(searchHistory=emptyList())}}
+  override fun heartbeat(platform:Int,enabled:Boolean){perform{
+    if(enabled){load(platform,"heartbeat");val ids=state.value.pages[onlinePageKey(platform,"heartbeat")]?.tracks.orEmpty();check(ids.isNotEmpty()){"平台没有返回心动歌单，请检查登录状态"};play(ids.first(),ids)}
+    mutable.update{it.copy(heartbeat=if(enabled)it.heartbeat+platform else it.heartbeat-platform)}
+  }}
+  override fun play(id:String,queue:List<String>){if(!visible(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};audio.play(id,queue.filter(::visible))}
+  override fun favorite(id:String){if(visible(id))audio.toggleFavorite(id)}
+  override fun saveEntity(id:String){perform{
+    require(visible(id)){"账号已变化，请重新打开列表"}
+    require(id !in cloudEntities){"当前平台接口未提供云端取消收藏，未修改平台数据"}
+    if(id in savedEntities)savedEntities.remove(id) else savedEntities.add(id)
+    persist();mutable.update{it.copy(savedEntities=savedEntities.filter(::visible).toSet())}
+  }}
+  override fun createPlaylist(platform:Int,name:String){perform{
+    require(name.isNotBlank());val id=prefix(platform)+"local:"+UUID.randomUUID()
+    val entity=OnlineEntityData(id,platform,name.trim().take(80),"0 首",owned=true)
+    localEntities[id]=entity;localMembers[id]=emptyList();savedEntities.add(id);persist()
+    mutable.update{it.copy(entities=it.entities+(id to entity),savedEntities=savedEntities.filter(::visible).toSet())}
+  }}
+  override fun addToPlaylist(entity:String,tracks:List<String>){perform{
+    require(entity in localEntities&&visible(entity)){"当前平台未提供此云端歌单的编辑接口，未修改平台数据"}
+    val platform=localEntities.getValue(entity).platform
+    val accepted=tracks.filter{it.startsWith(prefix(platform))&&!it.contains(":mv:")};require(accepted.isNotEmpty()){"请选择当前平台的歌曲"}
+    val previous=localMembers[entity].orEmpty();localMembers[entity]=(previous+accepted).distinct();persist()
+    val value=localEntities.getValue(entity).copy(subtitle="${localMembers.getValue(entity).size} 首");localEntities[entity]=value
+    mutable.update{it.copy(entities=it.entities+(entity to value),pages=it.pages+(onlinePageKey(platform,"playlist",entity) to OnlinePageData(localMembers.getValue(entity))))}
+    Toast.makeText(app,if(localMembers.getValue(entity).size>previous.size)"已添加到歌单" else "所选歌曲已在歌单中",Toast.LENGTH_SHORT).show()
+  }}
+  override fun removeEntities(ids:List<String>){perform{
+    require(ids.all{visible(it)&&it !in cloudEntities}){"当前平台未提供云端删除接口，未修改平台数据"}
+    ids.forEach{localEntities.remove(it);localMembers.remove(it);savedEntities.remove(it)};persist()
+    mutable.update{it.copy(entities=it.entities-ids.filter{key->key !in remoteEntities}.toSet(),savedEntities=savedEntities.filter(::visible).toSet())}
+  }}
+  override fun download(ids:List<String>){ids.distinct().forEach{id->
+    if(pendingDownloads.values.any{it.trackId==id&&it.status=="RESOLVING"})return@forEach
+    val ticket=pendingDownloads.values.firstOrNull{it.trackId==id}?.id?:pendingSequence--
+    pendingDownloads[ticket]=OnlineDownloadData(ticket,id,"RESOLVING",0f);publishDownloads()
+    pendingJobs[ticket]=scope.launch{
+      try {
+        require(visible(id));val song=rawSongs[id]?:error("歌曲信息失效，请重新打开列表");require(song.kind!="mv"){"MV暂不支持添加到音乐下载"}
+        val previous=downloadOwners[song.identity]
+        require(previous==null||previous==id){"其他账号已有这首歌曲的下载记录，请先处理原任务"}
+        downloadOwners[song.identity]=id;persist();val message=MusicUserActions.download(app,song)
+        downloads.downloads.value.firstOrNull{it.entity.sourceUrl==song.identity&&it.isPlayable}?.let{record->audio.registerDownloaded(record.id,record.file,song.title,song.artist,song.duration*1000L,state.value.tracks[id]?.artwork,song.album)}
+        pendingDownloads.remove(ticket);Toast.makeText(app,message,Toast.LENGTH_SHORT).show()
+      }catch(e:CancellationException){pendingDownloads.remove(ticket);throw e}catch(e:Exception){pendingDownloads[ticket]=OnlineDownloadData(ticket,id,"FAILED",0f,safe(e));fail(e)}
+      finally{pendingJobs.remove(ticket);publishDownloads()}
+    }
+  }}
+  override fun transfer(id:Long,action:String){
+    if(id<0){val row=pendingDownloads[id]?:return;if(action=="retry"||action=="resume")download(listOf(row.trackId)) else{pendingJobs.remove(id)?.cancel();pendingDownloads.remove(id);publishDownloads()};return}
+    val record=downloads.downloads.value.firstOrNull{it.id==id}?:return
+    when(action){"pause"->downloads.pause(id);"resume"->downloads.resume(id);"retry"->downloads.retry(id);"remove"->downloads.remove(record,deleteFile=false);"cancel"->downloads.cancel(id)}
+  }
+  override fun login(platform:Int,web:Boolean,onResult:(Boolean)->Unit){loginLauncher?.invoke(platform,web,onResult)?:onResult(false)}
+  override suspend fun refreshAccount(platform:Int){try{repo.refreshAccount(platforms[platform])}catch(e:CancellationException){throw e}catch(e:Exception){fail(e)}}
+  override suspend fun logout(platform:Int){try{repo.logout(platforms[platform])}catch(e:CancellationException){throw e}catch(e:Exception){fail(e)}}
+  override suspend fun previewSource(value:String,local:Boolean):OnlineSourcePreview {
+    val candidate=if(local)repo.prepareImportUri(Uri.parse(value)) else repo.prepareImportUrl(value)
+    candidates[candidate.id]=candidate
+    return candidate.presentation()
+  }
+  private fun MusicSourceCandidate.presentation()=OnlineSourcePreview(id,name,version,sha256,originalUrl.ifBlank{kind},sizeBytes,updateTargetId!=null)
+  override suspend fun sourceAction(action:String,id:String,digest:String,internet:Boolean,http:Boolean):OnlineSourcePreview? {
+    val source=repo.sources.value.firstOrNull{it.id==id}
+    when(action){
+      "install"->{repo.confirmInstall(id,digest);candidates.remove(id)}
+      "cancel"->{repo.cancelCandidate(id);candidates.remove(id)}
+      "enable"->repo.changeSource(id,enabled=true)
+      "disable"->repo.changeSource(id,enabled=false,unlockLockedSource=repo.options.value.lockedSource==id)
+      "up"->repo.changeSource(id,move=-1)
+      "down"->repo.changeSource(id,move=1)
+      "remove"->repo.deleteSource(id,unlockLockedSource=repo.options.value.lockedSource==id)
+      "revoke"->repo.revokeSourceAuthorization(id,unlockLockedSource=repo.options.value.lockedSource==id)
+      "fixed"->repo.patchOptions(MusicOptionsPatch(lockedSource=id))
+      "authorize"->{val candidate=repo.checkSource(requireNotNull(source));require(candidate.sha256==digest){"摘要已变化，请重新查看"};if(repo.options.value.lockedSource==id)repo.patchOptions(MusicOptionsPatch(lockedSource=""));repo.authorizeCandidate(candidate.id,digest,MusicSourcePermissions(internet,http))}
+      "update"->{val candidate=repo.update(requireNotNull(source));candidates[candidate.id]=candidate;return candidate.presentation()}
+      "activateUpdate"->{val candidate=candidates[id]?:error("更新预览已失效，请重新检查")
+        require(candidate.sha256==digest)
+        repo.activateUpdate(MusicSourceUpdateConfirmation(candidate.id,digest,requireNotNull(candidate.targetDigest),requireNotNull(candidate.targetVersionRevision),requireNotNull(candidate.targetGeneration),candidate.retrievalUrls,MusicSourcePermissions(internet,http)))
+        candidates.remove(id)
+      }
+    }
+    return null
+  }
+  override fun clearError(){mutable.update{it.copy(error=null)}}
+}

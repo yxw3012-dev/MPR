@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+package app.infinity.mpvz.music
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+val musicPlatforms = linkedMapOf("all" to "全部平台", "wy" to "网易云", "tx" to "QQ 音乐", "kg" to "酷狗", "kw" to "酷我", "mg" to "咪咕", "bili" to "哔哩哔哩")
+@Serializable data class OnlineSong(
+  val platform: String, val id: String, val title: String, val artist: String = "", val album: String = "",
+  val cover: String = "", val duration: Int = 0, val raw: JsonObject = JsonObject(emptyMap()), val kind:String="song",
+) { val key get() = "$platform:${if(kind=="mv")"mv:" else ""}$id"; val identity get() = "lxmusic://$platform/${android.net.Uri.encode(if(kind=="mv")"mv:$id" else id)}" }
+@Serializable data class MusicSource(
+  val id: String, val name: String, val version: String, val enabled: Boolean = true,
+  val origin: String = "", val updateUrl: String = "", val platforms: Map<String, List<String>> = emptyMap(),
+  val status: String = "待检测", val digest: String = "", val authorization: MusicSourceAuthorization? = null,
+  val versionedFile: Boolean = false, val versionRevision: Long = 0,
+  val confirmedUpdateUrl: String = "", val lastFetchedUrl: String = "",
+  val previousVersion: MusicSource? = null,
+)
+@Serializable data class MusicOptions(
+  val quality: String = "320k", val autoSwitch: Boolean = true, val downgrade: Boolean = true,
+  val crossPlatform: Boolean = true, val attempts: Int = 3, val timeoutSeconds: Int = 15, val lockedSource: String = "", val audioCacheMb: Int = 256,
+)
+@Serializable data class OnlineCollection(val song: OnlineSong, val favorite: Boolean = false, val lastPlayed: Long = 0)
+data class ResolvedMusic(val song: OnlineSong, val url: String, val source: String, val quality: String, val headers: Map<String,String> = emptyMap(),
+  val contextRevision: Long = -1, val sourceDigest: String = "", val expiresAtMillis: Long? = null,
+  val clipStartSeconds:Double?=null,val clipEndSeconds:Double?=null)
+data class MusicPage(val songs: List<OnlineSong>, val hasMore: Boolean)

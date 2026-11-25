@@ -1,0 +1,9 @@
+MPR P125 · 1.25-about-licenses
+修改记录更新于 2026-11-12
+
+MPR 基于 ZHINFINITY 维护的 Mpv-infinity 2.1.5 修改。原项目及其上游贡献者保有各自的版权，应用采用 AGPL-3.0-or-later。
+原项目 https://github.com/ZHINFINITY/Mpv-infinity/tree/v2.1.5
+
+MPR 的原创界面设计由本项目作者提供。主要修改包括音乐、相册与阅读界面、平台音乐和媒体库接入、设置页、启动动效及加载流程。P125 集中整理关于页许可材料，并加入应用源码导出。
+
+上游致谢与各组件的版权、许可文本见第三方版权与许可。

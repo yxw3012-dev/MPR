@@ -1,0 +1,10 @@
+Play/Pause artwork and motion: useAnimations
+Reference: https://useanimations.com/icons/play-pause
+Original composition: https://useanimations.com/icons/play-pause.json
+Bundled unchanged as res/raw/play_pause.json (32x32, 30fps, frames 0-8).
+License: useAnimations-MIT.txt in this directory.
+
+The native renderer reads the composition's original shape vertices, tangents,
+keyframes and easing. Only the icon color is adapted to white for the existing
+black playback button; its existing 24-unit glyph slot frames the artwork.
+This renderer is scoped to this bundled composition, not a general Lottie player.

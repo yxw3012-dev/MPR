@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_library_title">My videos</string>
+    <string name="private_library_add_video">Add video</string>
+    <string name="private_library_empty_message">Use Add video to import into private app storage. Originals remain in their current location. Uninstalling the app or clearing its data deletes private copies; export important videos first.</string>
+    <string name="private_library_import_result">Imported %1$d video(s); failed: %2$d. Original files are retained.</string>
+    <string name="private_library_import_cancelled">Import cancelled. Completed imports are retained.</string>
+    <string name="private_library_import_failed">Import failed. Original files are retained.</string>
+    <string name="private_library_new_folder">New folder</string>
+    <string name="private_library_folder_name">Folder name</string>
+    <string name="private_library_rename_folder">Rename folder</string>
+    <string name="private_library_delete_folder">Delete folder</string>
+    <string name="private_library_delete_folder_message">Videos in this folder will return to Unclassified. No video files will be deleted.</string>
+    <string name="private_library_unclassified">Unclassified</string>
+    <string name="private_library_all_videos">All videos</string>
+    <string name="private_library_move_to_folder">Move to folder</string>
+    <string name="private_library_folder_error">Could not save the change. Use a unique folder name of 1–80 characters.</string>
+    <string name="private_library_protection">Password protection</string>
+    <string name="private_library_protection_summary">Optionally require a PIN to open your private library.</string>
+    <string name="private_library_protection_off">Open the library directly. Files remain in private app storage.</string>
+    <string name="private_library_protection_on">Require a PIN or enabled biometrics when returning to the library.</string>
+    <string name="private_library_disable_protection">Turn off password protection</string>
+    <string name="private_library_disable_protection_message">Enter your current PIN. Private files will stay in the library.</string>
+    <string name="private_library_folders">Folders</string>
+    <string name="private_library_folder_count">%1$d videos</string>
+    <string name="private_library_folder_empty">No videos in this folder</string>
+    <string name="private_library_more">More options</string>
+</resources>
