@@ -1,0 +1,58 @@
+Platform integration references (private library V7)
+
+The static LX music SDK and its existing Apache-2.0 notice/license are distributed
+in this directory (NOTICE.txt and LX-LICENSE.txt). Platform UI is implemented
+using the application's existing Compose components, not copied from screenshots.
+
+Native protocol implementations were informed by these upstream sources:
+
+QQMusicApi by jsososo and contributors, GPL-3.0:
+https://github.com/jsososo/QQMusicApi
+routes/user.js, songlist.js, recommend.js
+Official QQ Music endpoint parameters and daily playlist HTML selectors.
+No Node server or dependency is embedded.
+GNU license text: https://www.gnu.org/licenses/gpl-3.0.txt
+This application is distributed under AGPL-3.0-or-later; its complete modified
+source is supplied alongside the APK.
+
+KuGouMusicApi by MakcRe and contributors, MIT:
+https://github.com/MakcRe/KuGouMusicApi
+module/user_playlist.js, everyday_recommend.js, playlist_track_all.js,
+module/login_cellphone.js, captcha_sent.js, user_detail.js,
+and the Android request-signing and account crypto protocols in util/request.js,
+util/crypto.js and util/helper.js. SMS requests require the user to press the
+verification-code button. No automatic login or verification bypass is included.
+Copyright (c) 2023 MakcRe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+yt-dlp Bilibili extractor contributors (Unlicense for the original project):
+https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/bilibili.py
+Reference for public search/view APIs, WBI permutation and separate DASH audio.
+This implementation contains no yt-dlp binary or Python runtime.
+https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE
+
+Account credentials stay in the existing encrypted music preferences and are
+not supplied to imported source scripts. User source scripts, account data,
+activation keys and cookies are not included in this distribution.
+
+Platform interfaces may change or require account verification. Only supported
+sections are exposed. No membership or content-access guarantees are made.
+
+V7.2: SMS requests use the certificate-valid HTTPS gateway with x-router login.user.kugou.com; certificate and hostname verification remain enabled.

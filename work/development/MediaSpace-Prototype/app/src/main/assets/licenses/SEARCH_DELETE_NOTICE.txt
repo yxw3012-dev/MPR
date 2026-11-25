@@ -1,0 +1,13 @@
+Search clear icon artwork and motion: useAnimations Delete
+Reference: https://useanimations.com/icons/delete
+Original composition: https://useanimations.com/icons/delete.json
+Bundled unchanged as res/raw/search_delete.json (32x32, 30fps, frames 0-36).
+License: useAnimations-MIT.txt in this directory.
+
+The native renderer reads the original two-layer paths, positions, rotations,
+scales, keyframes and easing. Visible stroke is adapted to a fine 1dp instead
+of the source 2-unit stroke. The artboard is framed in the 24dp search glyph
+slot with the existing 48dp touch target. Click erases right-to-left during the original leftward push and plays
+once; another click restarts playback. Closing the search resets the icon.
+This renderer is scoped to the bundled composition, not a general Lottie player.
+

@@ -1,0 +1,12 @@
+Cover flow motion reference:
+https://rn-carousel.dev/Examples/scenes/cover-flow
+
+Native Compose adaptation uses the reference's 62-degree Y tilt, 0.88 side scale,
+3.5-cover perspective, 0.6-cover movement and timing curve (0.25,1,0.5,1).
+Only the current cover remains visible at rest, per the user's requirements.
+
+ms_cover_diiv_source.jpg is the unchanged original 2000x2000 photo from the user's
+Figma design, image hash 0d46b607b53b367c681c3cb11c6aa32a4ce99c87, extracted from
+node I664:37549;246:1460. It replaces no song-list thumbnails.
+Reflections are rendered from each current source bitmap in the app, without
+modifying the bundled artwork or using the former sliced Figma animation.

@@ -1,0 +1,86 @@
+{
+  "utils/musicSdk/kw/musicSearch": {
+    "path": "utils\\musicSdk\\kw\\musicSearch.js",
+    "sha256": "3a2e0cf2dc8c779396f825ade373b381da77fb07741af281cd2360e54c55e81c"
+  },
+  "utils/musicSdk/kw/util": {
+    "path": "utils\\musicSdk\\kw\\util.js",
+    "sha256": "0db6b0889acf7cb2a7fb4dc31d0c127158458a2145b3ec6ea2df32a3def46ed6"
+  },
+  "utils/musicSdk/utils": {
+    "path": "utils\\musicSdk\\utils.js",
+    "sha256": "0b2b5679f38c94ee387b623e0e932f6ca9e788e3c7911dc671ed32a2a93392c7"
+  },
+  "utils/musicSdk/kg/musicSearch": {
+    "path": "utils\\musicSdk\\kg\\musicSearch.js",
+    "sha256": "b77232dfb2a02c79f0c88de6e491ac3bd8909b35a3ea86463a84fb900efa2bb8"
+  },
+  "utils/musicSdk/kg/quality_detail": {
+    "path": "utils\\musicSdk\\kg\\quality_detail.js",
+    "sha256": "2afc1d586a46c647425caec786853b438c7abf899ec445e1c7f9921d1479f79e"
+  },
+  "utils/musicSdk/options": {
+    "path": "utils\\musicSdk\\options.js",
+    "sha256": "3b0da3c01db16fda6897ad176ac89abcd4597c05ebadceaef94a2c9ae33bd194"
+  },
+  "utils/musicSdk/tx/musicSearch": {
+    "path": "utils\\musicSdk\\tx\\musicSearch.js",
+    "sha256": "37ff009912fbcec9df50109d258af974042db91d4955ad936bfa97665e99d980"
+  },
+  "utils/musicSdk/tx/utils/index": {
+    "path": "utils\\musicSdk\\tx\\utils\\index.js",
+    "sha256": "2e1c861af393d7cd0370bbd81f730d5c7bd621ee69ad8e7df1cb88d9bf1f55e7"
+  },
+  "utils/musicSdk/tx/utils/crypto": {
+    "path": "utils\\musicSdk\\tx\\utils\\crypto.js",
+    "sha256": "3ae41290aed4827d7d529ee814786df61afc73692ab27a6fea0663d097a02f93"
+  },
+  "utils/musicSdk/wy/musicSearch": {
+    "path": "utils\\musicSdk\\wy\\musicSearch.js",
+    "sha256": "eac1a3b40d9bdd7a16482aaf452c313f8005733fd1052121e72ee747d47fcaa4"
+  },
+  "utils/musicSdk/wy/utils/index": {
+    "path": "utils\\musicSdk\\wy\\utils\\index.js",
+    "sha256": "20e87e0e326ee890b770d528818e6cf9c348482f0014c8d68e08055313d3fc11"
+  },
+  "utils/musicSdk/wy/utils/crypto": {
+    "path": "utils\\musicSdk\\wy\\utils\\crypto.js",
+    "sha256": "50384595a1a7825dec742264b71866200606b447f5a4eaf4f8b4f4954cb359fa"
+  },
+  "utils/musicSdk/wy/musicDetail": {
+    "path": "utils\\musicSdk\\wy\\musicDetail.js",
+    "sha256": "235ded8844c2f6e2c435ac3b9212b09763836585cd36cca05255a896c1a0fe9e"
+  },
+  "utils/musicSdk/wy/quality_detail": {
+    "path": "utils\\musicSdk\\wy\\quality_detail.js",
+    "sha256": "7512936bf5e5a3cb1cfcab490a79f7d3f651e0d1e9cca42db6cf1fb5a335014d"
+  },
+  "utils/musicSdk/mg/musicSearch": {
+    "path": "utils\\musicSdk\\mg\\musicSearch.js",
+    "sha256": "0e65f28fb9ff0f400e250318bad083c9dca80dd61ce5893616aff091556078aa"
+  },
+  "utils/musicSdk/wy/lyric": {
+    "path": "utils\\musicSdk\\wy\\lyric.js",
+    "sha256": "74721d560435227ccd269af2f98b27ad96d54e29f59a823c7fc8c4e77c2c8554"
+  },
+  "utils/musicSdk/tx/lyric": {
+    "path": "utils\\musicSdk\\tx\\lyric.js",
+    "sha256": "1471c3fd481aedb825551c27cb1107257442b244a92ad7c39f537dda87865211"
+  },
+  "utils/musicSdk/wy/user": {
+    "path": "utils\\musicSdk\\wy\\user.js",
+    "sha256": "9b0dc7a72f1910f98979520cb1632e6649b0515450e1aad945dedeac539dde8c"
+  },
+  "utils/musicSdk/wy/api-cookie": {
+    "path": "utils\\musicSdk\\wy\\api-cookie.js",
+    "sha256": "54e51cc1c98a2866f42b3722432dcbf7c1d7512004ea2f14758910e0e31e58e2"
+  },
+  "utils/musicSdk/wy/songList": {
+    "path": "utils\\musicSdk\\wy\\songList.js",
+    "sha256": "66331c32a2ea845eddd560240edeac366feb8ed4351b49877544a3b57570fabb"
+  },
+  "utils/musicSdk/wy/dailyRec": {
+    "path": "utils\\musicSdk\\wy\\dailyRec.js",
+    "sha256": "bd5e502fc80e7af79fa0d13008538c9e5a8641bfe35c6ff26132db89d2565d32"
+  }
+}

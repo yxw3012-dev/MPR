@@ -1,0 +1,9 @@
+原生组件与素材来源
+
+两个 AAR 的 Git blob 与上游 Mpv-infinity v2.1.5 核对一致。libqjs.so、libytdl.so、libmedia3_subtitle_libass.so 取自该版本 arm64 发布包，三者的 SHA-256 均已核对。
+上游源码 https://github.com/ZHINFINITY/Mpv-infinity/tree/v2.1.5
+上游发布 https://github.com/ZHINFINITY/Mpv-infinity/releases/tag/v2.1.5
+
+源码包附带该标签的原生 C/C++ 源文件、构建脚本、下载位置与校验值。预编译 mpvlib、FFmpeg、QuickJS AAR 及静态链接依赖的完整对应源码和精确构建配置仍待确认。上游发布文件的哈希证明二进制来源，完整源码核对仍需对应的构建材料。
+
+原创界面由本项目作者设计。内置照片、示例封面和社区爱心资源中的部分项目只有导入来源记录，再分发授权待确认。已注明许可证的字体、动画和库保留各自随附的许可与版权。
