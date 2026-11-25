@@ -55,6 +55,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mpr-jvm-only/app" "$RUNNER_TEMP/mpr-jvm-only/subtitle"
           gradle -p work/source/Mpv-infinity-2.1.5 :app:testStandardMediaSpaceUnitTest \
             "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-jvm-only" -PtargetAbi=arm64-v8a \
+            -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false \
             -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
 
       - name: Save test report
