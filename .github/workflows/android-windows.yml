@@ -32,14 +32,17 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    env:
-      MPR_JOB_DIR: ${{ runner.temp }}/mpr-build-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Set the job output directory
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP "mpr-build-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          "MPR_JOB_DIR=$directory" | Add-Content -LiteralPath $env:GITHUB_ENV
 
       - name: Verify the interactive Windows environment
         run: ./.github/scripts/Invoke-MprWindowsBuild.ps1 -Mode Validate
