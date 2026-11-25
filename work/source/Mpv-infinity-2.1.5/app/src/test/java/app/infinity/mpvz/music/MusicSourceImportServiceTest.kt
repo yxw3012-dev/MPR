@@ -210,10 +210,25 @@ class MusicSourceImportServiceTest {
     var captured:MusicScriptInvocation?=null
     val fixtureSource=testAuthorizedSource("fixture",script)
     val playback=MusicScriptExecutionGate({fixtureSource}) { captured=it;JsonPrimitive("fixture audio") }
-    val song=OnlineSong("wy","fixture","fixture",raw=buildJsonObject{put("songmid","fixture")})
+    val song = OnlineSong(
+      "wy", "fixture", "Fixture title", artist = "Fixture artist", album = "Fixture album",
+      cover = "https://fixture.invalid/cover.jpg", duration = 123,
+      raw = buildJsonObject { put("songmid", "fixture") },
+    )
     assertEquals("fixture audio",playback.installed("fixture",script,song,"320k",15,true).jsonPrimitive.content)
     assertEquals(script,captured!!.code);assertFalse(captured!!.sdkMode);assertEquals("",captured!!.cookie)
-    assertEquals("__resolveMusic(\"wy\",${song.raw},\"320k\")",captured!!.expression)
+    val expectedInput = buildJsonObject {
+      put("songmid", "fixture")
+      put("__msMusicItem", buildJsonObject {
+        put("id", song.id)
+        put("title", song.title)
+        put("artist", song.artist)
+        put("album", song.album)
+        put("artwork", song.cover)
+        put("duration", song.duration)
+      })
+    }
+    assertEquals("__resolveMusic(\"wy\",$expectedInput,\"320k\")", captured!!.expression)
     assertTrue(captured!!.playback)
   }
 
