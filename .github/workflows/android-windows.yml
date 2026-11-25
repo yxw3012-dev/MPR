@@ -78,3 +78,9 @@ jobs:
             work/source/Mpv-infinity-2.1.5/subtitle-libass/build/test-results/testDebugUnitTest/TEST-*.xml
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Remove the temporary test key
+        if: ${{ !cancelled() && env.MPR_JOB_DIR != '' }}
+        run: |
+          $key = Join-Path $env:MPR_JOB_DIR 'temporary-ci.keystore'
+          if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key }

@@ -7,15 +7,20 @@ param(
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $hostDirectory = Join-Path $root $MprHostPath
 $tools = Get-MprAndroidTools
+if (!$env:MPR_AAR_DIR -or !$env:MPR_NATIVE_DIR) { throw 'Set MPR_AAR_DIR and MPR_NATIVE_DIR in the runner shell.' }
+$mediaInput = Join-Path (Split-Path -Parent $env:MPR_AAR_DIR) 'src/main'
 $inputs = @(
-    @{ Root = $env:MPR_AAR_DIR; Path = 'mpvlib.aar'; Sha = 'ec92e628586ebdc854bee571600ee43e8b41a89801dd539a6064bd4e74fbaa85' }
-    @{ Root = $env:MPR_AAR_DIR; Path = 'quickjs-kt-android-1.0.5-nuvio.aar'; Sha = '7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab' }
+    @{ Root = $env:MPR_AAR_DIR; Path = 'mpvlib.aar'; Checkout = 'app/libs/mpvlib.aar'; Sha = 'ec92e628586ebdc854bee571600ee43e8b41a89801dd539a6064bd4e74fbaa85' }
+    @{ Root = $env:MPR_AAR_DIR; Path = 'quickjs-kt-android-1.0.5-nuvio.aar'; Checkout = 'app/libs/quickjs-kt-android-1.0.5-nuvio.aar'; Sha = '7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab' }
     @{ Root = $env:MPR_NATIVE_DIR; Path = 'app/arm64-v8a/libqjs.so'; Sha = '84ef6d016d73e31e373fd279c1cf0056f7f7179d0a4c90c3e4d6781025664bea' }
     @{ Root = $env:MPR_NATIVE_DIR; Path = 'app/arm64-v8a/libytdl.so'; Sha = 'ad49a97a2d48ddd472d388722719e1d216d521642ea8f1e4c19fd11f81b66abc' }
     @{ Root = $env:MPR_NATIVE_DIR; Path = 'subtitle/arm64-v8a/libmedia3_subtitle_libass.so'; Sha = '05f09f68e5943b42b875717223f6632067137169f50e3e1c09afe9ab70216725' }
+    @{ Root = $mediaInput; Path = 'jniLibs/arm64-v8a/libffmpeg_exec.so'; Checkout = 'app/src/main/jniLibs/arm64-v8a/libffmpeg_exec.so'; Sha = '9085507b0dc32643b4d6d084a7e7d3469ef17907a7ba15c22d3997ed09c932aa' }
+    @{ Root = $mediaInput; Path = 'jniLibs/arm64-v8a/libffprobe_exec.so'; Checkout = 'app/src/main/jniLibs/arm64-v8a/libffprobe_exec.so'; Sha = 'd8e929fcb2b3b5a1a7c8dc234f6d98834eaf8ff2ce408a85060a470b243e0bb5' }
+    @{ Root = $mediaInput; Path = 'jniLibs/arm64-v8a/libpython.so'; Checkout = 'app/src/main/jniLibs/arm64-v8a/libpython.so'; Sha = 'e41982d1d30ec6de8a2e71b4cb46d67849ee00e85a78685064a1573e2d610d90' }
+    @{ Root = $mediaInput; Path = 'assets/ytdl/python313.zip'; Checkout = 'app/src/main/assets/ytdl/python313.zip'; Sha = '70a211bcd992c9e82d44bf538033cb96c90ac5164b06dcc4db459c47ab3ca0a4' }
 )
 foreach ($inputFile in $inputs) {
-    if (!$inputFile.Root) { throw 'Set MPR_AAR_DIR and MPR_NATIVE_DIR in the runner shell.' }
     $path = Assert-MprFile (Join-Path $inputFile.Root $inputFile.Path) $inputFile.Path
     $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     if ($actual -ne $inputFile.Sha) { throw "SHA-256 mismatch for $($inputFile.Path)." }
@@ -43,11 +48,12 @@ $destination = (New-Item -Path $OutputDirectory -ItemType Directory -Force).Full
 $testKey = Join-Path $destination 'temporary-ci.keystore'
 if ($Mode -eq 'Test') {
     if (Test-Path -LiteralPath $testKey) { throw 'A previous CI keystore exists. Use a fresh output directory.' }
-    $libs = (New-Item -ItemType Directory -Path (Join-Path $hostDirectory 'app/libs') -Force).FullName
-    foreach ($file in @('mpvlib.aar', 'quickjs-kt-android-1.0.5-nuvio.aar')) {
-        $from = (Resolve-Path -LiteralPath (Join-Path $env:MPR_AAR_DIR $file)).Path
-        if ($from -eq (Join-Path $libs $file)) { throw 'Run CI in a separate checkout from the preserved input files.' }
-        Copy-Item -LiteralPath $from -Destination (Join-Path $libs $file) -Force
+    foreach ($inputFile in $inputs | Where-Object { $_.ContainsKey('Checkout') }) {
+        $from = (Resolve-Path -LiteralPath (Join-Path $inputFile.Root $inputFile.Path)).Path
+        $target = Join-Path $hostDirectory $inputFile.Checkout
+        if ($from -eq $target) { throw 'Run CI in a separate checkout from the preserved input files.' }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+        Copy-Item -LiteralPath $from -Destination $target -Force
     }
     $asset = Join-Path $hostDirectory 'app/src/mediaSpace/assets/legal/MPR-source.zip'
     if ($sourceArchive -eq $asset) { throw 'Run CI in a separate checkout from the preserved source archive.' }
@@ -79,10 +85,13 @@ try {
 
     $zip = [IO.Compression.ZipFile]::OpenRead($apk)
     try {
-        foreach ($library in @('libmpv.so', 'libqjs.so', 'libytdl.so', 'libmedia3_subtitle_libass.so')) {
+        foreach ($library in @('libmpv.so', 'libqjs.so', 'libytdl.so', 'libmedia3_subtitle_libass.so',
+            'libffmpeg_exec.so', 'libffprobe_exec.so', 'libpython.so')) {
             if (!$zip.GetEntry("lib/$MprAbi/$library")) { throw "APK does not include $library." }
         }
-        if (!$zip.GetEntry('assets/legal/MPR-source.zip')) { throw 'Offline source export asset is missing.' }
+        foreach ($asset in @('assets/legal/MPR-source.zip', 'assets/ytdl/python313.zip')) {
+            if (!$zip.GetEntry($asset)) { throw "APK does not include $asset." }
+        }
     } finally {
         $zip.Dispose()
     }

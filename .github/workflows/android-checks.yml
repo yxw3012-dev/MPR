@@ -85,18 +85,7 @@ jobs:
             -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2 --stacktrace
           report=work/source/Mpv-infinity-2.1.5/app/build/reports/lint-results-standardMediaSpace.xml
           test -s "$report"
-          python3 - "$report" <<'PY'
-          import os
-          import sys
-          import xml.etree.ElementTree as ET
-
-          issues = ET.parse(sys.argv[1]).findall('issue')
-          errors = [issue for issue in issues if issue.get('severity') in ('Error', 'Fatal')]
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-              print(f'Android lint: {len(issues)} findings, {len(errors)} errors or fatal findings. See the XML/HTML report.', file=summary)
-          if any(issue.get('id') == 'LintError' for issue in issues):
-              sys.exit('Android lint could not complete analysis. See the report and step log.')
-          PY
+          python3 .github/scripts/check-android-lint.py "$report" .github/lint/p158-error-counts.json
 
       - name: Save JVM and lint reports
         if: ${{ !cancelled() }}
