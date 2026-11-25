@@ -1,0 +1,419 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+package app.infinity.mpvz.ui.preferences
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.rememberNavBackStack
+import app.infinity.mpvz.R
+import app.infinity.mpvz.presentation.Screen
+import app.infinity.mpvz.ui.icons.AppIcon
+import app.infinity.mpvz.ui.icons.Icon
+import app.infinity.mpvz.ui.icons.Icons
+import app.infinity.mpvz.ui.utils.LocalBackStack
+import app.infinity.mpvz.ui.utils.LocalShowSettingsBackArrow
+import kotlinx.serialization.Serializable
+
+internal data class SettingsDestination(
+  val title: String,
+  val summary: String,
+  val icon: AppIcon,
+  val screen: Screen,
+)
+
+internal data class SettingsSection(
+  val title: String,
+  val tint: Color,
+  val items: List<SettingsDestination>,
+)
+
+@Serializable
+object PreferencesScreen : Screen {
+  @OptIn(ExperimentalMaterial3Api::class)
+  @Composable
+  override fun Content() {
+    val backstack = LocalBackStack.current
+    val colorScheme = MaterialTheme.colorScheme
+    val sections = settingsSections()
+
+    val configuration = LocalConfiguration.current
+    val isTablet = configuration.smallestScreenWidthDp >= 600
+
+    var selectedScreen by remember { mutableStateOf<Screen>(AppearancePreferencesScreen) }
+
+    if (isTablet) {
+      Row(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.weight(0.4f)) {
+          SettingsPane(
+            sections = sections,
+            selectedScreen = selectedScreen,
+            onScreenSelected = { selectedScreen = it },
+          )
+        }
+        VerticalDivider(
+          modifier = Modifier.fillMaxHeight(),
+          color = colorScheme.outlineVariant.copy(alpha = 0.5f),
+          thickness = 1.dp,
+        )
+        Box(modifier = Modifier.weight(0.6f)) {
+          key(selectedScreen) {
+            @Suppress("UNCHECKED_CAST")
+            val detailBackstack = rememberNavBackStack(selectedScreen) as NavBackStack<Screen>
+            CompositionLocalProvider(
+              LocalBackStack provides detailBackstack,
+              LocalShowSettingsBackArrow provides (detailBackstack.size > 1),
+            ) {
+              val activeScreen = detailBackstack.lastOrNull() ?: selectedScreen
+              key(activeScreen) {
+                activeScreen.Content()
+              }
+            }
+          }
+        }
+      }
+    } else {
+      SettingsPane(
+        sections = sections,
+        selectedScreen = null,
+        onScreenSelected = { backstack.add(it) },
+      )
+    }
+  }
+
+  @OptIn(ExperimentalMaterial3Api::class)
+  @Composable
+  private fun SettingsPane(
+    sections: List<SettingsSection>,
+    selectedScreen: Screen?,
+    onScreenSelected: (Screen) -> Unit,
+  ) {
+    val backstack = LocalBackStack.current
+    val onBack = rememberSettingsBackAction()
+
+    Scaffold(
+      topBar = {
+        Row(
+          modifier = Modifier.fillMaxWidth().statusBarsPadding()
+            .padding(start = 8.dp, top = 4.dp, end = 24.dp, bottom = 8.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.RoundedFilled.ArrowBack, stringResource(R.string.back))
+          }
+          com.mediaspace.prototype.MprSettingsSearchEntry(
+            label = stringResource(R.string.settings_search_hint),
+            modifier = Modifier.weight(1f),
+          ) { backstack.add(SettingsSearchScreen) }
+        }
+      },
+    ) { padding ->
+      LazyColumn(
+        modifier =
+          Modifier
+            .fillMaxSize()
+            .padding(padding),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        item {
+          com.mediaspace.prototype.MprSettingsHeading()
+        }
+
+        itemsIndexed(sections, key = { _, section -> section.title }) { index, section ->
+          SettingsSectionBlock(
+            section = section,
+            index = index + 1,
+            selectedScreen = selectedScreen,
+            onItemClick = { destination -> onScreenSelected(destination.screen) },
+          )
+        }
+      }
+    }
+  }
+
+  @Composable
+  private fun settingsSections(): List<SettingsSection> {
+    val colorScheme = MaterialTheme.colorScheme
+    fun entry(title: String, summary: String, icon: AppIcon, screen: Screen) =
+      SettingsDestination(title, summary, icon, screen)
+    fun section(title: String, vararg entries: SettingsDestination) =
+      SettingsSection(title, colorScheme.onSurfaceVariant, entries.toList())
+    return listOfNotNull(
+      section("原生页面与播放器外观",
+        entry(stringResource(R.string.pref_appearance_title), stringResource(R.string.pref_appearance_summary),
+          Icons.RoundedFilled.Palette, AppearancePreferencesScreen),
+        *(if(app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION) emptyList<SettingsDestination>() else listOf(entry(stringResource(R.string.pref_section_app_language), "应用显示语言", Icons.RoundedFilled.Tune, AdvancedSettingsScreen(AdvancedSettingsSection.LANGUAGE)))).toTypedArray()),
+      section("模块设置", *moduleSettingsDestinations().toTypedArray()),
+      if(app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION)null else section("显示布局",
+        entry("显示布局", "统一使用网格或列表", Icons.RoundedFilled.GridView,
+          app.infinity.mpvz.ui.library.LibraryDisplaySettings())),
+      section("播放器音频与输出",
+        entry(stringResource(settingsAudioTitle), stringResource(settingsAudioSummary),
+          Icons.RoundedFilled.VolumeUp, AudioPreferencesScreen)),
+      section("存储与安全",
+        entry("存储与安全", "播放器资源位置与私密库保护", Icons.RoundedFilled.Folder,
+          SettingsCategoryScreen(SettingsCategory.LIBRARY))),
+      section("网络",
+        entry("网络", "网络播放、P2P 与 yt-dlp", Icons.RoundedFilled.CloudDone,
+          AdvancedSettingsScreen(AdvancedSettingsSection.NETWORK))),
+      section("数据与缓存",
+        entry("数据与缓存", "视频记录、播放器缓存与音乐缓存", Icons.RoundedFilled.Memory,
+          SettingsCategoryScreen(SettingsCategory.DATA))),
+      if(app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION)null else section("备份与恢复",
+        entry(stringResource(R.string.pref_section_backup_restore), "导出或导入现有应用设置",
+          Icons.RoundedFilled.Folder, AdvancedSettingsScreen(AdvancedSettingsSection.BACKUP))),
+      section("扩展功能与诊断",
+        entry("扩展功能与诊断", "扩展功能、AI、设备能力与日志", Icons.RoundedFilled.Tune,
+          SettingsCategoryScreen(SettingsCategory.EXTENSIONS))),
+      section(stringResource(R.string.pref_section_about),
+        entry(stringResource(R.string.pref_about_title), "版本、原项目、修改说明与开源许可",
+          Icons.RoundedFilled.Info, AboutScreen)),
+    )
+  }
+}
+
+@Composable
+private fun SettingsSearchEntry(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .clickable(onClick = onClick),
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.secondaryContainer,
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+  ) {
+    Row(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 18.dp, vertical = 16.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(
+        imageVector = Icons.RoundedFilled.Search,
+        contentDescription = null,
+        modifier = Modifier.size(22.dp),
+        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+      )
+      Spacer(modifier = Modifier.width(14.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = stringResource(R.string.settings_search_hint),
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Normal,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+      }
+      Icon(
+        imageVector = Icons.RoundedFilled.ChevronRight,
+        contentDescription = null,
+        modifier = Modifier.size(24.dp),
+        tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+      )
+    }
+  }
+}
+
+@Composable
+private fun SettingsSectionBlock(
+  section: SettingsSection,
+  index: Int,
+  selectedScreen: Screen?,
+  onItemClick: (SettingsDestination) -> Unit,
+) {
+  Column(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .padding(top = 6.dp, bottom = 4.dp),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 24.dp),
+    ) {
+      Text(
+        text = "%02d / %s".format(index, when(section.title) {
+ "原生页面与播放器外观" -> "APPEARANCE"; "模块设置" -> "MODULES"; "播放器音频与输出" -> "AUDIO"; "存储与安全" -> "PRIVACY"; "网络" -> "NETWORK"; "数据与缓存" -> "STORAGE"; "扩展功能与诊断" -> "DIAGNOSTICS"; else -> "ABOUT" }),
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Normal,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.semantics { heading() },
+      )
+    }
+
+    Spacer(modifier = Modifier.height(4.dp))
+
+    SettingsDestinationGroup(
+      section = section,
+      selectedScreen = selectedScreen,
+      onItemClick = onItemClick,
+      modifier = Modifier.padding(horizontal = 24.dp),
+      compact = true,
+    )
+  }
+}
+
+@Composable
+internal fun SettingsDestinationGroup(
+  section: SettingsSection,
+  selectedScreen: Screen?,
+  onItemClick: (SettingsDestination) -> Unit,
+  modifier: Modifier = Modifier,
+  compact: Boolean = false,
+) {
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceContainerLow,
+    tonalElevation = 0.dp,
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      section.items.forEachIndexed { index, item ->
+        SettingsDestinationRow(
+          item = item,
+          tint = section.tint,
+          isSelected = selectedScreen == item.screen,
+          onClick = { onItemClick(item) },
+          compact = compact,
+        )
+        if (index < section.items.lastIndex) {
+          HorizontalDivider(
+            modifier = Modifier.padding(start = 46.dp, end = 0.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SettingsDestinationRow(
+  item: SettingsDestination,
+  tint: Color,
+  isSelected: Boolean,
+  onClick: () -> Unit,
+  compact: Boolean,
+) {
+  val rowBgColor =
+    if (isSelected) {
+      MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+    } else {
+      Color.Transparent
+    }
+  Row(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .background(rowBgColor)
+        .clickable(onClick = onClick)
+        .padding(vertical = if (compact) 12.dp else 16.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Surface(
+      shape = MaterialTheme.shapes.largeIncreased,
+      color = Color.Transparent,
+    ) {
+      Box(
+        modifier = Modifier.size(32.dp),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = item.icon,
+          contentDescription = null,
+          modifier = Modifier.size(22.dp),
+          tint = tint,
+        )
+      }
+    }
+
+    Spacer(modifier = Modifier.width(14.dp))
+
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = item.title,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Normal,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Text(
+        text = item.summary,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+
+    Spacer(modifier = Modifier.width(10.dp))
+
+    Icon(
+      imageVector = Icons.RoundedFilled.ChevronRight,
+      contentDescription = null,
+      modifier = Modifier.size(24.dp),
+      tint = MaterialTheme.colorScheme.outline,
+    )
+  }
+}

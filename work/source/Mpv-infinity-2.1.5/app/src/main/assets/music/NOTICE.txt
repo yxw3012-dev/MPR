@@ -1,0 +1,6 @@
+LX-X Music code extracted from https://github.com/WalnutBai/lx-lxwalnut-music-mobile
+Commit 595c9138d58a06f217395a5dcc89f0289792fa0a
+Upstream includes LX Music (lyswhut) and lx-netease-music-mobile contributors.
+License: Apache-2.0; see LX-LICENSE.txt. Original headers retained.
+Modified for the Mpv∞ host: static module assembly and Android host adapters.
+The extraction script and upstream file hashes are included with source delivery.

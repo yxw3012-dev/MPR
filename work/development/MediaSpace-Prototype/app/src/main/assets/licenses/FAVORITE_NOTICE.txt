@@ -1,0 +1,13 @@
+Favorite artwork provenance
+
+User-selected reference: Like Button Micro Interaction
+https://www.figma.com/community/file/1108745335774252960/like-button-micro-interaction
+
+Exported from the user's confirmed Figma component set 738:30021.
+The user's black color adaptation is preserved.
+res/raw/favorite_off.svg: 738:30022
+res/raw/favorite_compact.svg: 738:30040
+res/raw/favorite_on.svg: 738:30043
+
+The exported SVG files are bundled unchanged. Their original path coordinates,
+stroke and fill are read by the native renderer; no substitute heart is drawn.

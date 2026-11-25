@@ -1,0 +1,430 @@
+package app.infinity.mpvz.integration
+
+import android.content.*
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.IBinder
+import android.provider.OpenableColumns
+import android.util.Log
+import android.view.LayoutInflater
+import androidx.core.content.ContextCompat
+import app.infinity.mpvz.R
+import app.infinity.mpvz.music.OnlineMusic
+import app.infinity.mpvz.database.repository.PlaylistRepository
+import app.infinity.mpvz.preferences.AudioPreferences
+import app.infinity.mpvz.ui.player.*
+import app.infinity.mpvz.utils.storage.PrivateDocumentCopy
+import com.mediaspace.prototype.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import org.koin.core.component.KoinComponent
+import org.koin.core.component.inject
+import java.io.File
+import java.util.UUID
+
+/** Application-scoped adapter: leaving a Composable or Activity never owns/stops the player. */
+class LocalAudioRepository private constructor(private val app:Context):LocalAudioBackend,KoinComponent {
+  companion object {
+    @Volatile private var instance:LocalAudioRepository?=null
+    fun get(context:Context)=instance?:synchronized(this){instance?:LocalAudioRepository(context.applicationContext).also{instance=it}}
+  }
+  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+  private val prefs=app.getSharedPreferences("mediaspace_local_audio_v1",Context.MODE_PRIVATE)
+  private val playlists:PlaylistRepository by inject()
+  private val audioPreferences:AudioPreferences by inject()
+  private val mutations=Mutex()
+  private val playbackMutations=Mutex()
+  private data class PendingSave(val state:LocalAudioSnapshot,val timeline:LocalAudioTimeline)
+  private val writes=Channel<PendingSave>(Channel.CONFLATED)
+  private val restored=runCatching{JSONObject(prefs.getString("state","{}")!!)}.getOrDefault(JSONObject())
+  private fun JSONObject.strings(key:String)=optJSONArray(key)?.let{a->List(a.length()){a.getString(it)}}?:emptyList()
+  private fun readTracks()=restored.optJSONArray("tracks")?.let{a->List(a.length()){index->a.getJSONObject(index).let{j->
+    LocalAudioTrack(j.getString("id"),j.getString("uri"),j.getString("title"),j.optString("artist"),
+      j.optLong("duration"),j.optString("artwork").takeIf{it.isNotBlank()},
+      album=j.optString("album").takeIf{j.has("album")},albumArtist=j.optString("albumArtist"))
+  }}}?:emptyList()
+  private val mutableState=MutableStateFlow(LocalAudioSnapshot(tracks=readTracks(),imports=restored.strings("imports"),history=restored.strings("history"),
+    queue=restored.strings("queue"),currentId=restored.optString("current").takeIf{it.isNotBlank()},
+    mode=runCatching{LocalAudioMode.valueOf(restored.optString("mode","SEQUENCE"))}.getOrDefault(LocalAudioMode.SEQUENCE)))
+  override val state=mutableState.asStateFlow()
+  private val mutableTimeline=MutableStateFlow(LocalAudioTimeline(restored.optLong("position"),restored.optLong("duration")))
+  override val timeline=mutableTimeline.asStateFlow()
+  private val mutableMusicPlaylists=MutableStateFlow<List<MusicPlaylistData>>(emptyList())
+  override val musicPlaylists=mutableMusicPlaylists.asStateFlow()
+  override fun createMusicPlaylist(name:String){scope.launch{
+    try{require(name.trim().isNotEmpty());playlists.createPlaylist(name.trim().take(80),isAudio=true)}catch(_:Exception){fail("新建歌单失败，请重试")}
+  }}
+  private var engineView:MPVView?=null
+  private var serviceBinding:PlaybackServiceBinding?=null
+  private var importJob:Job?=null
+  private var albumIndexJob:Job?=null
+  private var selectionJob:Job?=null
+  private var generation=0L
+  private var selectionId:String?=null
+  private var connectedToSession=false
+  var artworkRecovery:(suspend (String)->String?)?=null
+  override suspend fun recoverArtwork(path:String):String?=artworkRecovery?.invoke(path)
+  private var favoritePaths=emptySet<String>()
+  private fun LocalAudioTrack.favoriteKey()=LocalAudioPolicy.favoriteKey(id,uri)
+  fun stageOnlineTracks(tracks:List<LocalAudioTrack>){
+    val merged=(state.value.tracks.associateBy{it.id}+tracks.associateBy{it.id}).values.toList()
+    mutableState.update{it.copy(tracks=merged,favorites=merged.filter{track->track.favoriteKey() in favoritePaths}.map{track->track.id}.toSet())};save()
+  }
+  fun registerDownloaded(id:Long,file:File,title:String,artist:String,duration:Long,artwork:String?,album:String?){
+    val key="local:download:$id"
+    val albumName=album?.trim()?.takeIf{it.isNotEmpty()}
+    val existing=state.value.tracks.firstOrNull{it.id==key}
+    if(existing!=null){
+      val hasNewAlbum=existing.album.isNullOrBlank()&&albumName!=null
+      if(key !in state.value.imports||hasNewAlbum){
+        mutableState.update{snapshot->snapshot.copy(
+          tracks=if(hasNewAlbum)snapshot.tracks.map{if(it.id==key)it.copy(album=albumName)else it}else snapshot.tracks,
+          imports=if(key in snapshot.imports)snapshot.imports else listOf(key)+snapshot.imports)}
+        save()
+      }
+      return
+    }
+    val track=LocalAudioTrack(key,Uri.fromFile(file).toString(),title,artist,duration,artwork,album=albumName)
+    mutableState.update{it.copy(tracks=it.tracks+track,imports=listOf(key)+it.imports)};save()
+  }
+  fun dropOnlineContext(prefix:String){
+    if(selectionId?.startsWith(prefix)==true){generation++;selectionJob?.cancel();selectionId=null}
+    val ids=state.value.queue.filter{it.startsWith(prefix)}.toSet()
+    if(state.value.currentId in ids)PlaybackSession.setPropertyBoolean("pause",true)
+    if(ids.isNotEmpty())removeQueueItems(ids)
+  }
+  private inner class PlaybackServiceBinding:ServiceConnection {
+    var ready=CompletableDeferred<MediaPlaybackService>()
+      private set
+
+    override fun onServiceConnected(name:ComponentName,binder:IBinder){
+      if(serviceBinding!==this)return
+      val active=(binder as MediaPlaybackService.MediaPlaybackBinder).getService()
+      if(active==null)release() else ready.complete(active)
+    }
+    override fun onServiceDisconnected(name:ComponentName){
+      if(serviceBinding===this&&ready.isCompleted)ready=CompletableDeferred()
+    }
+    override fun onBindingDied(name:ComponentName)=release()
+    override fun onNullBinding(name:ComponentName)=release()
+
+    fun release(){
+      if(serviceBinding!==this)return
+      serviceBinding=null
+      ready.completeExceptionally(IllegalStateException("播放服务连接中断，请重试"))
+      app.unbindService(this)
+    }
+  }
+  init {
+    scope.launch{
+      val listsFlow=playlists.observeAllPlaylists(true).map{it.filterNot(playlists::isProtectedPlaylist)}.distinctUntilChanged()
+      val identitiesFlow=state.map{value->value.tracks.associate{it.id to it.uri}}.distinctUntilChanged()
+      combine(listsFlow,identitiesFlow){lists,tracks->lists to tracks}.collectLatest{(lists,tracks)->
+        val indexed=LocalAudioPolicy.playlistTrackIndex(tracks)
+        mutableMusicPlaylists.value=lists.map{list->
+          val items=playlists.getPlaylistItems(list.id)
+          MusicPlaylistData(list.id,list.name,items.mapNotNull{indexed[it.filePath]}.distinct(),items.size)
+        }
+      }
+    }
+    if(!prefs.getBoolean("initialized",false)) {
+      prefs.edit().putBoolean("initialized",true).apply()
+    }
+    scope.launch(Dispatchers.IO){
+      val codec=LocalAudioSnapshotCodec()
+      var previous:String?=null
+      for(snapshot in writes){
+        val encoded=codec.encode(snapshot.state,snapshot.timeline)
+        if(encoded==previous)continue
+        if(prefs.edit().putString("state",encoded).commit())previous=encoded
+        else withContext(Dispatchers.Main){fail("无法保存本地音乐状态，请检查设备存储空间")}
+      }
+    }
+    scope.launch{playlists.observeAudioFavoritePaths().collect{paths->
+      favoritePaths=paths.toSet()
+      mutableState.update{old->old.copy(favorites=old.tracks.filter{it.favoriteKey() in favoritePaths}.map{it.id}.toSet())}
+    }}
+    scope.launch{combine(PlaybackSession.state,PlaybackSession.queue,PlaybackSession.propBoolean["pause"]){s,q,p->Triple(s,q,p)}.collect{(session,queue,paused)->
+      if(!connectedToSession&&PlaybackSession.isInitialized&&queue.currentItem?.stableId in state.value.tracks.map{it.id})connectedToSession=true
+      if(connectedToSession){
+        // Engine/queue handoff is transient; keep the displayed song until selection completes.
+        if(queue.items.isEmpty()&&selectionJob?.isActive==true)return@collect
+        val known=state.value.tracks.map{it.id}.toSet()
+        val current=queue.currentItem?.stableId?.takeIf{it in known}
+        mutableState.update{old->old.copy(queue=queue.items.map{it.stableId}.filter{it in known},currentId=current,
+          playing=current!=null&&paused==false&&session.phase !in setOf(PlaybackPhase.ERROR,PlaybackPhase.STOPPING,PlaybackPhase.IDLE),
+          mode=if(queue.shuffleEnabled)LocalAudioMode.SHUFFLE else if(queue.repeatMode==RepeatMode.ONE)LocalAudioMode.SINGLE else if(queue.repeatMode==RepeatMode.ALL)LocalAudioMode.REPEAT_ALL else LocalAudioMode.SEQUENCE,
+          history=if(current!=null&&session.phase in setOf(PlaybackPhase.READY,PlaybackPhase.BACKGROUND)) (listOf(current)+old.history.filterNot{it==current}).take(100) else old.history)}
+        session.error?.takeIf{session.phase==PlaybackPhase.ERROR}?.let{
+          val online=current?.startsWith("online:")==true
+          val detail=if(online)OnlineMusic.get(app).status.value.takeIf{message->message.startsWith("播放失败")||message.startsWith("本次点歌")||message.startsWith("音源尝试")} else null
+          fail(if(detail!=null)detail else if(online)"在线播放加载失败，请重试；可能是音源解析或音频连接失败" else "音频加载失败，请确认文件仍可读取")
+        }
+        if(session.phase==PlaybackPhase.READY&&!MediaPlaybackService.activityForeground)PlaybackSession.markBackground()
+        save()
+      }
+    }}
+    scope.launch{combine(PlaybackSession.propDouble["time-pos"],PlaybackSession.propDouble["duration"]){p,d->LocalAudioTimeline(((p?:0.0)*1000).toLong().coerceAtLeast(0),((d?:0.0)*1000).toLong().coerceAtLeast(0))}.collect{
+      if(connectedToSession)mutableTimeline.value=it
+    }}
+    scope.launch{while(isActive){delay(1000);if(connectedToSession)save()}}
+  }
+  private fun fail(message:String){mutableState.update{it.copy(error=message)}}
+  override fun clearError(){mutableState.update{it.copy(error=null)}}
+  private fun save(){
+    // Immutable state references only: JSON work and storage belong to the IO consumer.
+    writes.trySend(PendingSave(state.value,timeline.value))
+  }
+  private data class AlbumTags(val name:String,val artist:String)
+  private fun MediaMetadataRetriever.readAlbumTags()=AlbumTags(
+    extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty().trim(),
+    extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST).orEmpty().trim(),
+  )
+
+  override fun indexLocalAlbums(){
+    if(albumIndexJob?.isActive==true)return
+    val pending=state.value.tracks.filter{it.id.startsWith("local:")&&it.album==null}
+    if(pending.isEmpty())return
+    mutableState.update{it.copy(indexingAlbums=true)}
+    albumIndexJob=scope.launch{
+      try{
+        val albums=withContext(Dispatchers.IO){
+          pending.associate{track->
+            ensureActive()
+            val tags=runCatching{
+              val retriever=MediaMetadataRetriever()
+              try{
+                retriever.setDataSource(app,Uri.parse(track.uri))
+                retriever.readAlbumTags()
+              }finally{retriever.release()}
+            }.getOrNull()
+            track.id to tags
+          }
+        }
+        mutableState.update{snapshot->snapshot.copy(tracks=snapshot.tracks.map{track->
+          val tags=albums[track.id]
+          if(tags!=null&&track.album==null)track.copy(album=tags.name,albumArtist=tags.artist)else track
+        })}
+        save()
+      }finally{mutableState.update{it.copy(indexingAlbums=false)}}
+    }
+  }
+  override fun importDocuments(uris:List<String>){
+    if(uris.isEmpty()||importJob?.isActive==true)return
+    mutableState.update{it.copy(importing=true,error=null)}
+    importJob=scope.launch{
+      var failures=0
+      try {
+        for(source in uris.distinct()){
+          ensureActive()
+          try {
+            val id=LocalAudioPolicy.identity(source)
+            val existing=state.value.tracks.firstOrNull{it.id==id}
+            if(existing!=null){
+              withContext(Dispatchers.IO){requireNotNull(app.contentResolver.openAssetFileDescriptor(Uri.parse(existing.uri),"r")).use{}}
+              mutableState.update{it.copy(imports=listOf(id)+it.imports.filterNot{value->value==id})}
+            } else {
+              val track=withContext(Dispatchers.IO){importOne(source,id)}
+              mutableState.update{it.copy(tracks=it.tracks+track,imports=listOf(id)+it.imports.filterNot{value->value==id})}
+            }
+            save()
+          }catch(e:CancellationException){throw e}catch(_:Exception){failures++}
+        }
+        if(failures>0)fail("$failures 个文件无法导入，请确认文件为可读取的音频，然后重新选择")
+      }finally{mutableState.update{it.copy(importing=false)};save()}
+    }
+  }
+  private fun importOne(source:String,id:String):LocalAudioTrack {
+    val original=Uri.parse(source)
+    require(original.scheme=="content"){"请选择系统文件提供器中的音频"}
+    var displayName="音乐"
+    app.contentResolver.query(original,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())displayName=it.getString(0)?:displayName}
+    val persistent=runCatching{app.contentResolver.takePersistableUriPermission(original,Intent.FLAG_GRANT_READ_URI_PERMISSION)}.isSuccess
+    var created:File?=null
+    val stable=if(persistent)original else {
+      val directory=File(app.filesDir,"mediaspace-local-audio").apply{mkdirs()}
+      val target=File(directory,UUID.randomUUID().toString()+".audio")
+      created=target
+      try{requireNotNull(app.contentResolver.openInputStream(original)).use{input->PrivateDocumentCopy.copy(input,target,null,{}, {})}}
+      catch(e:Exception){target.delete();throw e}
+      Uri.fromFile(target)
+    }
+    try {
+      val retriever=MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(app,stable)
+        require(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="yes"){"文件不含音轨"}
+        val title=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf{it.isNotBlank()}?:displayName.substringBeforeLast('.')
+        val artist=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
+        val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0
+        val art=runCatching{retriever.embeddedPicture?.takeIf{it.size<=12*1024*1024}?.let{bytes->
+          val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+          var sample=1;while(bounds.outWidth/sample>512||bounds.outHeight/sample>512)sample*=2
+          BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample})?.let{bitmap->
+            try{val file=File(File(app.filesDir,"mediaspace-local-artwork").apply{mkdirs()},id.substringAfterLast(':')+".png")
+              file.outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)};file.absolutePath
+            }finally{bitmap.recycle()}
+          }
+        }}.getOrNull()
+        val tags=runCatching{retriever.readAlbumTags()}.getOrNull()
+        return LocalAudioTrack(id,stable.toString(),title,artist,duration,art,
+          album=tags?.name,albumArtist=tags?.artist.orEmpty())
+      }finally{retriever.release()}
+    }catch(e:Exception){created?.delete();throw e}
+  }
+  private fun LocalAudioTrack.playbackItem()=PlaybackItem.fromUri(uri=uri,stableId=id,title=title,artist=artist,mimeType=if(id.contains(":mv:"))"video/mp4"else"audio/*",
+    artworkUri=artworkPath?.let{Uri.fromFile(File(it)).toString()},durationSeconds=(durationMs/1000).toInt())
+  private suspend fun ensureEngine(){
+    if(!PlaybackSession.isInitialized){
+      withContext(Dispatchers.IO){if(!File(app.filesDir,"mpv.conf").exists())`is`.xyz.mpv.Utils.copyAssets(app)}
+      // Framework views require compiled resource attributes, not a text XML parser.
+      // This view only owns initialization; it is never attached to the frontend.
+      val view=LayoutInflater.from(app).inflate(R.layout.mediaspace_music_engine,null,false) as MPVView
+      view.initializeSession(app.filesDir.absolutePath,app.cacheDir.absolutePath).getOrThrow()
+      engineView=view
+    }
+    connectedToSession=true
+  }
+  private suspend fun ensureService(item:PlaybackItem,requestAudioFocus:Boolean=true){
+    state.value.tracks.firstOrNull{it.id==item.stableId}?.artworkPath?.let{path->scope.launch{recoverArtwork(path)}}
+    val intent=Intent(app,MediaPlaybackService::class.java).putExtra("audio_background_playback",true)
+      .putExtra("media_title",item.title).putExtra("media_artist",item.artist).putExtra("media_uri",item.originalUri).putExtra("media_identifier",item.stableId)
+    ContextCompat.startForegroundService(app,intent)
+    val binding=serviceBinding?:PlaybackServiceBinding().also{
+      check(app.bindService(intent,it,Context.BIND_AUTO_CREATE)){"播放服务连接失败"}
+      serviceBinding=it
+    }
+    val active=awaitLocalAudioService(
+      connect={binding.ready.await()},
+      isForegroundReady=MediaPlaybackService::isForegroundReady,
+      releaseTimedOutBinding=binding::release,
+    )
+    active.setPlaylistInfo(!item.stableId.contains(":mv:"));active.setMediaInfo(item.title.orEmpty(),item.artist.orEmpty(),uri=item.originalUri,identifier=item.stableId)
+    check(!requestAudioFocus||active.takeAudioOwnership()){ "暂时无法获取音频焦点，请稍后重试" }
+  }
+  override fun play(id:String,queue:List<String>)=startPlayback(id,queue,0)
+  private fun startPlayback(id:String,queue:List<String>,resumePosition:Long,initiallyPaused:Boolean=false){
+    selectionId=id
+    clearError()
+    val ticket=++generation
+    selectionJob?.cancel()
+    selectionJob=scope.launch{playbackMutations.withLock{
+      runLocalAudioPlaybackAttempt(
+        validate={
+          val selected=state.value.tracks.firstOrNull{it.id==id}?:error("歌曲不存在，请重新导入")
+          if(selected.id.startsWith("online:"))require(selected.uri.startsWith("lxmusic://"))
+          else withContext(Dispatchers.IO){
+            requireNotNull(app.contentResolver.openAssetFileDescriptor(Uri.parse(selected.uri),"r")).use{}
+          }
+          selected to state.value.mode
+        },
+        initialize=::ensureEngine,
+        prepare={(selected,_)->
+          val tracksById=state.value.tracks.associateBy{it.id}
+          val tracks=queue.distinct().mapNotNull(tracksById::get).toMutableList()
+          if(tracks.none{it.id==id})tracks.add(selected)
+          val items=tracks.map{it.playbackItem()}
+          val index=tracks.indexOfFirst{it.id==id}
+          ensureService(items[index],requestAudioFocus=!initiallyPaused)
+          items to index
+        },
+        commit=commit@{(selected,wantedMode),(items,index)->
+          if(ticket!=generation)return@commit
+          PlaybackSession.replaceQueue(items,index,isExplicitQueue=true)
+          applyMode(wantedMode)
+          val loadGeneration=PlaybackSession.load(items[index],initialPositionSeconds=resumePosition/1000.0,initiallyPaused=initiallyPaused)
+          check(loadGeneration>=0){"音频加载失败，请重新选择文件"}
+          val timeoutMessage=if(selected.uri.startsWith("lxmusic://"))"在线播放加载超时，请检查网络或音源后重试" else "音频加载超时，请重新选择文件后重试"
+          scope.launch{delay(LocalAudioPolicy.loadTimeoutMillis(selected.uri));if(PlaybackSession.reportLoadTimeout(loadGeneration,timeoutMessage))PlaybackSession.setPropertyBoolean("pause",true)}
+          mutableTimeline.value=LocalAudioTimeline(resumePosition,selected.durationMs)
+          save()
+        },
+        pauseFailedLoad={PlaybackSession.setPropertyBoolean("pause",true)},
+        reportFailure={stage,e->
+          // Exception messages outside our timeout errors may contain private URLs.
+          Log.e("MediaSpacePlayback","stage=$stage type=${e.javaClass.name} frames=${e.stackTrace.take(8).joinToString(" <- ")}")
+          fail(when(stage){
+            LocalAudioPlaybackStage.ENGINE->"播放器初始化失败，请重启应用后重试"
+            LocalAudioPlaybackStage.SERVICE->if(e is LocalAudioServiceTimeout)e.message.orEmpty() else "后台播放服务启动失败，请重试并检查系统后台运行限制"
+            else->if(id.startsWith("online:"))"在线播放启动失败，请检查网络及音源状态后重试" else "播放失败，请确认文件仍可读取，或重新导入后重试"
+          })
+        },
+      )
+    }}
+  }
+  override fun togglePlayback(){
+    if(!PlaybackSession.isInitialized||!connectedToSession){state.value.currentId?.let{startPlayback(it,state.value.queue,timeline.value.positionMs)};return}
+    scope.launch{try{val paused=PlaybackSession.getPropertyBoolean("pause")!=false
+      if(paused)state.value.currentId?.let{id->state.value.tracks.firstOrNull{it.id==id}}?.let{ensureService(it.playbackItem())}
+      if(paused&&timeline.value.durationMs>0&&timeline.value.positionMs>=timeline.value.durationMs-100)PlaybackSession.command("seek","0","absolute+exact")
+      PlaybackSession.setPropertyBoolean("pause",!paused)
+    }catch(e:CancellationException){throw e}
+    catch(e:LocalAudioServiceTimeout){fail(e.message.orEmpty())}
+    catch(_:Exception){fail("无法恢复播放，请重新选择歌曲")}}
+  }
+  override fun seek(fraction:Float){if(!fraction.isFinite()||!connectedToSession||PlaybackSession.state.value.phase !in setOf(PlaybackPhase.READY,PlaybackPhase.BACKGROUND))return
+    val duration=timeline.value.durationMs.takeIf{it>0}?:state.value.tracks.firstOrNull{it.id==state.value.currentId}?.durationMs?:0
+    if(duration>0)PlaybackSession.command("seek",(fraction.coerceIn(0f,1f)*duration/1000.0).toString(),"absolute+exact")
+  }
+  override fun step(delta:Int){
+    if(!connectedToSession){val ids=state.value.queue;val index=ids.indexOf(state.value.currentId);ids.getOrNull((index+delta).coerceIn(0,(ids.size-1).coerceAtLeast(0)))?.let{play(it,ids)};return}
+    if(delta<0)PlaybackSession.playPrevious() else PlaybackSession.playNext()
+  }
+  override fun toggleFavorite(id:String){scope.launch{mutations.withLock{state.value.tracks.firstOrNull{it.id==id}?.let{track->
+    try{withContext(Dispatchers.IO){playlists.toggleFavorite(track.favoriteKey(),track.title,isAudio=true)}}catch(_:Exception){fail("收藏更新失败，请重试")}
+  }}}}
+  private fun applyMode(mode:LocalAudioMode){PlaybackSession.setRepeatMode(when(mode){LocalAudioMode.SINGLE->RepeatMode.ONE;LocalAudioMode.REPEAT_ALL->RepeatMode.ALL;else->RepeatMode.OFF});PlaybackSession.setShuffleEnabled(mode==LocalAudioMode.SHUFFLE)}
+  override fun setMode(mode:LocalAudioMode){mutableState.update{it.copy(mode=mode)};if(connectedToSession)applyMode(mode);save()}
+  override fun moveQueueItem(from:Int,to:Int){if(connectedToSession)PlaybackSession.moveQueueItem(from,to) else {
+    val queue=state.value.queue.toMutableList();if(from !in queue.indices||to !in queue.indices)return;queue.add(to,queue.removeAt(from));mutableState.update{it.copy(queue=queue)};save()
+  }}
+  override fun removeQueueItems(ids:Set<String>){
+    val old=state.value;val (remaining,next)=LocalAudioPolicy.remove(old.queue,old.currentId,ids);val current=old.currentId
+    if(remaining.isEmpty()){generation++;selectionJob?.cancel();selectionId=null;if(connectedToSession)PlaybackSession.stop(clearQueue=true);mutableState.update{it.copy(queue=emptyList(),currentId=null,playing=false)};save();return}
+    if(next==null)return
+    if(current in ids&&connectedToSession)startPlayback(next,remaining,0,initiallyPaused=PlaybackSession.state.value.paused) else if(connectedToSession){
+      val items=remaining.mapNotNull{id->old.tracks.firstOrNull{it.id==id}?.playbackItem()};PlaybackSession.replaceQueue(items,items.indexOfFirst{it.stableId==next},isExplicitQueue=true)
+    }else{mutableState.update{it.copy(queue=remaining,currentId=next,playing=false)};save()}
+  }
+  override fun removeImportRecords(ids:Set<String>){mutableState.update{it.copy(imports=it.imports.filterNot{value->value in ids})};save()}
+  override fun removeHistory(ids:Set<String>){mutableState.update{it.copy(history=it.history.filterNot{value->value in ids})};save()}
+  fun onFrontendResumed(){if(PlaybackSession.isInitialized&&connectedToSession&&!MediaPlaybackService.activityForeground){PlaybackSession.markBackground()}}
+  private var openPlayerRequest=0L
+  private fun attachableFullPlayerTrack():LocalAudioTrack? {
+    val current=PlaybackSession.queue.value.currentItem?.stableId
+    if(!LocalAudioPolicy.canAttachFullPlayer(PlaybackSession.isInitialized,connectedToSession,PlaybackSession.state.value.phase.name,current,selectionId,selectionJob?.isActive==true))return null
+    return state.value.tracks.firstOrNull{it.id==current}
+  }
+  fun prepareFullPlayer(onReady:(LocalAudioTrack)->Unit){
+    val request=++openPlayerRequest
+    scope.launch {
+      try {
+        attachableFullPlayerTrack()?.let{if(request==openPlayerRequest)onReady(it);return@launch}
+        selectionJob?.join()
+        if(!PlaybackSession.isInitialized||!connectedToSession){
+          val snapshot=state.value
+          val id=snapshot.currentId?:return@launch
+          startPlayback(id,snapshot.queue,timeline.value.positionMs)
+          selectionJob?.join()
+        }
+        val uri=state.value.tracks.firstOrNull{it.id==state.value.currentId}?.uri.orEmpty()
+        val session=withTimeout(LocalAudioPolicy.loadTimeoutMillis(uri)+5000){PlaybackSession.state.first{it.phase in setOf(PlaybackPhase.LOADING,PlaybackPhase.READY,PlaybackPhase.BACKGROUND,PlaybackPhase.ERROR)}}
+        if(request!=openPlayerRequest||session.phase==PlaybackPhase.ERROR)return@launch
+        val current=PlaybackSession.queue.value.currentItem?.stableId
+        state.value.tracks.firstOrNull{it.id==current}?.let(onReady)
+      }catch(e:CancellationException){if(e is TimeoutCancellationException)fail("播放器尚未准备好，请稍后重试") else throw e}
+      catch(_:Exception){fail("无法打开完整播放器，请重新选择歌曲后重试")}
+    }
+  }
+  fun onFrontendStopped(changingConfiguration:Boolean){
+    if(!changingConfiguration&&!audioPreferences.audioBackgroundPlayback.get()&&!MediaPlaybackService.activityForeground)PlaybackSession.setPropertyBoolean("pause",true)
+    save()
+  }
+}

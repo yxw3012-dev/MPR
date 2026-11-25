@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+  <application android:enableOnBackInvokedCallback="true" tools:replace="android:enableOnBackInvokedCallback">
+    <activity android:name="app.infinity.mpvz.integration.ReadingActivity" android:exported="false" />
+    <activity android:name="app.infinity.mpvz.integration.GalleryPrivateActivity" android:exported="false" />
+    <activity android:name="app.infinity.mpvz.integration.PlatformWebLoginActivity" android:exported="false" android:screenOrientation="portrait" android:windowSoftInputMode="adjustResize" />
+    <activity android:name="app.infinity.mpvz.MainActivity">
+      <intent-filter tools:node="removeAll" />
+    </activity>
+    <activity android:name="app.infinity.mpvz.integration.MediaSpaceActivity" android:theme="@style/Theme.MprLaunch" android:exported="true" android:windowSoftInputMode="adjustResize">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
+
+

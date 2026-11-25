@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="private_library_title">我的视频</string>
+    <string name="private_library_add_video">添加视频</string>
+    <string name="private_library_empty_message">通过「添加视频」导入应用私有存储。原文件仍保留在原位置。卸载应用或清除数据会删除私有副本，请先导出重要视频。</string>
+    <string name="private_library_import_result">已导入 %1$d 个视频，失败 %2$d 个。原文件仍保留在原位置。</string>
+    <string name="private_library_import_cancelled">导入已取消，已完成的导入仍保留。</string>
+    <string name="private_library_import_failed">导入失败，原文件仍保留。</string>
+    <string name="private_library_new_folder">新建文件夹</string>
+    <string name="private_library_folder_name">文件夹名称</string>
+    <string name="private_library_rename_folder">重命名文件夹</string>
+    <string name="private_library_delete_folder">删除文件夹</string>
+    <string name="private_library_delete_folder_message">文件夹内的视频会回到“未分类”，不会删除任何视频文件。</string>
+    <string name="private_library_unclassified">未分类</string>
+    <string name="private_library_all_videos">全部视频</string>
+    <string name="private_library_move_to_folder">移动到文件夹</string>
+    <string name="private_library_folder_error">操作未完成，请使用不重复的文件夹名称（1–80 个字符）。</string>
+    <string name="private_library_protection">密码保护</string>
+    <string name="private_library_protection_summary">可选择是否使用 PIN 保护私有视频库。</string>
+    <string name="private_library_protection_off">直接进入视频库，文件仍保存在应用私有存储中。</string>
+    <string name="private_library_protection_on">返回视频库时，需要 PIN 或已开启的生物识别解锁。</string>
+    <string name="private_library_disable_protection">关闭密码保护</string>
+    <string name="private_library_disable_protection_message">请输入当前 PIN。关闭后，视频仍保留在私有库中。</string>
+    <string name="private_library_folders">文件夹</string>
+    <string name="private_library_folder_count">%1$d 个视频</string>
+    <string name="private_library_folder_empty">文件夹中还没有视频</string>
+    <string name="private_library_more">更多选项</string>
+</resources>
