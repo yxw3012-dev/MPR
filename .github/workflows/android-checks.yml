@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,14 +16,21 @@ concurrency:
 
 jobs:
   unit-tests:
-    name: Compile MPR and run JVM tests
+    name: Android lint and JVM tests
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check changed lines for whitespace errors
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --check "$BASE_SHA" HEAD
 
       - uses: actions/setup-java@v5
         with:
@@ -38,7 +46,17 @@ jobs:
         with:
           packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0'
 
+      - name: Verify Java, Gradle and Android SDK
+        run: |
+          java -version
+          gradle --version
+          for platform in android-36 android-37.0; do
+            test -f "$ANDROID_HOME/platforms/$platform/android.jar"
+          done
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+
       - name: Fetch pinned compilation dependencies
+        id: dependencies
         working-directory: work/source/Mpv-infinity-2.1.5/app
         run: |
           mkdir -p libs
@@ -50,19 +68,46 @@ jobs:
           7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab  libs/quickjs-kt-android-1.0.5-nuvio.aar
           CHECKSUMS
 
-      - name: Run unit tests
+      - name: Run MPR and libass JVM tests
         run: |
           mkdir -p "$RUNNER_TEMP/mpr-jvm-only/app" "$RUNNER_TEMP/mpr-jvm-only/subtitle"
-          gradle -p work/source/Mpv-infinity-2.1.5 :app:testStandardMediaSpaceUnitTest \
+          gradle -p work/source/Mpv-infinity-2.1.5 :app:testStandardMediaSpaceUnitTest :subtitle-libass:testDebugUnitTest \
             "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-jvm-only" -PtargetAbi=arm64-v8a \
             -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false \
-            -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
+            -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2 --stacktrace
 
-      - name: Save test report
+      - name: Run Android lint
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/mpr-jvm-only/app" "$RUNNER_TEMP/mpr-jvm-only/subtitle"
+          gradle -p work/source/Mpv-infinity-2.1.5 :app:lintStandardMediaSpace \
+            "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-jvm-only" -PtargetAbi=arm64-v8a \
+            -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2 --stacktrace
+          report=work/source/Mpv-infinity-2.1.5/app/build/reports/lint-results-standardMediaSpace.xml
+          test -s "$report"
+          python3 - "$report" <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          issues = ET.parse(sys.argv[1]).findall('issue')
+          errors = [issue for issue in issues if issue.get('severity') in ('Error', 'Fatal')]
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              print(f'Android lint: {len(issues)} findings, {len(errors)} errors or fatal findings. See the XML/HTML report.', file=summary)
+          if any(issue.get('id') == 'LintError' for issue in issues):
+              sys.exit('Android lint could not complete analysis. See the report and step log.')
+          PY
+
+      - name: Save JVM and lint reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: mpr-unit-test-report
-          path: work/source/Mpv-infinity-2.1.5/app/build/reports/tests/testStandardMediaSpaceUnitTest/
+          path: |
+            work/source/Mpv-infinity-2.1.5/app/build/reports/tests/testStandardMediaSpaceUnitTest/
+            work/source/Mpv-infinity-2.1.5/app/build/test-results/testStandardMediaSpaceUnitTest/TEST-*.xml
+            work/source/Mpv-infinity-2.1.5/subtitle-libass/build/reports/tests/testDebugUnitTest/
+            work/source/Mpv-infinity-2.1.5/subtitle-libass/build/test-results/testDebugUnitTest/TEST-*.xml
+            work/source/Mpv-infinity-2.1.5/app/build/reports/lint-results-standardMediaSpace.*
           if-no-files-found: ignore
           retention-days: 7
