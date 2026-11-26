@@ -19,6 +19,13 @@ internal object PlaybackCompletionPolicy {
 
   fun autoplay(isAudio: Boolean, audioEnabled: Boolean, videoEnabled: Boolean): Boolean =
     if (isAudio) audioEnabled else videoEnabled
+
+  /** A stream can report EOF early after a network failure. Some valid streams have no duration. */
+  fun acceptsEofPosition(durationSeconds: Double?, positionSeconds: Double?): Boolean {
+    val duration = durationSeconds?.takeIf { it.isFinite() && it > 0.0 } ?: return true
+    val position = positionSeconds?.takeIf { it.isFinite() && it >= 0.0 } ?: return false
+    return position >= duration - 2.0
+  }
 }
 
 /** Main-thread guard for the property edge and natural END_FILE describing the same item. */

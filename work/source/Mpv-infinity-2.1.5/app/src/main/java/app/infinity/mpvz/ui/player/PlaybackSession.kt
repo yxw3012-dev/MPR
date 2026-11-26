@@ -550,6 +550,13 @@ object PlaybackSession : MPVLib.EventObserver {
     replaceQueue(emptyList(), -1)
   }
 
+  internal fun updateQueueArtwork(artworkById: Map<String, String>) {
+    if (artworkById.isEmpty()) return
+    nativeLock.withLock {
+      _queue.value = PlaybackQueueReducer.updateArtwork(_queue.value, artworkById)
+    }
+  }
+
   fun moveQueueItem(
     from: Int,
     to: Int,
@@ -840,6 +847,17 @@ object PlaybackSession : MPVLib.EventObserver {
     }
 
   fun isCurrentGeneration(generation: Long): Boolean = generation > 0L && _state.value.generation == generation
+
+  internal fun isAtEndOfLoadedItem(expectedGeneration: Long): Boolean = withCore(false) {
+    val current = _state.value
+    current.generation == expectedGeneration && loadedGeneration == expectedGeneration &&
+      current.phase in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND) &&
+      MPVLib.getPropertyBoolean("eof-reached") == true &&
+      PlaybackCompletionPolicy.acceptsEofPosition(
+        durationSeconds = MPVLib.getPropertyDouble("duration"),
+        positionSeconds = MPVLib.getPropertyDouble("time-pos"),
+      )
+  }
 
   internal fun audiobookProgress(reachedEnd: Boolean = false): AudiobookProgress? = withCore(null) {
     val book = loadedPlaybackItem?.audiobook ?: return@withCore null

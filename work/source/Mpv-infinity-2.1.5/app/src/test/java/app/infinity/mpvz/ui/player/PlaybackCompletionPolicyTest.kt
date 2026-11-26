@@ -40,4 +40,15 @@ class PlaybackCompletionPolicyTest {
     guard.reset() // repeat-one seeks back, without a new load generation
     assertTrue(guard.claim(11)); assertFalse(guard.claim(11))
   }
+
+  @Test fun eofCanAdvanceWhenTheStreamHasNoReportedDuration() {
+    assertTrue(PlaybackCompletionPolicy.acceptsEofPosition(null, 179.2))
+    assertTrue(PlaybackCompletionPolicy.acceptsEofPosition(0.0, 179.2))
+  }
+
+  @Test fun knownDurationRejectsAnEarlyOrUnavailableEofPosition() {
+    assertTrue(PlaybackCompletionPolicy.acceptsEofPosition(180.0, 179.2))
+    assertFalse(PlaybackCompletionPolicy.acceptsEofPosition(180.0, 90.0))
+    assertFalse(PlaybackCompletionPolicy.acceptsEofPosition(180.0, null))
+  }
 }

@@ -6,6 +6,28 @@ import org.junit.Test
 
 class PlaybackModelsTest {
   @Test
+  fun lateArtworkUpdatesCurrentAndUpcomingTracksWithoutReorderingTheQueue() {
+    val first = PlaybackItem(stableId = "first", originalUri = "first.mp3", artworkUri = "first.png")
+    val second = PlaybackItem(stableId = "second", originalUri = "second.mp3")
+    val third = PlaybackItem(stableId = "third", originalUri = "third.mp3")
+    val queue = PlaybackQueueState(
+      items = listOf(first, second, third),
+      currentIndex = 1,
+      isExplicitQueue = true,
+      repeatMode = RepeatMode.ALL,
+      shuffleEnabled = true,
+      shuffleOrder = listOf(1, 2, 0),
+      shufflePosition = 0,
+    )
+
+    val updated = PlaybackQueueReducer.updateArtwork(queue, mapOf("second" to "second.png", "third" to "third.png"))
+
+    assertEquals(queue.copy(items = listOf(first, second.copy(artworkUri = "second.png"), third.copy(artworkUri = "third.png"))), updated)
+    assertEquals("second.png", updated.currentItem?.artworkUri)
+    assertEquals("third.png", PlaybackQueueReducer.peekNext(updated)?.artworkUri)
+  }
+
+  @Test
   fun nativePreferencePassesThroughForExtensionlessStreamVideo() {
     val item =
       PlaybackItem(

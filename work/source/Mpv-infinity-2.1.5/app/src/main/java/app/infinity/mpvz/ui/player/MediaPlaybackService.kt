@@ -233,7 +233,7 @@ class MediaPlaybackService :
   private var mediaTitle = ""
   private var mediaArtist = ""
   private var mediaUri: String? = null
-  private var activeArtworkUri: String? = null
+  private var appliedQueueItem: PlaybackItem? = null
   private var paused = false
   private var playbackSpeed = 1.0f
   private var activeQueueItemId: Long = MediaSessionCompat.QueueItem.UNKNOWN_ID.toLong()
@@ -736,33 +736,39 @@ class MediaPlaybackService :
   }
 
   private fun applySessionItem(item: PlaybackItem) {
-    val itemChanged = mediaIdentifier != item.stableId || mediaUri != item.originalUri
-    val artworkChanged = activeArtworkUri != item.artworkUri
+    val previous = appliedQueueItem
+    if (previous == item) return
+    val itemChanged = previous == null || previous.stableId != item.stableId || previous.originalUri != item.originalUri
+    val artworkChanged = itemChanged || previous?.artworkUri != item.artworkUri
+    appliedQueueItem = item
     val isAudio = resolveNotificationIsAudio(item, notificationIsAudio)
     notificationIsAudio = isAudio
     usesAudioBackgroundPlayback = isAudio
     mediaIdentifier = item.stableId
-    mediaTitle = FileTypeUtils.stripExtension(item.title.orEmpty()).ifBlank { getString(R.string.player_unknown_video) }
-    mediaArtist = item.artist.orEmpty()
+    if (itemChanged || previous?.title != item.title) {
+      mediaTitle = FileTypeUtils.stripExtension(item.title.orEmpty()).ifBlank { getString(R.string.player_unknown_video) }
+    }
+    if (itemChanged || previous?.artist != item.artist) mediaArtist = item.artist.orEmpty()
     mediaUri = item.originalUri
-    activeArtworkUri = item.artworkUri
-    currentPositionSeconds = 0.0
-    lastPublishedPositionSeconds = 0.0
-    mediaDurationSeconds = 0.0
-    paused = false
-    playbackSpeed = 1.0f
-    isCurrentFavorite = false
-    if (itemChanged || artworkChanged) {
+    if (itemChanged) {
+      currentPositionSeconds = 0.0
+      lastPublishedPositionSeconds = 0.0
+      mediaDurationSeconds = 0.0
+      paused = false
+      playbackSpeed = 1.0f
+      isCurrentFavorite = false
       chapters = emptyList()
       currentChapterIndex = -1
+    }
+    if (artworkChanged) {
       replaceOwnedThumbnail(null)
       refreshNotificationPalette()
     }
     updateMediaSessionMetadata()
     updateMediaSessionPlaybackState()
     updateNotification()
-    loadSessionArtwork(item)
-    refreshFavoriteState(item)
+    if (artworkChanged) loadSessionArtwork(item)
+    if (itemChanged) refreshFavoriteState(item)
   }
 
   private fun refreshFavoriteState(item: PlaybackItem) {
@@ -844,7 +850,10 @@ class MediaPlaybackService :
         withContext(Dispatchers.IO) {
           EmbeddedArtworkResolver.decodeArtworkUri(this@MediaPlaybackService, artworkUri)
         } ?: return@launch
-      if (mediaIdentifier != expectedIdentifier) {
+      val currentItem = appliedQueueItem ?: return@launch
+      if (mediaIdentifier != expectedIdentifier || currentItem.stableId != expectedIdentifier ||
+        currentItem.originalUri != item.originalUri || currentItem.artworkUri != artworkUri
+      ) {
         return@launch
       }
       val changed = replaceOwnedThumbnail(loaded)
@@ -879,19 +888,10 @@ class MediaPlaybackService :
     )
 
     val currentItem = queueState.currentItem
-    val currentTitle =
-      currentItem?.title?.let { FileTypeUtils.stripExtension(it) }.orEmpty().ifBlank {
-        getString(R.string.player_unknown_video)
-      }
-    if (currentItem != null &&
-      (currentItem.stableId != mediaIdentifier ||
-        currentItem.originalUri != mediaUri ||
-        currentTitle != mediaTitle ||
-        currentItem.artist.orEmpty() != mediaArtist ||
-        currentItem.artworkUri != activeArtworkUri)
-    ) {
+    if (currentItem != null && currentItem != appliedQueueItem) {
       applySessionItem(currentItem)
     } else {
+      if (currentItem == null) appliedQueueItem = null
       refreshTransportControls()
     }
   }
@@ -1630,15 +1630,13 @@ class MediaPlaybackService :
       "eof-reached" -> {
         // keep-open never emits a natural END_FILE, so detached advance must key off this flag.
         val generation = PlaybackSession.state.value.generation
-        if (!value) {
-          serviceScope.launch {
-            if (PlaybackSession.state.value.generation == generation) endGuard.reset()
+        serviceScope.launch {
+          if (!PlaybackSession.isCurrentGeneration(generation)) return@launch
+          if (!value) {
+            endGuard.reset()
+          } else if (PlaybackSession.isAtEndOfLoadedItem(generation)) {
+            handleDetachedEndOfFile(generation)
           }
-        } else if (
-          mediaDurationSeconds > 0.0 &&
-          currentPositionSeconds >= mediaDurationSeconds - 2.0
-        ) {
-          serviceScope.launch { handleDetachedEndOfFile(generation) }
         }
       }
     }

@@ -73,9 +73,11 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   override suspend fun recoverArtwork(path:String):String?=artworkRecovery?.invoke(path)
   private var favoritePaths=emptySet<String>()
   private fun LocalAudioTrack.favoriteKey()=LocalAudioPolicy.favoriteKey(id,uri)
+  private fun LocalAudioTrack.playbackArtworkUri()=artworkPath?.let{Uri.fromFile(File(it)).toString()}
   fun stageOnlineTracks(tracks:List<LocalAudioTrack>){
     val merged=(state.value.tracks.associateBy{it.id}+tracks.associateBy{it.id}).values.toList()
     mutableState.update{it.copy(tracks=merged,favorites=merged.filter{track->track.favoriteKey() in favoritePaths}.map{track->track.id}.toSet())};save()
+    PlaybackSession.updateQueueArtwork(tracks.mapNotNull{track->track.playbackArtworkUri()?.let{track.id to it}}.toMap())
   }
   fun registerDownloaded(id:Long,file:File,title:String,artist:String,duration:Long,artwork:String?,album:String?){
     val key="local:download:$id"
@@ -280,7 +282,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     }catch(e:Exception){created?.delete();throw e}
   }
   private fun LocalAudioTrack.playbackItem()=PlaybackItem.fromUri(uri=uri,stableId=id,title=title,artist=artist,mimeType=if(id.contains(":mv:"))"video/mp4"else"audio/*",
-    artworkUri=artworkPath?.let{Uri.fromFile(File(it)).toString()},durationSeconds=(durationMs/1000).toInt())
+    artworkUri=playbackArtworkUri(),durationSeconds=(durationMs/1000).toInt())
   private suspend fun ensureEngine(){
     if(!PlaybackSession.isInitialized){
       withContext(Dispatchers.IO){if(!File(app.filesDir,"mpv.conf").exists())`is`.xyz.mpv.Utils.copyAssets(app)}
@@ -330,13 +332,17 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
           val tracksById=state.value.tracks.associateBy{it.id}
           val tracks=queue.distinct().mapNotNull(tracksById::get).toMutableList()
           if(tracks.none{it.id==id})tracks.add(selected)
-          val items=tracks.map{it.playbackItem()}
           val index=tracks.indexOfFirst{it.id==id}
-          ensureService(items[index],requestAudioFocus=!initiallyPaused)
-          items to index
+          ensureService(tracks[index].playbackItem(),requestAudioFocus=!initiallyPaused)
+          tracks to index
         },
-        commit=commit@{(selected,wantedMode),(items,index)->
+        commit=commit@{(selected,wantedMode),(tracks,index)->
           if(ticket!=generation)return@commit
+          // Artwork may arrive while the playback service is starting.
+          val latestTracks=state.value.tracks.associateBy{it.id}
+          val items=tracks.map{track->
+            track.playbackItem().copy(artworkUri=(latestTracks[track.id]?:track).playbackArtworkUri())
+          }
           PlaybackSession.replaceQueue(items,index,isExplicitQueue=true)
           applyMode(wantedMode)
           val loadGeneration=PlaybackSession.load(items[index],initialPositionSeconds=resumePosition/1000.0,initiallyPaused=initiallyPaused)

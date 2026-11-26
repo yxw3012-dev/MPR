@@ -219,6 +219,14 @@ data class PlaybackQueueState(
 }
 
 internal object PlaybackQueueReducer {
+  fun updateArtwork(state: PlaybackQueueState, artworkById: Map<String, String>): PlaybackQueueState {
+    val items = state.items.map { item ->
+      val artworkUri = artworkById[item.stableId]
+      if (artworkUri == null || artworkUri == item.artworkUri) item else item.copy(artworkUri = artworkUri)
+    }
+    return if (items == state.items) state else state.copy(items = items)
+  }
+
   fun replace(
     previous: PlaybackQueueState,
     items: List<PlaybackItem>,
