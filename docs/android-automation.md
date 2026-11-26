@@ -36,7 +36,7 @@ MPR 在私有仓库 `yxw3012-dev/MPR` 中开发，以 `main` 为默认分支。P
 1. 打开仓库 **Settings → Actions → Runners → New self-hosted runner**，选择 **Windows → x64**。使用页面当时给出的官方下载链接与 SHA-256，在仓库外或忽略目录下载和解压。首次验证使用 2.338.2。
 2. 用平时运行 ADB 的普通 Windows 登录账户打开 PowerShell 7。按页面配置命令注册，在命令末尾加入 `--labels mpr-windows-android --no-default-labels`。将 Runner 消息中的 Windows Service 选项选为否。注册令牌只在这次终端操作使用。
 3. 核对 `git --version` 和 `$PSVersionTable.PSVersion`。本机 SDK、JDK、AAR、arm64 预编译库和离线源码 ZIP 继续使用原位置。脚本检查这些文件的版本和摘要。原签名文件保留在系统本地。
-4. 在干净的 GitHub 检出中启动下面的脚本，保留进程。现有工作区 `D:\projects\MPR` 用作本机工具和资源来源。需要使用 Windows 已配置的 HTTP 代理时，在命令后加 `-Proxy ('http://' + (Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Internet Settings').ProxyServer)`。该选项同时传给 Runner 网络栈和 Gradle。本机实测代理无法连接 Artifact 的 Azure Blob 端点，而直连可用，需加 `-DirectArtifactStorage` 让现有代理绕过 `.blob.core.windows.net`。本机首次预热完成后，可加 `-Offline`。
+4. 在干净的 GitHub 检出中启动下面的脚本，保留进程。现有工作区 `D:\projects\MPR` 用作本机工具和资源来源。需要使用 Windows 已配置的 HTTP 代理时，在命令后加 `-Proxy ('http://' + (Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Internet Settings').ProxyServer)`。该选项同时传给 Runner 网络栈和 Gradle。本机实测代理无法稳定完成 Artifact 注册，Azure Blob 上传也需要直连，需加 `-DirectArtifactStorage` 让现有代理绕过 `.blob.core.windows.net` 和 `results-receiver.actions.githubusercontent.com`。本机首次预热完成后，可加 `-Offline`。
 
 ~~~powershell
 & ./.github/scripts/Start-MprRunner.ps1 -RunnerDirectory 'D:/projects/MPR/work/mpr-actions-runner' -MprWorkspace 'D:/projects/MPR'

@@ -36,7 +36,7 @@ if ($Proxy) {
     $env:MPR_GRADLE_PROXY_PORT = [string]$Proxy.Port
 }
 if ($DirectArtifactStorage) {
-    $env:NO_PROXY = (@($env:NO_PROXY -split ',') + '.blob.core.windows.net' | Where-Object { $_ } | Select-Object -Unique) -join ','
+    $env:NO_PROXY = (@($env:NO_PROXY -split ',') + @('.blob.core.windows.net', 'results-receiver.actions.githubusercontent.com') | Where-Object { $_ } | Select-Object -Unique) -join ','
 }
 $env:MPR_GRADLE = $GradleLauncher
 $env:MPR_NATIVE_DIR = Join-Path $workspace 'work/native-prebuilt'
