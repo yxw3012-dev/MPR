@@ -383,7 +383,10 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   private suspend fun deleteLegacy(node:Node){if(privateMode){if(node.legacyKind==1)database.secureMediaDao().deleteById(node.legacyId);if(node.legacyKind==2)database.privateImageDao().delete(node.legacyId)}}
   private suspend fun updateLegacyPath(node:Node,path:String){if(!privateMode)return;if(node.legacyKind==1)database.secureMediaDao().updateManagedPath(node.legacyId,path);if(node.legacyKind==2)database.privateImageDao().updateManagedPath(node.legacyId,path)}
   private suspend fun updateLegacyFolder(node:Node,album:Album?){if(!privateMode)return;if(node.legacyKind==1)database.secureMediaDao().moveToFolder(listOf(node.legacyId),album?.videoFolder);if(node.legacyKind==2)database.privateImageDao().move(listOf(node.legacyId),album?.imageFolder)}
-  private fun thumbnailKey(item:GalleryMedia,side:Int) = "${item.uri}:${item.timestamp}:$side"
+  private fun thumbnailKey(item:GalleryMedia,side:Int):String {
+    val key = "${item.uri}:${item.timestamp}:$side"
+    return if (item.video) "$key:video-cover-v2" else key
+  }
 
   override fun cachedThumbnail(id:Int,size:Int):Bitmap? {
     val item=state.value.media.getOrNull(id)?.takeIf{it.present}?:return null
@@ -399,8 +402,8 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     val side=size.coerceIn(64,2048);val key=thumbnailKey(item,side);images.get(key)?.let{return@withPermit it}
     val disk=if(privateMode && side==256)thumbnailFile(item) else null
     if(disk!=null && disk.isFile)BitmapFactory.decodeFile(disk.path)?.let{images.put(key,it);return@withPermit it}
-    try{val uri=Uri.parse(item.uri);val fast=if(Build.VERSION.SDK_INT>=29&&side<=512)runCatching{app.contentResolver.loadThumbnail(uri,Size(side,side),null)}.getOrNull()else null
-      val bitmap=fast?:if(item.video){val r=MediaMetadataRetriever();try{r.setDataSource(app,uri);if(Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,side,side)else r.frameAtTime}finally{r.release()}}
+    try{val uri=Uri.parse(item.uri);val fast=if(!item.video&&Build.VERSION.SDK_INT>=29&&side<=512)runCatching{app.contentResolver.loadThumbnail(uri,Size(side,side),null)}.getOrNull()else null
+      val bitmap=fast?:if(item.video)loadGalleryVideoCover(app,uri,side)
       else if(Build.VERSION.SDK_INT>=28)ImageDecoder.decodeBitmap(ImageDecoder.createSource(app.contentResolver,uri)){decoder,info,_->val scale=(side.toFloat()/maxOf(info.size.width,info.size.height)).coerceAtMost(1f);decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1));decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE}
       else{val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true};app.contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,bounds)};var sample=1;while(maxOf(bounds.outWidth,bounds.outHeight)/sample>side)sample*=2;app.contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{inSampleSize=sample})}}
       bitmap?.also{result->
