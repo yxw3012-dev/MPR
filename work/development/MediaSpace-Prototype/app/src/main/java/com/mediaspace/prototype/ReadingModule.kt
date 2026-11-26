@@ -166,7 +166,7 @@ import kotlin.math.roundToInt
       if(!screen.startsWith("reader:")) {
         if(menu)Box(Modifier.fillMaxSize().quietClick{menu=false})
         MusicSearchMotion(search,query,{query=it;selection=null},{menu=false;selection=null;search=true},{if(selection!=null)selection=null else search=false},{state.rememberSearch(query)},menu,{selection=null;menu=!menu},{menu=false},{choice->when(choice){"管理分类"->showDialog("manage");"添加书籍"->showDialog(if(category!=null)"members:${category.id}" else "add");"新建分类"->showDialog("new");"设置"->if(backend!=null)backend.settings()else android.widget.Toast.makeText(context,"设置入口已保留",android.widget.Toast.LENGTH_SHORT).show()}},placeholder="搜索本地书籍、作者",menuItems=menuItems+(if(screen!="home")listOf("管理分类" to R.drawable.ms_menu) else emptyList()),menuEnabled=screen!="progress",
-          betweenSearchAndMenu=if (pageBooks.isEmpty()) null else {{
+          betweenSearchAndMenu=if (screen == "home" || pageBooks.isEmpty()) null else {{
             BatchAction(selectedBooks != null, visual = 18.dp) {
               menu = false
               selection = if (selectedBooks == null) emptySet() else null
@@ -218,7 +218,7 @@ import kotlin.math.roundToInt
         enabled = selectedBooks != null && snapshot?.busy != true,
         countLabel = "已选 ${selected.size} 本",
         moveLabel = "加入分类",
-        moveCaption = "加入分类",
+        actionWidth = 48.dp,
         deleteLabel = "删除所选书籍",
         onAll = { selection = if (selected == visibleBooks) emptySet() else visibleBooks },
         onMove = { destination = null; showDialog("selection:add") },

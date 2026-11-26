@@ -1,7 +1,11 @@
 package com.mediaspace.prototype
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -77,10 +81,15 @@ private class SearchEraseRun(val text:String) {
   }
   val p=progress.value
   val visible=expanded||p>0f
+  val extraActionWidth by animateDpAsState(
+    targetValue = if (betweenSearchAndMenu != null) 48.dp else 0.dp,
+    animationSpec = tween(220, easing = FastOutSlowInEasing),
+    label = "toolbar action spacing",
+  )
   BackHandler(visible){close()}
   BoxWithConstraints(Modifier.fillMaxSize()) {
     val trailingActionLeft = maxWidth - (if (menuEnabled) 104.dp else 56.dp)
-    val extraWidth = if (betweenSearchAndMenu == null) 0.dp else 48.dp * (1f - p)
+    val extraWidth = extraActionWidth * (1f - p)
     val slotLeft = maxWidth - 104.dp + (if (menuEnabled) 0.dp else 48.dp * (1f - p)) - extraWidth
     val fieldLeft=slotLeft+(24.dp-slotLeft)*p
     val fieldWidth=(maxWidth-56.dp-fieldLeft).coerceAtLeast(48.dp)
@@ -137,7 +146,11 @@ private class SearchEraseRun(val text:String) {
       }
     }
     if (!visible && betweenSearchAndMenu != null) {
-      Box(Modifier.offset(x = trailingActionLeft, y = 8.dp).size(48.dp)) {
+      AnimatedVisibility(
+        visible = extraActionWidth == 48.dp,
+        modifier = Modifier.offset(x = trailingActionLeft, y = 8.dp).size(48.dp),
+        enter = fadeIn(tween(140)),
+      ) {
         betweenSearchAndMenu()
       }
     }
