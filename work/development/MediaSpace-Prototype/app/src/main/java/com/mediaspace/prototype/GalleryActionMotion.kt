@@ -1,13 +1,23 @@
 package com.mediaspace.prototype
 
 import android.graphics.Paint
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -27,18 +37,62 @@ import kotlinx.coroutines.launch
 @Composable private fun GalleryMotionAction(kind:String,label:String,enabled:Boolean,modifier:Modifier,onAction:()->Unit){
   val phase=remember{Animatable(0f)};var running by remember{mutableStateOf(false)};val scope=rememberCoroutineScope()
   BatchIconButton(label,enabled&&!running,modifier,{if(!running){running=true;scope.launch{try{phase.snapTo(0f);phase.animateTo(1f,tween(if(kind=="delete")320 else if(kind=="exit")420 else 500,easing=LinearEasing));onAction()}finally{running=false;phase.snapTo(0f)}}}}){
-    when(kind){"exit"->GalleryExitGlyph(phase.value,Modifier.size(24.dp));"move"->GalleryFolderInputGlyph(phase.value,Modifier.size(24.dp));"rename"->GalleryRenameGlyph(phase.value,Modifier.size(24.dp));else->PinchingTrashGlyph(kotlin.math.sin(phase.value*kotlin.math.PI).toFloat(),Modifier.size(24.dp))}
+    val icon = Modifier.size(24.dp)
+    when(kind){"exit"->GalleryExitGlyph(phase.value,icon);"move"->GalleryFolderInputGlyph(phase.value,icon);"rename"->GalleryRenameGlyph(phase.value,icon);else->PinchingTrashGlyph(kotlin.math.sin(phase.value*kotlin.math.PI).toFloat(),icon)}
   }
 }
-@Composable internal fun GallerySelectionBar(count:Int,all:Boolean,enabled:Boolean,albums:Boolean,onAll:()->Unit,onMove:()->Unit,onDelete:()->Unit,onRename:()->Unit,onCancel:()->Unit){
+@Composable
+internal fun MediaNavigationVisibility(visible: Boolean, content: @Composable () -> Unit) {
+  AnimatedVisibility(
+    visible,
+    enter = fadeIn(tween(220, delayMillis = 280)),
+    exit = fadeOut(tween(120)),
+  ) { content() }
+}
+
+@Composable
+internal fun MediaSelectionVisibility(
+  visible: Boolean,
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  AnimatedVisibility(
+    visible,
+    modifier,
+    enter = fadeIn(tween(220, delayMillis = 120)) + slideInVertically(tween(260)) { -it },
+    exit = fadeOut(tween(240)) + slideOutVertically(tween(280)) { -it },
+  ) { content() }
+}
+
+@Composable
+internal fun MediaSelectionBar(
+  count: Int,
+  all: Boolean,
+  enabled: Boolean,
+  onAll: () -> Unit,
+  onMove: () -> Unit,
+  onDelete: () -> Unit,
+  onCancel: () -> Unit,
+  onRename: (() -> Unit)? = null,
+  onRemove: (() -> Unit)? = null,
+  countLabel: String = "已选 $count 项",
+  moveLabel: String = "移动到相册",
+  deleteLabel: String = "删除所选项目",
+  actionWidth: Dp = 44.dp,
+) {
   val progress by animateFloatAsState(if(all)1f else 0f,tween(420),label="gallery select all")
   Row(Modifier.fillMaxWidth().height(48.dp).background(androidx.compose.ui.graphics.Color.White).padding(horizontal=12.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-    MusicLabel("已选 $count 项",Modifier.weight(1f),size=11,line=16)
-    if(albums)Box(Modifier.width(44.dp)){androidx.compose.animation.AnimatedVisibility(count==1,enter=androidx.compose.animation.fadeIn(tween(500)),exit=androidx.compose.animation.fadeOut(tween(440))){GalleryMotionAction("rename","重命名相册",enabled&&count==1,Modifier.width(44.dp),onRename)}}
-    BatchIconButton("全选",enabled,Modifier.width(44.dp),onAll){RangeSelectGlyph(progress,Modifier.size(24.dp))}
-    GalleryMotionAction("move","移动到相册",enabled&&count>0,Modifier.width(44.dp),onMove)
-    GalleryMotionAction("delete","删除所选项目",enabled&&count>0,Modifier.width(44.dp),onDelete)
-    GalleryMotionAction("exit","退出多选",enabled,Modifier.width(44.dp),onCancel)
+    MusicLabel(countLabel,Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },size=11,line=16)
+    if(onRename != null)Box(Modifier.width(44.dp)){androidx.compose.animation.AnimatedVisibility(count==1,enter=androidx.compose.animation.fadeIn(tween(500)),exit=androidx.compose.animation.fadeOut(tween(440))){GalleryMotionAction("rename","重命名相册",enabled&&count==1,Modifier.width(44.dp),onRename)}}
+    BatchIconButton(if (all) "取消全选" else "全选",enabled,Modifier.width(actionWidth),onAll){RangeSelectGlyph(progress,Modifier.size(24.dp))}
+    GalleryMotionAction("move",moveLabel,enabled&&count>0,Modifier.width(actionWidth),onMove)
+    if (onRemove != null) {
+      BatchIconButton("移出分类", enabled && count > 0, Modifier.width(actionWidth), onRemove) {
+        MusicLabel("移出分类", Modifier.clearAndSetSemantics {}, size = 10, line = 13, maxLines = 1)
+      }
+    }
+    GalleryMotionAction("delete",deleteLabel,enabled&&count>0,Modifier.width(actionWidth),onDelete)
+    GalleryMotionAction("exit","退出多选",enabled,Modifier.width(actionWidth),onCancel)
   }
 }
 

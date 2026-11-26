@@ -47,6 +47,11 @@ class ConnectedReadingRepository(private val activity:ComponentActivity):Reading
   override fun importBooks(uris:List<String>){vm.importBooks(uris.distinct().map(android.net.Uri::parse),epubImporter={inspectEpub(activity.applicationContext,it)})}
   override fun cancelImport(){vm.cancelImport()}
   override fun open(id:Int){state.value.books.getOrNull(id)?.takeIf{it.present}?.let{activity.startActivity(Intent(activity,ReadingActivity::class.java).putExtra("book",it.key))}}
+  override fun deleteBooks(ids: Set<Int>) {
+    val selected = state.value.books.filter { it.present && it.id in ids }.mapTo(hashSetOf()) { it.key }
+    val books = vm.books.value.filter { it.id in selected }
+    if (books.isNotEmpty()) vm.deleteBooks(books)
+  }
   override fun refresh(){vm.refreshBooks()}
   override fun settings(){activity.startActivity(Intent(activity,app.infinity.mpvz.MainActivity::class.java).putExtra("mediaspace_settings",true))}
   override fun clearError(){vm.message.value=null;mutable.update{it.copy(error=null)}}

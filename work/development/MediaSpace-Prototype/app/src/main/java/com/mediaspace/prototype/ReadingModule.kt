@@ -17,7 +17,6 @@ import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -35,10 +34,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -88,12 +84,16 @@ import kotlin.math.roundToInt
   BackHandler(menu && !search){menu=false}
   LaunchedEffect(search,returnSearch){if(!search&&!returnSearch){delay(200);query=""}}
   val category=state.categories.firstOrNull{it.id==screen.substringAfter(':',"").toIntOrNull()}
-  val visibleBooks = when {
-    search -> if (query.isBlank()) emptyList() else state.find(query, category?.members ?: state.books)
+  val pageBooks = when {
     screen == "progress" -> state.inProgress() + state.completed()
     category != null -> category.members.filter { it in state.books }
     else -> state.books
-  }.toSet()
+  }
+  val visibleBooks = (if (search) {
+    if (query.isBlank()) emptyList() else state.find(query, category?.members ?: state.books)
+  } else {
+    pageBooks
+  }).toSet()
   val selectedBooks = selection?.intersect(visibleBooks)
   SideEffect { if (selection != selectedBooks) selection = selectedBooks }
   val menuItems=if(screen=="home")listOf("添加书籍" to R.drawable.ms_ui_add,"设置" to R.drawable.ms_settings) else listOf("新建分类" to R.drawable.ms_ui_add,"添加书籍" to R.drawable.ms_import)
@@ -132,12 +132,13 @@ import kotlin.math.roundToInt
             val inProgress = if (isProgress) state.inProgress() else emptyList()
             val completed = if (isProgress) state.completed() else emptyList()
             Column(Modifier.fillMaxSize()) {
-              Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp,end=16.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically) {
-                MusicAction(R.drawable.ms_back,"返回阅读",Modifier.height(40.dp),visual=20.dp){if(shownSelection!=null)selection=null else back()}
-                Spacer(Modifier.weight(1f))
-                if (visibleBooks.isNotEmpty() && shown.name == screen && !search) {
-                  BatchAction(shownSelection != null, visual = 18.dp) {
-                    selection = if (shownSelection == null) emptySet() else null
+              Box(Modifier.fillMaxWidth().height(48.dp)) {
+                MediaNavigationVisibility(shownSelection == null) {
+                  Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp, start = 16.dp, end = 16.dp).height(40.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    MusicAction(R.drawable.ms_back, "返回阅读", Modifier.height(40.dp), visual = 20.dp) { back() }
                   }
                 }
               }
@@ -171,7 +172,15 @@ import kotlin.math.roundToInt
       }
       if(!screen.startsWith("reader:")) {
         if(menu)Box(Modifier.fillMaxSize().quietClick{menu=false})
-        MusicSearchMotion(search,query,{query=it;selection=null},{menu=false;selection=null;search=true},{if(selection!=null)selection=null else search=false},{state.rememberSearch(query)},menu,{selection=null;menu=!menu},{menu=false},{choice->when(choice){"管理分类"->showDialog("manage");"添加书籍"->showDialog(if(category!=null)"members:${category.id}" else "add");"新建分类"->showDialog("new");"设置"->if(backend!=null)backend.settings()else android.widget.Toast.makeText(context,"设置入口已保留",android.widget.Toast.LENGTH_SHORT).show()}},placeholder="搜索本地书籍、作者",menuItems=menuItems+(if(screen!="home")listOf("管理分类" to R.drawable.ms_menu) else emptyList()),menuEnabled=screen!="progress") {
+        MusicSearchMotion(search,query,{query=it;selection=null},{menu=false;selection=null;search=true},{if(selection!=null)selection=null else search=false},{state.rememberSearch(query)},menu,{selection=null;menu=!menu},{menu=false},{choice->when(choice){"管理分类"->showDialog("manage");"添加书籍"->showDialog(if(category!=null)"members:${category.id}" else "add");"新建分类"->showDialog("new");"设置"->if(backend!=null)backend.settings()else android.widget.Toast.makeText(context,"设置入口已保留",android.widget.Toast.LENGTH_SHORT).show()}},placeholder="搜索本地书籍、作者",menuItems=menuItems+(if(screen!="home")listOf("管理分类" to R.drawable.ms_menu) else emptyList()),menuEnabled=screen!="progress",
+          navigationVisible = selectedBooks == null,
+          betweenSearchAndMenu=if (screen == "home" || pageBooks.isEmpty()) null else {{
+            BatchAction(selectedBooks != null, visual = 18.dp) {
+              menu = false
+              selection = if (selectedBooks == null) emptySet() else null
+            }
+          }},
+        ) {
           Row(Modifier.fillMaxWidth().padding(horizontal=24.dp).height(48.dp),verticalAlignment=Alignment.CenterVertically){MusicLabel(category?.name?:"本地书籍",Modifier.weight(1f),size=14,line=20)};MusicRule(Modifier.padding(horizontal=24.dp))
           if(query.isBlank())RecentSearchHistory(state.searches,{query=it;state.rememberSearch(it)},{state.searches=emptyList()},Modifier.weight(1f))
           else {
@@ -204,22 +213,40 @@ import kotlin.math.roundToInt
         }
       }
       BackHandler(selectedBooks != null && dialog == null) { selection = null }
-    }
-    if (selectedBooks != null) {
-      ReadingSelectionBar(
-        count = selectedBooks.size,
-        all = visibleBooks.isNotEmpty() && selectedBooks == visibleBooks,
-        onAll = { selection = if (selectedBooks == visibleBooks) emptySet() else visibleBooks },
-        onAdd = { destination = null; showDialog("selection:add") },
-        onRemove = category?.let { target ->
-          { state.removeCategoryMembers(target.id, selectedBooks); selection = null }
-        },
-        onDone = { selection = null },
-      )
+      MediaSelectionVisibility(
+        visible = selectedBooks != null,
+        modifier = Modifier.align(Alignment.TopCenter),
+      ) {
+        val selected = selectedBooks.orEmpty()
+        MediaSelectionBar(
+          count = selected.size,
+          all = visibleBooks.isNotEmpty() && selected == visibleBooks,
+          enabled = selectedBooks != null && snapshot?.busy != true,
+          countLabel = "已选 ${selected.size} 本",
+          moveLabel = "加入分类",
+          actionWidth = 48.dp,
+          deleteLabel = "删除所选书籍",
+          onAll = { selection = if (selected == visibleBooks) emptySet() else visibleBooks },
+          onMove = { destination = null; showDialog("selection:add") },
+          onDelete = { showDialog("selection:delete") },
+          onRemove = category?.let { target ->
+            { state.removeCategoryMembers(target.id, selected); selection = null }
+          },
+          onCancel = { selection = null },
+        )
+      }
     }
   }
   snapshot?.error?.let{message->MediaDialog("阅读",message,{backend?.clearError()},"确定",{backend?.clearError()}){}}
   dialog?.let{kind->when(kind) {
+    "selection:delete" -> {
+      val selected = selectedBooks.orEmpty()
+      MediaDialog("删除书籍", "将从书架删除所选的 ${selected.size} 本书及其阅读进度。导入前的原文件保留。", { dialog = null }, "删除", {
+        if (backend != null) backend.deleteBooks(selected) else state.deletePreviewBooks(selected)
+        dialog = null
+        selection = null
+      }, selected.isNotEmpty() && snapshot?.busy != true) {}
+    }
     "selection:add" -> {
       val choices = state.categories.filter { target -> selectedBooks.orEmpty().any { it !in target.members } }
       val target = choices.firstOrNull { it.id == destination }
@@ -417,36 +444,6 @@ private fun Modifier.readingBookClick(
 @Composable private fun ReadingBookCheck(checked: Boolean, modifier: Modifier) {
   Box(modifier.padding(4.dp).size(32.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) {
     BatchCheckboxGlyph(checked, Modifier.size(24.dp))
-  }
-}
-
-@Composable private fun ReadingSelectionBar(
-  count: Int,
-  all: Boolean,
-  onAll: () -> Unit,
-  onAdd: () -> Unit,
-  onRemove: (() -> Unit)?,
-  onDone: () -> Unit,
-) {
-  Column(Modifier.widthIn(max = 440.dp).fillMaxWidth().background(Color.White)) {
-    MusicRule()
-    Row(
-      Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 12.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      MusicLabel("已选 $count 本", Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-        size = 13, line = 20)
-      BatchIconButton(if (all) "取消全选" else "全选", true, Modifier.width(48.dp), onAll) {
-        RangeSelectGlyph(if (all) 1f else 0f, Modifier.size(24.dp))
-      }
-      TextButton(onClick = onAdd, enabled = count > 0) { androidx.compose.material3.Text("加入分类") }
-      if (onRemove != null) {
-        TextButton(onClick = onRemove, enabled = count > 0) { androidx.compose.material3.Text("移出分类") }
-      }
-      BatchIconButton("完成多选", true, Modifier.width(48.dp), onDone) {
-        MusicAsset(R.drawable.ms_check, Modifier.size(24.dp), tint = MusicVisual.ink)
-      }
-    }
   }
 }
 
