@@ -36,9 +36,11 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.core.graphics.ColorUtils
 import androidx.media.MediaBrowserServiceCompat
 import androidx.media.session.MediaButtonReceiver
@@ -47,6 +49,7 @@ import app.infinity.mpvz.database.entities.PlaybackStateEntity
 import app.infinity.mpvz.database.repository.PlaylistRepository
 import app.infinity.mpvz.domain.playbackstate.repository.PlaybackStateRepository
 import app.infinity.mpvz.domain.thumbnail.EmbeddedArtworkResolver
+import app.infinity.mpvz.domain.thumbnail.scaleToThumbnailMax
 import app.infinity.mpvz.domain.torrent.TorrentStreamingEngine
 import app.infinity.mpvz.preferences.AdvancedPreferences
 import app.infinity.mpvz.preferences.AudioPreferences
@@ -66,7 +69,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -97,6 +102,7 @@ class MediaPlaybackService :
     private const val PLAYBACK_STATE_SAVE_INTERVAL_MS = 5000L
     private const val PROGRESS_NOTIFICATION_UPDATE_INTERVAL_MS = 2000L
     private const val MEDIA_NOTIFICATION_UPDATE_INTERVAL_MS = 1000L
+    private const val MEDIA_ARTWORK_MAX_PIXELS = 256
     private const val MAX_MEDIA_SESSION_QUEUE_ITEMS = 200
     private const val VIDEO_CONTENT_INTENT_REQUEST_CODE = 1100
     private const val AUDIO_CONTENT_INTENT_REQUEST_CODE = 1101
@@ -390,6 +396,16 @@ class MediaPlaybackService :
     }
 
     serviceScope.launch {
+      PlaybackSession.state
+        .map { Triple(it.generation, it.phase, it.paused) }
+        .distinctUntilChanged()
+        .collect { (_, _, isPaused) ->
+          paused = isPaused
+          refreshTransportControls()
+        }
+    }
+
+    serviceScope.launch {
       advancedPreferences.notificationStyle.changes().drop(1).collect {
         if (!notificationsEnabled()) {
           stopDetachedPlaybackIfNeeded()
@@ -430,6 +446,9 @@ class MediaPlaybackService :
     startId: Int,
   ): Int {
     Log.d(TAG, "Service starting with startId: $startId")
+    if (foregroundReady && PlaybackSession.isInitialized && handleNotificationAction(intent?.action)) {
+      return START_NOT_STICKY
+    }
 
     // MediaButtonReceiver launches us with startForegroundService(). Android 16 enforces the
     // promotion deadline even when there is no live playback session and this start will be
@@ -446,37 +465,8 @@ class MediaPlaybackService :
       return START_NOT_STICKY
     }
 
-    // Handle media button events
     intent?.let {
-      when (it.action) {
-        ACTION_NOTIFICATION_PREVIOUS -> {
-          playPreviousFromSession()
-          if (foregroundReady) return START_NOT_STICKY
-        }
-        ACTION_NOTIFICATION_PLAY_PAUSE -> {
-          togglePlaybackFromNotification()
-          if (foregroundReady) return START_NOT_STICKY
-        }
-        ACTION_NOTIFICATION_NEXT -> {
-          playNextFromSession()
-          if (foregroundReady) return START_NOT_STICKY
-        }
-        ACTION_NOTIFICATION_FAVORITE -> {
-          toggleCurrentItemFavorite()
-          if (foregroundReady) return START_NOT_STICKY
-        }
-        ACTION_NOTIFICATION_MEDIA_FAVORITE -> {
-          toggleCurrentMediaNotificationFavorite()
-          if (foregroundReady) return START_NOT_STICKY
-        }
-        ACTION_NOTIFICATION_CLOSE,
-        ACTION_NOTIFICATION_STOP,
-        -> {
-          stopPlaybackAndService(force = true)
-          return START_NOT_STICKY
-        }
-        else -> MediaButtonReceiver.handleIntent(mediaSession, it)
-      }
+      MediaButtonReceiver.handleIntent(mediaSession, it)
 
       val title = it.getStringExtra("media_title")
       val artist = it.getStringExtra("media_artist")
@@ -489,16 +479,13 @@ class MediaPlaybackService :
       }
       serviceMediaKindInitialized = true
 
-      if (!title.isNullOrBlank()) {
-        mediaTitle = FileTypeUtils.stripExtension(title)
-        mediaArtist = artist ?: ""
-        Log.d(TAG, "Media info from intent: $mediaTitle")
-      }
-      if (!identifier.isNullOrBlank()) {
-        mediaIdentifier = identifier
-      }
-      if (!uri.isNullOrBlank()) {
-        mediaUri = uri
+      if (currentMediaSpaceMusicItem() == null) {
+        if (!title.isNullOrBlank()) {
+          mediaTitle = FileTypeUtils.stripExtension(title)
+          mediaArtist = artist.orEmpty()
+        }
+        if (!identifier.isNullOrBlank()) mediaIdentifier = identifier
+        if (!uri.isNullOrBlank()) mediaUri = uri
       }
     }
 
@@ -554,8 +541,24 @@ class MediaPlaybackService :
     foregroundReady = true
     syncMediaSessionVisibility()
     Log.d(TAG, "Foreground service started successfully")
+    handleNotificationAction(intent?.action)
 
     return START_NOT_STICKY
+  }
+
+  private fun handleNotificationAction(action: String?): Boolean {
+    when (action) {
+      ACTION_NOTIFICATION_PREVIOUS -> playPreviousFromSession()
+      ACTION_NOTIFICATION_PLAY_PAUSE -> setPlaybackFromNotification(
+        shouldPlay = PlaybackSession.state.value.paused,
+      )
+      ACTION_NOTIFICATION_NEXT -> playNextFromSession()
+      ACTION_NOTIFICATION_FAVORITE -> toggleCurrentItemFavorite()
+      ACTION_NOTIFICATION_MEDIA_FAVORITE -> toggleCurrentMediaNotificationFavorite()
+      ACTION_NOTIFICATION_CLOSE, ACTION_NOTIFICATION_STOP -> stopPlaybackAndService(force = true)
+      else -> return false
+    }
+    return true
   }
 
   @SuppressLint("ForegroundServiceType")
@@ -595,20 +598,23 @@ class MediaPlaybackService :
     identifier: String? = null,
   ) {
     serviceScope.launch {
-      val resolvedTitle = FileTypeUtils.stripExtension(title)
       val resolvedIdentifier = identifier?.takeIf { it.isNotBlank() }
+      val track = currentMediaSpaceMusicItem()
+      if (track != null && resolvedIdentifier != null && track.stableId != resolvedIdentifier) return@launch
+      val resolvedTitle = FileTypeUtils.stripExtension(track?.title?.takeIf { it.isNotBlank() } ?: title)
+      val resolvedArtist = if (track == null) artist else track.artist.orEmpty()
       // A metadata-only Activity sync must not erase artwork already resolved for this queue item.
       // Item changes are cleared explicitly in applySessionItem before the next cover is loaded.
       val artworkChanged = thumbnail?.let(::replaceOwnedThumbnail) ?: false
       val metadataChanged =
         mediaTitle != resolvedTitle ||
-          mediaArtist != artist ||
+          mediaArtist != resolvedArtist ||
           (uri != null && mediaUri != uri) ||
           (resolvedIdentifier != null && mediaIdentifier != resolvedIdentifier) ||
           artworkChanged
 
       mediaTitle = resolvedTitle
-      mediaArtist = artist
+      mediaArtist = resolvedArtist
       uri?.let { mediaUri = it }
       resolvedIdentifier?.let { mediaIdentifier = it }
       if (metadataChanged) {
@@ -625,7 +631,10 @@ class MediaPlaybackService :
     if (source != null && source === lastThumbnailSource?.get() && thumbnail?.isRecycled == false) return false
     val ownedCopy =
       source?.let { bitmap ->
-        runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        runCatching {
+          // MediaSession publishes two bitmap keys, and the notification also carries the cover.
+          bitmap.copy(Bitmap.Config.ARGB_8888, false)?.scaleToThumbnailMax(MEDIA_ARTWORK_MAX_PIXELS)
+        }.getOrNull()
       }
     val previous = thumbnail
     lastThumbnailSource = source?.let(::WeakReference)
@@ -709,20 +718,6 @@ class MediaPlaybackService :
 
 
 
-  private fun handleMediaPlayAction(shouldPlay: Boolean) {
-    when (gesturePreferences.mediaPlayGesture.get()) {
-      SingleActionGesture.PlayPause -> {
-        if (shouldPlay && !PlaybackSession.state.value.surfaceAttached && !takeAudioOwnership()) return
-        PlaybackSession.setPropertyBoolean("pause", !shouldPlay)
-        refreshTransportControls()
-      }
-      SingleActionGesture.Custom -> PlaybackSession.command("keypress", CustomKeyCodes.MediaPlay.keyCode)
-      SingleActionGesture.Seek,
-      SingleActionGesture.None,
-      -> Unit
-    }
-  }
-
   private fun seekByConfiguredInterval(direction: Int) {
     val seconds = gesturePreferences.doubleTapToSeekDuration.get() * direction
     val seekMode =
@@ -754,7 +749,6 @@ class MediaPlaybackService :
       currentPositionSeconds = 0.0
       lastPublishedPositionSeconds = 0.0
       mediaDurationSeconds = 0.0
-      paused = false
       playbackSpeed = 1.0f
       isCurrentFavorite = false
       chapters = emptyList()
@@ -952,9 +946,8 @@ class MediaPlaybackService :
     updateNotification()
   }
 
-  private fun togglePlaybackFromNotification() {
+  private fun setPlaybackFromNotification(shouldPlay: Boolean) {
     if (!canHandleTransportAction()) return
-    val shouldPlay = PlaybackSession.getPropertyBoolean("pause") != false
     if (shouldPlay && !PlaybackSession.state.value.surfaceAttached && !takeAudioOwnership()) return
     paused = !shouldPlay
     PlaybackSession.setPropertyBoolean("pause", paused)
@@ -1036,16 +1029,30 @@ class MediaPlaybackService :
       MediaSessionCompat(this, TAG).apply {
         setCallback(
           object : MediaSessionCompat.Callback() {
+            override fun onMediaButtonEvent(mediaButtonEvent: Intent): Boolean {
+              val event = IntentCompat.getParcelableExtra(mediaButtonEvent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+              val gesture = gesturePreferences.mediaPlayGesture.get()
+              if (gesture == SingleActionGesture.PlayPause || event == null || event.keyCode !in setOf(
+                  KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                  KeyEvent.KEYCODE_MEDIA_PLAY,
+                  KeyEvent.KEYCODE_MEDIA_PAUSE,
+                  KeyEvent.KEYCODE_HEADSETHOOK,
+                )
+              ) return super.onMediaButtonEvent(mediaButtonEvent)
+              if (gesture == SingleActionGesture.Custom && event.action == KeyEvent.ACTION_DOWN &&
+                event.repeatCount == 0 && canHandleTransportAction()
+              ) {
+                PlaybackSession.command("keypress", CustomKeyCodes.MediaPlay.keyCode)
+              }
+              return true
+            }
+
             override fun onPlay() {
-              if (!canHandleTransportAction()) return
-              Log.d(TAG, "onPlay called")
-              handleMediaPlayAction(shouldPlay = true)
+              setPlaybackFromNotification(shouldPlay = true)
             }
 
             override fun onPause() {
-              if (!canHandleTransportAction()) return
-              Log.d(TAG, "onPause called")
-              handleMediaPlayAction(shouldPlay = false)
+              setPlaybackFromNotification(shouldPlay = false)
             }
 
             override fun onStop() {
@@ -1147,6 +1154,7 @@ class MediaPlaybackService :
           .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
           .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, mediaArtist)
           .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
+          .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, mediaArtist)
           .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, sanitizedDurationMs())
 
       thumbnail?.let {
@@ -1165,11 +1173,13 @@ class MediaPlaybackService :
       val duration = sanitizedDurationMs()
       var actions =
         PlaybackStateCompat.ACTION_PLAY_PAUSE or
+          PlaybackStateCompat.ACTION_PLAY or
+          PlaybackStateCompat.ACTION_PAUSE or
           PlaybackStateCompat.ACTION_STOP
-      actions = actions or if (paused) PlaybackStateCompat.ACTION_PLAY else PlaybackStateCompat.ACTION_PAUSE
       if (duration > 0L) actions = actions or PlaybackStateCompat.ACTION_SEEK_TO
       if (PlaybackSession.hasPrevious()) actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
       if (PlaybackSession.hasNext()) actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+      if (publishedQueueIndexes.isNotEmpty()) actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_QUEUE_ITEM
 
       val state =
         when (PlaybackSession.state.value.phase) {
@@ -1621,9 +1631,6 @@ class MediaPlaybackService :
     when (property) {
       "pause" -> {
         serviceScope.launch {
-          paused = value
-          updateMediaSessionPlaybackState()
-          updateNotification()
           schedulePlaybackStateSave(force = true)
         }
       }
@@ -1646,10 +1653,12 @@ class MediaPlaybackService :
     property: String,
     value: String,
   ) {
+    val generation = PlaybackSession.state.value.generation
     when (property) {
       "media-title" -> {
         if (value.isNotBlank()) {
           serviceScope.launch {
+            if (!acceptMpvTextMetadata(generation)) return@launch
             if (mediaTitle == value) return@launch
             mediaTitle = value
             updateMediaSessionMetadata()
@@ -1659,12 +1668,24 @@ class MediaPlaybackService :
       }
       "metadata/artist" -> {
         serviceScope.launch {
+          if (!acceptMpvTextMetadata(generation)) return@launch
           if (mediaArtist == value) return@launch
           mediaArtist = value
           updateMediaSessionMetadata()
           updateNotification()
         }
       }
+    }
+  }
+
+  private fun acceptMpvTextMetadata(generation: Long): Boolean {
+    return PlaybackSession.isCurrentGeneration(generation) && currentMediaSpaceMusicItem() == null
+  }
+
+  private fun currentMediaSpaceMusicItem(): PlaybackItem? {
+    if (!app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION) return null
+    return PlaybackSession.queue.value.currentItem?.takeIf {
+      it.stableId.startsWith("online:") || it.stableId.startsWith("local:")
     }
   }
 

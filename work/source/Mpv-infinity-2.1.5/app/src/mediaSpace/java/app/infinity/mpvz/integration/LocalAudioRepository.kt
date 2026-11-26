@@ -297,7 +297,6 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   private suspend fun ensureService(item:PlaybackItem,requestAudioFocus:Boolean=true){
     state.value.tracks.firstOrNull{it.id==item.stableId}?.artworkPath?.let{path->scope.launch{recoverArtwork(path)}}
     val intent=Intent(app,MediaPlaybackService::class.java).putExtra("audio_background_playback",true)
-      .putExtra("media_title",item.title).putExtra("media_artist",item.artist).putExtra("media_uri",item.originalUri).putExtra("media_identifier",item.stableId)
     ContextCompat.startForegroundService(app,intent)
     val binding=serviceBinding?:PlaybackServiceBinding().also{
       check(app.bindService(intent,it,Context.BIND_AUTO_CREATE)){"播放服务连接失败"}
@@ -308,7 +307,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       isForegroundReady=MediaPlaybackService::isForegroundReady,
       releaseTimedOutBinding=binding::release,
     )
-    active.setPlaylistInfo(!item.stableId.contains(":mv:"));active.setMediaInfo(item.title.orEmpty(),item.artist.orEmpty(),uri=item.originalUri,identifier=item.stableId)
+    active.setPlaylistInfo(!item.stableId.contains(":mv:"))
     check(!requestAudioFocus||active.takeAudioOwnership()){ "暂时无法获取音频焦点，请稍后重试" }
   }
   override fun play(id:String,queue:List<String>)=startPlayback(id,queue,0)
