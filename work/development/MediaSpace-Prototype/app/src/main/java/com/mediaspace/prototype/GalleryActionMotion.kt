@@ -2,10 +2,8 @@ package com.mediaspace.prototype
 
 import android.graphics.Paint
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.*
@@ -13,7 +11,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -45,20 +42,25 @@ import kotlinx.coroutines.launch
   }
 }
 @Composable
+internal fun MediaNavigationVisibility(visible: Boolean, content: @Composable () -> Unit) {
+  AnimatedVisibility(
+    visible,
+    enter = fadeIn(tween(220, delayMillis = 280)),
+    exit = fadeOut(tween(120)),
+  ) { content() }
+}
+
+@Composable
 internal fun MediaSelectionVisibility(
   visible: Boolean,
   modifier: Modifier = Modifier,
-  atBottom: Boolean = false,
   content: @Composable () -> Unit,
 ) {
-  val enter = fadeIn(tween(220, delayMillis = 120)) +
-    slideInVertically(tween(260)) { if (atBottom) it else -it }
-  val exit = fadeOut(tween(240)) + slideOutVertically(tween(280)) { if (atBottom) it else -it }
   AnimatedVisibility(
     visible,
     modifier,
-    enter = if (atBottom) enter + expandVertically(tween(260), expandFrom = Alignment.Bottom) else enter,
-    exit = if (atBottom) exit + shrinkVertically(tween(280), shrinkTowards = Alignment.Bottom) else exit,
+    enter = fadeIn(tween(220, delayMillis = 120)) + slideInVertically(tween(260)) { -it },
+    exit = fadeOut(tween(240)) + slideOutVertically(tween(280)) { -it },
   ) { content() }
 }
 

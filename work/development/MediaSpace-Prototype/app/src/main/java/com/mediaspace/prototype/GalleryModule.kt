@@ -3,8 +3,6 @@ package com.mediaspace.prototype
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -95,7 +93,7 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
           val ids=datedPhotos(state.find("",shownKind,if(inAlbum)shownAlbum?.members.orEmpty()else state.items.toList()),catalog).map{it.id}
           val entries=albumsAt(shown.name)
           Column(Modifier.fillMaxSize()){
-            Box(Modifier.fillMaxWidth().height(48.dp)){androidx.compose.animation.AnimatedVisibility(!selecting,enter=fadeIn(tween(220,delayMillis=280)),exit=fadeOut(tween(120))){Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp).height(40.dp)){MusicAction(R.drawable.ms_back,"返回相册",Modifier.height(40.dp),visual=20.dp){back()}}}}
+            Box(Modifier.fillMaxWidth().height(48.dp)){MediaNavigationVisibility(!selecting){Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp).height(40.dp)){MusicAction(R.drawable.ms_back,"返回相册",Modifier.height(40.dp),visual=20.dp){back()}}}}
             MediaHeading(when(shown.name){"photos"->"PHOTOS";"clips"->"CLIPS";"albums","move"->if(privateMode)"PRIVATE"else"ALBUMS";else->"ALBUM"},when(shown.name){"photos"->"所有照片";"clips"->"视频片段";"move"->"选择目标相册";"albums"->if(privateMode)"私密相册"else"我的相册";else->shownAlbum?.name?:"相册"},false)
             if(shown.name=="albums"||shown.name=="move")Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(top=8.dp,bottom=24.dp)){
               MusicEyebrow(if(shown.name=="move")"02 / DESTINATION ALBUM"else"02 / ALBUMS");Spacer(Modifier.height(8.dp))
@@ -108,7 +106,7 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
         }
       }
       if(menu)Box(Modifier.fillMaxSize().quietClick{menu=false})
-      androidx.compose.animation.AnimatedVisibility(!selecting&&moving==null,enter=fadeIn(tween(220,delayMillis=280)),exit=fadeOut(tween(120))){MusicSearchMotion(search,query,{query=it},{menu=false;search=true},{search=false},{state.rememberSearch(query)},menu,{menu=!menu},{menu=false},{choice->when(choice){"新建相册"->showDialog("new");"添加"->showDialog("add");"设置"->connection?.backend?.openSettings()}},placeholder="搜索本地照片、视频",menuItems=menuItems){
+      MediaNavigationVisibility(!selecting && moving == null){MusicSearchMotion(search,query,{query=it},{menu=false;search=true},{search=false},{state.rememberSearch(query)},menu,{menu=!menu},{menu=false},{choice->when(choice){"新建相册"->showDialog("new");"添加"->showDialog("add");"设置"->connection?.backend?.openSettings()}},placeholder="搜索本地照片、视频",menuItems=menuItems){
         Row(Modifier.fillMaxWidth().padding(horizontal=24.dp).height(48.dp),verticalAlignment=Alignment.CenterVertically){MusicLabel(if(searchingAlbums)"我的相册"else"照片与视频",size=14,line=20)}
         if(kind==0&&!searchingAlbums)SearchResultTabs(tab,listOf("全部","照片","视频")){tab=it};MusicRule(Modifier.padding(horizontal=24.dp))
         if(query.isBlank())RecentSearchHistory(state.searches,{query=it;state.rememberSearch(it)},{state.searches=emptyList()},Modifier.weight(1f))

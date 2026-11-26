@@ -52,6 +52,7 @@ private class SearchEraseRun(val text:String) {
   menu:Boolean,onMenuToggle:()->Unit,onMenuDismiss:()->Unit,onMenuChoose:(String)->Unit,
   placeholder:String="搜索音乐",menuItems:List<Pair<String,Int>> = listOf("音源" to R.drawable.ms_source,"导入" to R.drawable.ms_import,"设置" to R.drawable.ms_settings),menuEnabled:Boolean=true,
   betweenSearchAndMenu: (@Composable () -> Unit)? = null,
+  navigationVisible: Boolean = true,
   content:@Composable ColumnScope.()->Unit,
 ) {
   val progress=remember{Animatable(if(expanded)1f else 0f)}
@@ -99,67 +100,71 @@ private class SearchEraseRun(val text:String) {
         Spacer(Modifier.height(56.dp))
         content()
       }
-      Box(Modifier.offset(x=fieldLeft,y=12.dp).width(fieldWidth).height(40.dp)
-        .graphicsLayer{alpha=p}.clip(RoundedCornerShape(20.dp)).background(MusicVisual.surface)) {
-        if(fieldWidth>80.dp)BasicTextField(fieldValue,{
-          if(it.text!=fieldValue.text||it.selection!=fieldValue.selection){eraseRun=null;cursorSweep=0f;}
-          fieldValue=it;onQuery(it.text)
-        },Modifier.fillMaxSize().padding(start=16.dp,end=48.dp).wrapContentHeight(Alignment.CenterVertically).focusRequester(fieldFocus).onFocusChanged{fieldFocused=it.isFocused},
-          singleLine=true,cursorBrush=SolidColor(Color.Transparent),textStyle=TextStyle(fontFamily=MusicVisual.chinese,fontSize=14.sp,lineHeight=20.sp),
-          keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={confirm()}),
-          decorationBox={input->Box{if(query.isBlank())MusicLabel(placeholder,size=14,line=20,color=MusicVisual.secondary);input()}})
-        if(fieldFocused)Canvas(Modifier.fillMaxSize()) {
-          val left=16.dp.toPx()
-          // Resting arrow tip includes its internal canvas inset; keep a 2dp visible edge gap.
-          val origin=(size.width-35.25.dp.toPx()).coerceAtLeast(left)
-          val x=origin+(left-origin)*cursorSweep
-          val alpha=if(eraseRun!=null||cursorOn)1f else 0f
-          drawLine(MusicVisual.ink.copy(alpha=alpha),Offset(x,size.height/2-8.dp.toPx()),Offset(x,size.height/2+8.dp.toPx()),1.dp.toPx())
-        }
-      }
     }
-    Box(Modifier.offset(x=slotLeft,y=8.dp).size(48.dp).quietClick{
-      if(expanded){
-        cursorSweep=0f
-        cursorOn=true
-        eraseRun=SearchEraseRun(query)
-        fieldValue=TextFieldValue(query,TextRange(query.length))
-        if(fieldWidth>80.dp)fieldFocus.requestFocus()
-        clearReplay++
-      } else onOpen()
-    },contentAlignment=Alignment.Center) {
-      MusicAsset(R.drawable.ms_search,Modifier.size(48.dp).graphicsLayer{alpha=1f-p},"搜索")
-      SearchDeleteGlyph(clearReplay,expanded,Modifier.size(24.dp).graphicsLayer{alpha=p}) { frame ->
-        eraseRun?.let { run ->
-          val count=run.boundaries.size-1
-          val leftward=sweepOut.transform(((frame-5f)/5f).coerceIn(0f,1f))
-          cursorSweep=if(frame<=13f)leftward else (1f-sweepBack.transform(((frame-13f)/11f).coerceIn(0f,1f))).coerceAtLeast(-0.02f)
-          val removed=floor(leftward*count).toInt()
-          if(removed>run.removed) {
-            run.removed=removed
-            val remaining=run.text.substring(0,run.boundaries[count-removed])
-            fieldValue=TextFieldValue(remaining,TextRange(remaining.length))
-            onQuery(remaining)
+    MediaNavigationVisibility(navigationVisible) {
+      Box(Modifier.fillMaxSize()) {
+        if (visible) {
+          Box(Modifier.offset(x=fieldLeft,y=12.dp).width(fieldWidth).height(40.dp)
+            .graphicsLayer{alpha=p}.clip(RoundedCornerShape(20.dp)).background(MusicVisual.surface)) {
+            if(fieldWidth>80.dp)BasicTextField(fieldValue,{
+              if(it.text!=fieldValue.text||it.selection!=fieldValue.selection){eraseRun=null;cursorSweep=0f;}
+              fieldValue=it;onQuery(it.text)
+            },Modifier.fillMaxSize().padding(start=16.dp,end=48.dp).wrapContentHeight(Alignment.CenterVertically).focusRequester(fieldFocus).onFocusChanged{fieldFocused=it.isFocused},
+              singleLine=true,cursorBrush=SolidColor(Color.Transparent),textStyle=TextStyle(fontFamily=MusicVisual.chinese,fontSize=14.sp,lineHeight=20.sp),
+              keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={confirm()}),
+              decorationBox={input->Box{if(query.isBlank())MusicLabel(placeholder,size=14,line=20,color=MusicVisual.secondary);input()}})
+            if(fieldFocused)Canvas(Modifier.fillMaxSize()) {
+              val left=16.dp.toPx()
+              // Resting arrow tip includes its internal canvas inset; keep a 2dp visible edge gap.
+              val origin=(size.width-35.25.dp.toPx()).coerceAtLeast(left)
+              val x=origin+(left-origin)*cursorSweep
+              val alpha=if(eraseRun!=null||cursorOn)1f else 0f
+              drawLine(MusicVisual.ink.copy(alpha=alpha),Offset(x,size.height/2-8.dp.toPx()),Offset(x,size.height/2+8.dp.toPx()),1.dp.toPx())
+            }
           }
-          if(frame>=24f){cursorSweep=0f;eraseRun=null;cursorOn=true}
+        }
+        Box(Modifier.offset(x=slotLeft,y=8.dp).size(48.dp).quietClick{
+          if(expanded){
+            cursorSweep=0f
+            cursorOn=true
+            eraseRun=SearchEraseRun(query)
+            fieldValue=TextFieldValue(query,TextRange(query.length))
+            if(fieldWidth>80.dp)fieldFocus.requestFocus()
+            clearReplay++
+          } else onOpen()
+        },contentAlignment=Alignment.Center) {
+          MusicAsset(R.drawable.ms_search,Modifier.size(48.dp).graphicsLayer{alpha=1f-p},"搜索")
+          SearchDeleteGlyph(clearReplay,expanded,Modifier.size(24.dp).graphicsLayer{alpha=p}) { frame ->
+            eraseRun?.let { run ->
+              val count=run.boundaries.size-1
+              val leftward=sweepOut.transform(((frame-5f)/5f).coerceIn(0f,1f))
+              cursorSweep=if(frame<=13f)leftward else (1f-sweepBack.transform(((frame-13f)/11f).coerceIn(0f,1f))).coerceAtLeast(-0.02f)
+              val removed=floor(leftward*count).toInt()
+              if(removed>run.removed) {
+                run.removed=removed
+                val remaining=run.text.substring(0,run.boundaries[count-removed])
+                fieldValue=TextFieldValue(remaining,TextRange(remaining.length))
+                onQuery(remaining)
+              }
+              if(frame>=24f){cursorSweep=0f;eraseRun=null;cursorOn=true}
+            }
+          }
+        }
+        if (!visible && betweenSearchAndMenu != null) {
+          AnimatedVisibility(
+            visible = extraActionWidth == 48.dp,
+            modifier = Modifier.offset(x = trailingActionLeft, y = 8.dp).size(48.dp),
+            enter = fadeIn(tween(140)),
+          ) {
+            betweenSearchAndMenu()
+          }
+        }
+        if(menuEnabled||expanded||p>0f)Box(Modifier.offset(x=maxWidth-56.dp,y=8.dp).size(48.dp).quietClick{if(expanded)close() else onMenuToggle()},contentAlignment=Alignment.Center) {
+          MusicAsset(R.drawable.ms_menu,Modifier.size(48.dp).graphicsLayer{alpha=1f-p},"菜单")
+          MusicLabel("取消",Modifier.graphicsLayer{alpha=p})
+          MusicMenu(menu,onMenuDismiss,onMenuChoose,items=menuItems)
         }
       }
-    }
-    if (!visible && betweenSearchAndMenu != null) {
-      AnimatedVisibility(
-        visible = extraActionWidth == 48.dp,
-        modifier = Modifier.offset(x = trailingActionLeft, y = 8.dp).size(48.dp),
-        enter = fadeIn(tween(140)),
-      ) {
-        betweenSearchAndMenu()
-      }
-    }
-    if(menuEnabled||expanded||p>0f)Box(Modifier.offset(x=maxWidth-56.dp,y=8.dp).size(48.dp).quietClick{if(expanded)close() else onMenuToggle()},contentAlignment=Alignment.Center) {
-      MusicAsset(R.drawable.ms_menu,Modifier.size(48.dp).graphicsLayer{alpha=1f-p},"菜单")
-      MusicLabel("取消",Modifier.graphicsLayer{alpha=p})
-      MusicMenu(menu,onMenuDismiss,onMenuChoose,items=menuItems)
     }
   }
 }
-
-

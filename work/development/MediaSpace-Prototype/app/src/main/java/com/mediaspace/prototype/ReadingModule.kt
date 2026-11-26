@@ -132,8 +132,15 @@ import kotlin.math.roundToInt
             val inProgress = if (isProgress) state.inProgress() else emptyList()
             val completed = if (isProgress) state.completed() else emptyList()
             Column(Modifier.fillMaxSize()) {
-              Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp,end=16.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically) {
-                MusicAction(R.drawable.ms_back,"返回阅读",Modifier.height(40.dp),visual=20.dp){if(shownSelection!=null)selection=null else back()}
+              Box(Modifier.fillMaxWidth().height(48.dp)) {
+                MediaNavigationVisibility(shownSelection == null) {
+                  Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp, start = 16.dp, end = 16.dp).height(40.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    MusicAction(R.drawable.ms_back, "返回阅读", Modifier.height(40.dp), visual = 20.dp) { back() }
+                  }
+                }
               }
               MediaHeading(if(isProgress)"PROGRESS" else "BOOKS",if(isProgress)"${inProgress.size} 本在读 / ${completed.size} 本读完" else shownCategory?.name?:"${ids.size} BOOKS",true)
               Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(top=8.dp,bottom=24.dp)) {
@@ -166,6 +173,7 @@ import kotlin.math.roundToInt
       if(!screen.startsWith("reader:")) {
         if(menu)Box(Modifier.fillMaxSize().quietClick{menu=false})
         MusicSearchMotion(search,query,{query=it;selection=null},{menu=false;selection=null;search=true},{if(selection!=null)selection=null else search=false},{state.rememberSearch(query)},menu,{selection=null;menu=!menu},{menu=false},{choice->when(choice){"管理分类"->showDialog("manage");"添加书籍"->showDialog(if(category!=null)"members:${category.id}" else "add");"新建分类"->showDialog("new");"设置"->if(backend!=null)backend.settings()else android.widget.Toast.makeText(context,"设置入口已保留",android.widget.Toast.LENGTH_SHORT).show()}},placeholder="搜索本地书籍、作者",menuItems=menuItems+(if(screen!="home")listOf("管理分类" to R.drawable.ms_menu) else emptyList()),menuEnabled=screen!="progress",
+          navigationVisible = selectedBooks == null,
           betweenSearchAndMenu=if (screen == "home" || pageBooks.isEmpty()) null else {{
             BatchAction(selectedBooks != null, visual = 18.dp) {
               menu = false
@@ -205,29 +213,28 @@ import kotlin.math.roundToInt
         }
       }
       BackHandler(selectedBooks != null && dialog == null) { selection = null }
-    }
-    MediaSelectionVisibility(
-      visible = selectedBooks != null,
-      modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
-      atBottom = true,
-    ) {
-      val selected = selectedBooks.orEmpty()
-      MediaSelectionBar(
-        count = selected.size,
-        all = visibleBooks.isNotEmpty() && selected == visibleBooks,
-        enabled = selectedBooks != null && snapshot?.busy != true,
-        countLabel = "已选 ${selected.size} 本",
-        moveLabel = "加入分类",
-        actionWidth = 48.dp,
-        deleteLabel = "删除所选书籍",
-        onAll = { selection = if (selected == visibleBooks) emptySet() else visibleBooks },
-        onMove = { destination = null; showDialog("selection:add") },
-        onDelete = { showDialog("selection:delete") },
-        onRemove = category?.let { target ->
-          { state.removeCategoryMembers(target.id, selected); selection = null }
-        },
-        onCancel = { selection = null },
-      )
+      MediaSelectionVisibility(
+        visible = selectedBooks != null,
+        modifier = Modifier.align(Alignment.TopCenter),
+      ) {
+        val selected = selectedBooks.orEmpty()
+        MediaSelectionBar(
+          count = selected.size,
+          all = visibleBooks.isNotEmpty() && selected == visibleBooks,
+          enabled = selectedBooks != null && snapshot?.busy != true,
+          countLabel = "已选 ${selected.size} 本",
+          moveLabel = "加入分类",
+          actionWidth = 48.dp,
+          deleteLabel = "删除所选书籍",
+          onAll = { selection = if (selected == visibleBooks) emptySet() else visibleBooks },
+          onMove = { destination = null; showDialog("selection:add") },
+          onDelete = { showDialog("selection:delete") },
+          onRemove = category?.let { target ->
+            { state.removeCategoryMembers(target.id, selected); selection = null }
+          },
+          onCancel = { selection = null },
+        )
+      }
     }
   }
   snapshot?.error?.let{message->MediaDialog("阅读",message,{backend?.clearError()},"确定",{backend?.clearError()}){}}
