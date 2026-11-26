@@ -62,6 +62,7 @@ internal class ReadingState(saved:JSONObject=JSONObject(),val connected:Boolean=
     }
     actual.keys.retainAll(ids.toHashSet())
     visible.forEach { actual[it.id] = it }
+    removeDeletedBookMembership(rows.filterNot { it.present }.mapTo(hashSetOf()) { it.id })
   }
   val books=mutableStateListOf<Int>().apply{addAll(if(saved.has("books"))saved.ints("books").filter{connected||it in bookCatalog.indices}.distinct() else if(connected)emptyList() else (0..8).toList())}
   val pages=mutableStateMapOf<Int,Int>().apply{bookCatalog.forEach{book->put(book.id,saved.optJSONObject("pages")?.optInt(book.id.toString(),book.initialPage)?.coerceIn(0,book.total)?:book.initialPage)}}
@@ -93,6 +94,20 @@ internal class ReadingState(saved:JSONObject=JSONObject(),val connected:Boolean=
   fun renameCategory(id:Int,name:String):Boolean {val n=name.trim().take(40);val i=categories.indexOfFirst{it.id==id};if(i<0||n.isBlank()||categories.any{it.id!=id&&it.name.equals(n,true)})return false;categories[i]=categories[i].copy(name=n);return true}
   fun removeCategoryMembers(id:Int,ids:Collection<Int>){val i=categories.indexOfFirst{it.id==id};if(i>=0)categories[i]=categories[i].copy(members=categories[i].members.filterNot{it in ids})}
   fun deleteCategory(id:Int){categories.removeAll{it.id==id}}
+  fun deletePreviewBooks(ids: Set<Int>) {
+    books.removeAll(ids)
+    pages.keys.removeAll(ids)
+    removeDeletedBookMembership(ids)
+    if (current !in books) current = books.firstOrNull() ?: 0
+  }
+  private fun removeDeletedBookMembership(ids: Set<Int>) {
+    if (ids.isEmpty()) return
+    categories.forEachIndexed { index, category ->
+      if (category.members.any { it in ids }) {
+        categories[index] = category.copy(members = category.members.filterNot { it in ids })
+      }
+    }
+  }
   fun find(query:String,scope:List<Int> = books.toList())=scope.filter{it in books&&("${bookCatalog[it].title} ${bookCatalog[it].author}").contains(query.trim(),true)}
   fun rememberSearch(term:String){searches=recordMediaSearch(searches,term)}
   fun json()=JSONObject().put("books",JSONArray(books)).put("current",current).put("pages",JSONObject().apply{pages.forEach{(id,p)->put(id.toString(),p)}}).put("searches",JSONArray(searches)).put("categories",JSONArray(categories.map{JSONObject().put("id",it.id).put("name",it.name).put("members",JSONArray(it.members))}))

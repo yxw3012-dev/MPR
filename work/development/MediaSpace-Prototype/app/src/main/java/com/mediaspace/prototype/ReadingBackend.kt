@@ -25,6 +25,7 @@ interface ReadingBackend {
   fun importBooks(uris:List<String>)
   fun cancelImport()
   fun open(id:Int)
+  fun deleteBooks(ids: Set<Int>)
   fun refresh()
   fun settings()
   fun clearError()

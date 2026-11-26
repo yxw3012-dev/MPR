@@ -117,10 +117,10 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
           Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp)){results.forEach{id->val item=catalog[id];Row(Modifier.fillMaxWidth().height(88.dp).combinedClickable(onLongClick={holdMedia(id)},onClick={preview(id,results)}),verticalAlignment=Alignment.CenterVertically){MediaImage(item.image,Modifier.size(64.dp).clip(RoundedCornerShape(4.dp)));Spacer(Modifier.width(16.dp));Column(Modifier.weight(1f)){MusicLabel(item.name,size=14,line=20);MusicLabel(item.date,size=11,line=16,color=MusicVisual.secondary)}};MusicRule()}}
         }
       }}
-      androidx.compose.animation.AnimatedVisibility(selecting,enter=fadeIn(tween(220,delayMillis=120))+androidx.compose.animation.slideInVertically(tween(260)){ -it },exit=fadeOut(tween(240))+androidx.compose.animation.slideOutVertically(tween(280)){ -it },modifier=Modifier.align(Alignment.TopCenter)){
+      MediaSelectionVisibility(selecting, modifier = Modifier.align(Alignment.TopCenter)) {
         val scopeIds=if(selectingAlbums)state.albums.filter{it.id>=0}.map{it.id}.toSet()else state.find(query,if(screen=="home")1 else kind,if(screen.startsWith("album:"))album?.members.orEmpty()else state.items.toList()).toSet()
-        GallerySelectionBar(selected.size,scopeIds.isNotEmpty()&&scopeIds.all{it in selected},snapshot?.loading!=true,selectingAlbums,
-          onAll={selected=if(scopeIds.all{it in selected})emptySet()else scopeIds},onMove=::beginMove,onDelete={if(selected.isNotEmpty())dialog=if(selectingAlbums)"deleteAlbums"else"delete"},onRename={if(selected.size==1){name=state.albums.firstOrNull{it.id in selected}?.name.orEmpty();error="";dialog="rename"}},onCancel={clearSelection();search=false;menu=false})
+        MediaSelectionBar(selected.size,scopeIds.isNotEmpty()&&scopeIds.all{it in selected},snapshot?.loading!=true,
+          onAll={selected=if(scopeIds.all{it in selected})emptySet()else scopeIds},onMove=::beginMove,onDelete={if(selected.isNotEmpty())dialog=if(selectingAlbums)"deleteAlbums"else"delete"},onRename=if(selectingAlbums){{if(selected.size==1){name=state.albums.firstOrNull{it.id in selected}?.name.orEmpty();error="";dialog="rename"}}}else null,onCancel={clearSelection();search=false;menu=false})
       }
     }
   }

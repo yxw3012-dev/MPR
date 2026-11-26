@@ -47,6 +47,7 @@ private class SearchEraseRun(val text:String) {
   expanded:Boolean,query:String,onQuery:(String)->Unit,onOpen:()->Unit,onClose:()->Unit,onConfirm:()->Unit,
   menu:Boolean,onMenuToggle:()->Unit,onMenuDismiss:()->Unit,onMenuChoose:(String)->Unit,
   placeholder:String="搜索音乐",menuItems:List<Pair<String,Int>> = listOf("音源" to R.drawable.ms_source,"导入" to R.drawable.ms_import,"设置" to R.drawable.ms_settings),menuEnabled:Boolean=true,
+  betweenSearchAndMenu: (@Composable () -> Unit)? = null,
   content:@Composable ColumnScope.()->Unit,
 ) {
   val progress=remember{Animatable(if(expanded)1f else 0f)}
@@ -78,7 +79,9 @@ private class SearchEraseRun(val text:String) {
   val visible=expanded||p>0f
   BackHandler(visible){close()}
   BoxWithConstraints(Modifier.fillMaxSize()) {
-    val slotLeft=maxWidth-104.dp+if(menuEnabled)0.dp else 48.dp*(1f-p)
+    val trailingActionLeft = maxWidth - (if (menuEnabled) 104.dp else 56.dp)
+    val extraWidth = if (betweenSearchAndMenu == null) 0.dp else 48.dp * (1f - p)
+    val slotLeft = maxWidth - 104.dp + (if (menuEnabled) 0.dp else 48.dp * (1f - p)) - extraWidth
     val fieldLeft=slotLeft+(24.dp-slotLeft)*p
     val fieldWidth=(maxWidth-56.dp-fieldLeft).coerceAtLeast(48.dp)
     if(visible) {
@@ -131,6 +134,11 @@ private class SearchEraseRun(val text:String) {
           }
           if(frame>=24f){cursorSweep=0f;eraseRun=null;cursorOn=true}
         }
+      }
+    }
+    if (!visible && betweenSearchAndMenu != null) {
+      Box(Modifier.offset(x = trailingActionLeft, y = 8.dp).size(48.dp)) {
+        betweenSearchAndMenu()
       }
     }
     if(menuEnabled||expanded||p>0f)Box(Modifier.offset(x=maxWidth-56.dp,y=8.dp).size(48.dp).quietClick{if(expanded)close() else onMenuToggle()},contentAlignment=Alignment.Center) {
