@@ -1,0 +1,104 @@
+name: MPR deploy to PKT110
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Check the connection or install and run the startup smoke test'
+        type: choice
+        options: [preflight, install]
+        default: preflight
+      build_run_id:
+        description: 'Successful MPR Windows APK run ID (install only)'
+        type: string
+      confirmation:
+        description: 'Type INSTALL PKT110 to authorize an in-place update'
+        type: string
+      allow_usb:
+        description: 'Allow this run to fall back to an authorized USB connection'
+        type: boolean
+        default: false
+      capture_local_screenshot:
+        description: 'Save a startup screenshot locally on Windows'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mpr-deploy-pkt110
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Verify PKT110 or update and smoke-test MPR
+    if: >-
+      github.repository_id == '1471482999' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: mpr-windows-android
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare the deployment paths
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP "mpr-deploy-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          "MPR_DEPLOY_DIR=$directory" | Add-Content -LiteralPath $env:GITHUB_ENV
+
+      - name: Verify the authorized build run and hosted checks
+        if: inputs.mode == 'install'
+        id: provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          INSTALL_CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          if ($env:INSTALL_CONFIRMATION -cne 'INSTALL PKT110') {
+            throw 'Type INSTALL PKT110 in the workflow input to authorize an in-place update.'
+          }
+          ./.github/scripts/Get-MprBuildArtifact.ps1 -BuildRunId $env:BUILD_RUN_ID
+
+      - name: Download the verified test APK
+        if: inputs.mode == 'install'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ steps.provenance.outputs.name }}
+          path: ${{ env.MPR_DEPLOY_DIR }}/apk
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run_id }}
+          digest-mismatch: error
+
+      - name: Run PKT110 preflight or install and smoke test
+        env:
+          MPR_DEPLOY_MODE: ${{ inputs.mode }}
+          MPR_ALLOW_USB: ${{ inputs.allow_usb }}
+          MPR_CAPTURE_SCREENSHOT: ${{ inputs.capture_local_screenshot }}
+        run: |
+          $parameters = @{
+            Mode = $env:MPR_DEPLOY_MODE
+            ExpectedCommit = $env:GITHUB_SHA
+            ArtifactDirectory = (Join-Path $env:MPR_DEPLOY_DIR 'apk')
+            ReportDirectory = (Join-Path $env:MPR_DEPLOY_DIR 'summary')
+            AllowUsb = $env:MPR_ALLOW_USB -eq 'true'
+            CaptureScreenshot = $env:MPR_CAPTURE_SCREENSHOT -eq 'true'
+          }
+          ./.github/scripts/Invoke-MprDeployment.ps1 @parameters
+
+      - name: Upload deployment summary
+        if: ${{ !cancelled() && env.MPR_DEPLOY_DIR != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mpr-pkt110-summary-${{ github.run_attempt }}
+          path: ${{ env.MPR_DEPLOY_DIR }}/summary/result.json
+          if-no-files-found: ignore
+          retention-days: 14
