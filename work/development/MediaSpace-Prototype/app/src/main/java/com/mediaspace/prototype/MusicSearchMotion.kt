@@ -89,11 +89,12 @@ private class SearchEraseRun(val text:String) {
   )
   BackHandler(visible){close()}
   BoxWithConstraints(Modifier.fillMaxSize()) {
-    val trailingActionLeft = maxWidth - (if (menuEnabled) 104.dp else 56.dp)
+    val menuLeft = maxWidth - 56.dp
+    val trailingActionLeft = menuLeft - (if (menuEnabled) 48.dp else 0.dp)
     val extraWidth = extraActionWidth * (1f - p)
     val slotLeft = maxWidth - 104.dp + (if (menuEnabled) 0.dp else 48.dp * (1f - p)) - extraWidth
     val fieldLeft=slotLeft+(24.dp-slotLeft)*p
-    val fieldWidth=(maxWidth-56.dp-fieldLeft).coerceAtLeast(48.dp)
+    val fieldWidth=(menuLeft-fieldLeft).coerceAtLeast(48.dp)
     if(visible) {
       // Keep the search surface mounted until the closing transition completes.
       Column(Modifier.fillMaxSize().graphicsLayer{alpha=p}.background(Color.White).quietClick{}) {
@@ -159,7 +160,7 @@ private class SearchEraseRun(val text:String) {
             betweenSearchAndMenu()
           }
         }
-        if(menuEnabled||expanded||p>0f)Box(Modifier.offset(x=maxWidth-56.dp,y=8.dp).size(48.dp).quietClick{if(expanded)close() else onMenuToggle()},contentAlignment=Alignment.Center) {
+        if(menuEnabled||expanded||p>0f)Box(Modifier.offset(x=menuLeft,y=8.dp).size(48.dp).quietClick{if(expanded)close() else onMenuToggle()},contentAlignment=Alignment.Center) {
           MusicAsset(R.drawable.ms_menu,Modifier.size(48.dp).graphicsLayer{alpha=1f-p},"菜单")
           MusicLabel("取消",Modifier.graphicsLayer{alpha=p})
           MusicMenu(menu,onMenuDismiss,onMenuChoose,items=menuItems)
