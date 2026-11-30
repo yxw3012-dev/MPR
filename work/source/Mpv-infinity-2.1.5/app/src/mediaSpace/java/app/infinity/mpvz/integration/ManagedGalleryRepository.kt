@@ -221,7 +221,25 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     if(!registry.baseFile.exists())return
     try{val json=registry.openRead().bufferedReader().use{JSONObject(it.readText())}
       json.optJSONArray("albums")?.let{a->repeat(a.length()){val r=a.getJSONObject(it);val id=r.getInt("id");albums[id]=Album(id,r.getString("name"),r.getString("key"),r.optLong("vf").takeIf{it>0},r.optLong("if").takeIf{it>0},r.optInt("parent",Int.MIN_VALUE).takeIf{it!=Int.MIN_VALUE})}}
-      json.optJSONArray("nodes")?.let{a->repeat(a.length()){val r=a.getJSONObject(it);nodes+=Node(it,r.getString("key"),r.getString("uri"),r.getString("name"),r.getBoolean("video"),r.getLong("time"),r.optInt("seconds"),false,r.optBoolean("removed"),r.optInt("album",Int.MIN_VALUE).takeIf{v->v!=Int.MIN_VALUE},r.optBoolean("recent"),r.optBoolean("owned"),r.optString("original"),r.optString("relative"),r.optString("originalName"),r.optString("mime"),r.optString("digest"),r.optString("hint"),r.optString("next"),r.optBoolean("sourcePending"),r.optBoolean("deletePending"),r.optInt("legacyKind"),r.optLong("legacyId"),if(r.has("capturedAt"))r.getLong("capturedAt")else null))}}
+      json.optJSONArray("nodes")?.let { rows ->
+        repeat(rows.length()) { index ->
+          val row = rows.getJSONObject(index)
+          nodes += Node(
+            index, row.getString("key"), row.getString("uri"), row.getString("name"),
+            row.getBoolean("video"), row.getLong("time"), row.optInt("seconds"),
+            present = false, removed = row.optBoolean("removed"),
+            album = row.optInt("album", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE },
+            recent = row.optBoolean("recent"), owned = row.optBoolean("owned"),
+            original = row.optString("original"), originalRelative = row.optString("relative"),
+            originalName = row.optString("originalName"), mime = row.optString("mime"),
+            digest = row.optString("digest"), restoreHint = row.optString("hint"),
+            nextUri = row.optString("next"), sourcePending = row.optBoolean("sourcePending"),
+            deletePending = row.optBoolean("deletePending"), legacyKind = row.optInt("legacyKind"),
+            legacyId = row.optLong("legacyId"),
+            capturedAt = if (row.has("capturedAt")) row.getLong("capturedAt") else null,
+          )
+        }
+      }
       json.optJSONArray("ignored")?.let{a->repeat(a.length()){ignored+=a.getString(it)}}
       json.optJSONObject("restoredNames")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);restoredNames[k]=MutableList(a.length()){a.getString(it)}.toMutableSet()}}
       initialSources=false
