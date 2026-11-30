@@ -94,7 +94,8 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   fun navigate(target:String){clearSelection();menu=false;page=target;search=false;query="";adding=false}
   fun backFromLibrary(){navigate(if(page=="songlist")"liked"else"home")}
   if(connected!=null){connected.transfers.pickFiles={importMusic()};connected.transfers.pickFolder={notice="文件夹导入尚未接通，请选择音乐文件"};connected.onSearchChoose={handle->connected.songId(handle)?.let{id->online!!.play(id,connected.snapshot.pages["search"]?.tracks.orEmpty());search=false;query="";if(id.contains(":mv:"))onFullPlayer()}};connected.onSearchEntity={entity->if(entity.platform in 0..2){onlineEntry=connected.route(entity).name;navigate("online")}else notice="当前平台未提供歌手或专辑详情接口"}}
-  LaunchedEffect(query,onlineSearch,searchPlatform,search,searchType,connected?.snapshot?.accountRevision){if(online!=null&&search&&onlineSearch){kotlinx.coroutines.delay(400);online.search(query,platformNames.indexOf(searchPlatform),contentType=if(searchType==3)"mv"else"song")}}
+  val searchContentType = if (searchType == 3) "mv" else "song"
+  LaunchedEffect(query,onlineSearch,searchPlatform,search,searchContentType,connected?.snapshot?.accountRevision){if(online!=null&&search&&onlineSearch){kotlinx.coroutines.delay(400);online.search(query,platformNames.indexOf(searchPlatform),contentType=searchContentType)}}
   val current=tracksById[state.currentId]
   val nav=LocalModuleNavigation.current
   SideEffect{nav.homes[0]=page=="home"&&!menu&&!search&&!sourceSheet&&notice==null&&state.error==null}

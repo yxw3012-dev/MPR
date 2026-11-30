@@ -90,8 +90,8 @@ private val searchLogos=listOf(R.drawable.ms_grid,R.drawable.ms_wy,R.drawable.ms
       }
     }
     if(page.loading)item{MusicLabel("加载中…",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
-    else if(page.error!=null)item{QuietTextButton({scope.launch{binding.backend.search(query,platformNames.indexOf(platform),tracks.isNotEmpty(),if(type==3)"mv"else"song")}}){MusicLabel("加载失败，点击重试",size=13,line=20,color=MusicVisual.secondary)}}
+    else if(page.error!=null)item{QuietTextButton({scope.launch{binding.backend.search(query,platformNames.indexOf(platform),page.more,if(type==3)"mv"else"song")}}){MusicLabel("加载失败，点击重试",size=13,line=20,color=MusicVisual.secondary)}}
     else if(((type==0||type==3)&&tracks.isEmpty())||(type in 1..2&&entities.isEmpty()))item{MusicLabel("暂无相关内容",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
-    if(page.more&&!page.loading)item{Box(Modifier.fillMaxWidth().height(48.dp).quietClick{scope.launch{binding.backend.search(query,platformNames.indexOf(platform),true,if(type==3)"mv"else"song")}},contentAlignment=Alignment.Center){MusicLabel("加载更多",size=13,line=20,color=MusicVisual.secondary)}}
+    if(page.more&&!page.loading&&page.error==null)item{Box(Modifier.fillMaxWidth().height(48.dp).quietClick{scope.launch{binding.backend.search(query,platformNames.indexOf(platform),true,if(type==3)"mv"else"song")}},contentAlignment=Alignment.Center){MusicLabel("加载更多",size=13,line=20,color=MusicVisual.secondary)}}
   }
 }

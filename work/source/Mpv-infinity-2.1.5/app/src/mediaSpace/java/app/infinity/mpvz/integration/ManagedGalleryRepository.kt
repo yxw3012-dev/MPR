@@ -83,7 +83,7 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   private data class Node(val id:Int,val key:String,var uri:String,var name:String,var video:Boolean,var time:Long,var seconds:Int,
     var present:Boolean=true,var removed:Boolean=false,var album:Int?=null,var recent:Boolean=false,var owned:Boolean=false,
     var original:String="",var originalRelative:String="",var originalName:String="",var mime:String="",var digest:String="",
-    var restoreHint:String="",var nextUri:String="",var sourcePending:Boolean=false,var deletePending:Boolean=false,var legacyKind:Int=0,var legacyId:Long=0)
+    var restoreHint:String="",var nextUri:String="",var sourcePending:Boolean=false,var deletePending:Boolean=false,var legacyKind:Int=0,var legacyId:Long=0,var capturedAt:Long?=null)
   private data class Source(val key:String,val media:GalleryMedia,val folderKey:String?,val folderName:String?,val owned:Boolean=false,val original:String="",val legacyKind:Int=0,val legacyId:Long=0,val videoFolder:Long?=null,val imageFolder:Long?=null)
   private class OperationCancelled:IOException()
   init {scope.launch{try{
@@ -124,6 +124,60 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
       }
     }
   }
+
+  init {
+    scope.launch {
+      state.first { it.initialized }
+      val candidates = mutex.withLock {
+        if (readOnly) return@launch
+        nodes.filter { it.owned && !it.removed && it.capturedAt == null }.map { it.copy() }
+      }
+      val dates = candidates.map { node ->
+        ensureActive()
+        val file = File(Uri.parse(node.uri).path.orEmpty())
+        node to (if (owns(file) && file.isFile) captureDate(file, node.video) else null)
+      }
+      mutex.withLock {
+        var changed = false
+        for ((old, date) in dates) {
+          val node = nodes.getOrNull(old.id) ?: continue
+          if (node.removed || node.capturedAt != null || node.uri != old.uri) continue
+          node.capturedAt = date ?: 0L
+          changed = true
+        }
+        if (changed && !readOnly) {
+          save()
+          publish()
+        }
+      }
+    }
+  }
+
+  private fun captureDate(file: File, video: Boolean): Long? = try {
+    if (video) {
+      val retriever = MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(file.path)
+        GalleryCaptureDate.video(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE))
+      } finally {
+        retriever.release()
+      }
+    } else {
+      val exif = android.media.ExifInterface(file.path)
+      GalleryCaptureDate.photo(exif.getAttribute("DateTimeOriginal"))
+        ?: GalleryCaptureDate.photo(exif.getAttribute("DateTimeDigitized"))
+    }
+  } catch (_: Exception) {
+    null
+  }
+
+  private fun mediaStoreCaptureDate(uri: Uri?): Long? =
+    uri?.takeIf { Build.VERSION.SDK_INT >= 29 }?.let {
+      runCatching {
+        app.contentResolver.query(it, arrayOf(MediaStore.MediaColumns.DATE_TAKEN), null, null, null)
+          ?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0).takeIf { date -> date > 0 } else null }
+      }.getOrNull()
+    }
 
   private fun readVideoSeconds(file: File): Int? {
     if (!owns(file) || !file.isFile) return null
@@ -167,7 +221,7 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     if(!registry.baseFile.exists())return
     try{val json=registry.openRead().bufferedReader().use{JSONObject(it.readText())}
       json.optJSONArray("albums")?.let{a->repeat(a.length()){val r=a.getJSONObject(it);val id=r.getInt("id");albums[id]=Album(id,r.getString("name"),r.getString("key"),r.optLong("vf").takeIf{it>0},r.optLong("if").takeIf{it>0},r.optInt("parent",Int.MIN_VALUE).takeIf{it!=Int.MIN_VALUE})}}
-      json.optJSONArray("nodes")?.let{a->repeat(a.length()){val r=a.getJSONObject(it);nodes+=Node(it,r.getString("key"),r.getString("uri"),r.getString("name"),r.getBoolean("video"),r.getLong("time"),r.optInt("seconds"),false,r.optBoolean("removed"),r.optInt("album",Int.MIN_VALUE).takeIf{v->v!=Int.MIN_VALUE},r.optBoolean("recent"),r.optBoolean("owned"),r.optString("original"),r.optString("relative"),r.optString("originalName"),r.optString("mime"),r.optString("digest"),r.optString("hint"),r.optString("next"),r.optBoolean("sourcePending"),r.optBoolean("deletePending"),r.optInt("legacyKind"),r.optLong("legacyId"))}}
+      json.optJSONArray("nodes")?.let{a->repeat(a.length()){val r=a.getJSONObject(it);nodes+=Node(it,r.getString("key"),r.getString("uri"),r.getString("name"),r.getBoolean("video"),r.getLong("time"),r.optInt("seconds"),false,r.optBoolean("removed"),r.optInt("album",Int.MIN_VALUE).takeIf{v->v!=Int.MIN_VALUE},r.optBoolean("recent"),r.optBoolean("owned"),r.optString("original"),r.optString("relative"),r.optString("originalName"),r.optString("mime"),r.optString("digest"),r.optString("hint"),r.optString("next"),r.optBoolean("sourcePending"),r.optBoolean("deletePending"),r.optInt("legacyKind"),r.optLong("legacyId"),if(r.has("capturedAt"))r.getLong("capturedAt")else null))}}
       json.optJSONArray("ignored")?.let{a->repeat(a.length()){ignored+=a.getString(it)}}
       json.optJSONObject("restoredNames")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);restoredNames[k]=MutableList(a.length()){a.getString(it)}.toMutableSet()}}
       initialSources=false
@@ -175,7 +229,7 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   }
   private fun save(){
     check(!readOnly){"相册记录只读，未修改原文件"}
-    val rows=nodes.map{n->JSONObject().put("key",n.key).put("uri",n.uri).put("name",n.name).put("video",n.video).put("time",n.time).put("seconds",n.seconds).put("removed",n.removed).put("album",n.album?:Int.MIN_VALUE).put("recent",n.recent).put("owned",n.owned).put("original",n.original).put("relative",n.originalRelative).put("originalName",n.originalName).put("mime",n.mime).put("digest",n.digest).put("hint",n.restoreHint).put("next",n.nextUri).put("sourcePending",n.sourcePending).put("deletePending",n.deletePending).put("legacyKind",n.legacyKind).put("legacyId",n.legacyId)}
+    val rows=nodes.map{n->JSONObject().put("key",n.key).put("uri",n.uri).put("name",n.name).put("video",n.video).put("time",n.time).put("seconds",n.seconds).put("removed",n.removed).put("album",n.album?:Int.MIN_VALUE).put("recent",n.recent).put("owned",n.owned).put("original",n.original).put("relative",n.originalRelative).put("originalName",n.originalName).put("mime",n.mime).put("digest",n.digest).put("hint",n.restoreHint).put("next",n.nextUri).put("sourcePending",n.sourcePending).put("deletePending",n.deletePending).put("legacyKind",n.legacyKind).put("legacyId",n.legacyId).put("capturedAt",n.capturedAt)}
     val json=JSONObject().put("nodes",JSONArray(rows)).put("albums",JSONArray(albums.values.map{a->JSONObject().put("id",a.id).put("name",a.name).put("key",a.key).put("vf",a.videoFolder?:0).put("if",a.imageFolder?:0).put("parent",a.parentId?:Int.MIN_VALUE)})).put("ignored",JSONArray(ignored.toList())).put("restoredNames",JSONObject().apply{restoredNames.forEach{(k,v)->put(k,JSONArray(v.toList()))}})
     val stream=registry.startWrite();try{stream.write(json.toString().toByteArray());registry.finishWrite(stream)}catch(e:Exception){registry.failWrite(stream);throw e}
   }
@@ -187,11 +241,11 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     if(node.deletePending){val file=File(Uri.parse(node.uri).path!!);if(node.owned&&owns(file)&&(!file.exists()||file.delete())){deleteLegacy(node);node.removed=true;node.deletePending=false}else{node.removed=false;node.deletePending=false}}
   }}
   private fun publish(busy:Boolean=operation?.isActive==true,error:String?=mutable.value.error){
-    val media=nodes.map{n->val present=!n.removed&&n.owned&&runCatching{File(Uri.parse(n.uri).path!!).let{owns(it)&&it.isFile}}.getOrDefault(false);GalleryMedia(n.id,n.uri,n.name,n.video,n.time,n.seconds,if(n.recent)"最近"else albums[n.album]?.name.orEmpty(),present)}
+    val media=nodes.map{n->val present=!n.removed&&n.owned&&runCatching{File(Uri.parse(n.uri).path!!).let{owns(it)&&it.isFile}}.getOrDefault(false);GalleryMedia(n.id,n.uri,n.name,n.video,n.capturedAt?.takeIf{it>0}?:n.time,n.seconds,if(n.recent)"最近"else albums[n.album]?.name.orEmpty(),present,importedAt=n.time)}
     val visible=media.filter{it.present}.map{it.id}.toSet()
     val groups=albums.values.map{a->GalleryAlbumInfo(a.id,a.name,nodes.filter{it.id in visible&&it.album==a.id}.sortedByDescending{it.time}.map{it.id},a.parentId)}.toMutableList()
     val recent=nodes.filter{it.id in visible&&it.recent}.asReversed().map{it.id}
-    if(recent.isNotEmpty())groups.add(0,GalleryAlbumInfo(RECENT,"最近",recent))
+    if(recent.isNotEmpty())groups.add(0,GalleryAlbumInfo(RECENT,"最近导入",recent))
     mutable.value=GallerySnapshot(media,busy,error,initialized,groups)
   }
   private suspend fun watchPrivate(){
@@ -279,14 +333,24 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   override val importProgress:StateFlow<com.mediaspace.prototype.GalleryImportProgress?> = mutableImportProgress
   override fun importDocuments(uris:List<String>,removeOriginal:Boolean){operate{
     val documents=uris.distinct()
-    val imported=mutableListOf<Node>();var failed=0
+    val imported=mutableListOf<Node>();var failed=0;var changed=0
     try {
     for((index,raw) in documents.withIndex())try{
       mutableImportProgress.value=com.mediaspace.prototype.GalleryImportProgress(index+1,documents.size)
       val uri=Uri.parse(raw);try{app.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)}catch(_:Exception){runCatching{app.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}}
       val name=name(uri);val mime=app.contentResolver.getType(uri).orEmpty();require(mime.startsWith("image/")||mime.startsWith("video/")){"请选择照片或视频"}
       val same=nodes.firstOrNull{!it.removed&&(it.original==raw||it.uri==raw||canonical(it.uri)==canonical(raw)||it.original.isNotBlank()&&canonical(it.original)==canonical(raw))}
-      if(same?.owned==true&&same.digest==digest(uri))continue
+      if (same?.owned == true) {
+        val managed = Uri.parse(same.uri)
+        val managedFile = File(managed.path.orEmpty())
+        if (!owns(managedFile) || !managedFile.isFile) {
+          failed++
+        } else if (digest(managed) != digest(uri)) {
+          changed++
+        }
+        // Reusing an existing import does not make its source eligible for deletion.
+        continue
+      }
       val node=same?:Node(nodes.size,"import:${UUID.randomUUID()}",raw,name,mime.startsWith("video/"),System.currentTimeMillis(),0,true,recent=true)
       if(same==null)nodes+=node
       imported+=adopt(node);ignored.remove(canonical(raw));node.removed=false;node.recent=true;node.album=null;save()
@@ -296,7 +360,15 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     }
     if(removeOriginal){imported.forEach{it.sourcePending=true};save()}
     val deleted=if(removeOriginal&&imported.isNotEmpty())deleteOriginalsAfterConfirmedImport(imported,removeOriginal)else true
-    if(failed>0||!deleted)throw IOException("已安全导入 ${imported.size} 项；${if(failed>0)"部分文件未导入。"else""}${if(!deleted)"部分原文件未删除，已保留安全副本"else""}")
+    if (failed > 0 || changed > 0 || !deleted) {
+      val summary = buildString {
+        append("已安全导入 ${imported.size} 项。")
+        if (changed > 0) append("${changed} 项已有库内版本，源文件内容已更改。已保留原件和库内版本；如需导入新版，请先在设备上另存为新文件。")
+        if (failed > 0) append("${failed} 项未导入，原件已保留。")
+        if (!deleted) append("部分原件未删除，请检查授权或文件是否已更改。")
+      }
+      throw IOException(summary)
+    }
   }}
   private suspend fun adopt(node:Node):Node{
     if(node.owned)return node
@@ -307,6 +379,7 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
       var relative="";if(media!=null&&Build.VERSION.SDK_INT>=29)runCatching{app.contentResolver.query(media,arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),null,null,null)?.use{if(it.moveToFirst())relative=it.getString(0).orEmpty()}}
       var hint="";if(DocumentsContract.isDocumentUri(app,uri))runCatching{val path=DocumentsContract.findDocumentPath(app.contentResolver,uri);val parent=path?.path?.dropLast(1)?.lastOrNull();if(parent!=null)hint=DocumentsContract.buildDocumentUri(uri.authority,parent).toString()}
       node.original=original;node.originalRelative=relative;node.originalName=node.name;node.mime=app.contentResolver.getType(uri).orEmpty().ifBlank{if(node.video)"video/mp4"else"image/jpeg"};node.digest=expected;node.restoreHint=hint
+      node.capturedAt = captureDate(file, node.video) ?: mediaStoreCaptureDate(media) ?: 0L
       if (node.video && node.seconds <= 0) node.seconds = readVideoSeconds(file) ?: 0
       node.uri=Uri.fromFile(file).toString();node.owned=true;node.present=true;save();return node
     }catch(e:Exception){if(!node.owned)file.delete();throw e}
@@ -316,15 +389,51 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     val remaining=selected.filter{node->if(node.original.isBlank())false else try{app.contentResolver.openAssetFileDescriptor(Uri.parse(node.original),"r")?.close();true}catch(_:java.io.FileNotFoundException){node.sourcePending=false;false}catch(_:Exception){true}}
     save()
     var all=true
+    suspend fun canDelete(node: Node): Boolean {
+      val managed = Uri.parse(node.uri)
+      val file = File(managed.path.orEmpty())
+      val verified = try {
+        node.owned && owns(file) && file.isFile && node.digest.isNotBlank() &&
+          digest(managed) == node.digest && digest(Uri.parse(node.original)) == node.digest
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        false
+      }
+      if (!verified) {
+        node.sourcePending = false
+        all = false
+      }
+      return verified
+    }
     val media=remaining.mapNotNull{node->node.original.takeIf{it.isNotBlank()}?.let{raw->mediaUri(Uri.parse(raw))?.let{node to it}}}
     val mediaNodes=media.map{it.first.id}.toSet()
     if(media.isNotEmpty()&&Build.VERSION.SDK_INT>=30){
-      for(batch in media.chunked(500))try{val intent=MediaStore.createDeleteRequest(app.contentResolver,batch.map{it.second}).intentSender
-        if(!ask(GallerySystemRequest(UUID.randomUUID().toString(),intent)).first)all=false else batch.forEach{it.first.sourcePending=false};save()
-      }catch(_:Exception){all=false}
-    }else for((node,uri) in media)try{if(app.contentResolver.delete(uri,null,null)>0)node.sourcePending=false else all=false;save()}catch(_:Exception){all=false}
+      for (batch in media.chunked(500)) {
+        val verified = batch.filter { canDelete(it.first) }
+        if (verified.isEmpty()) continue
+        try {
+          val intent = MediaStore.createDeleteRequest(app.contentResolver, verified.map { it.second }).intentSender
+          if (!ask(GallerySystemRequest(UUID.randomUUID().toString(), intent)).first) all = false
+          else verified.forEach { it.first.sourcePending = false }
+          save()
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          all = false
+        }
+      }
+    } else for ((node, uri) in media) {
+      if (!canDelete(node)) continue
+      try {
+        if (app.contentResolver.delete(uri, null, null) > 0) node.sourcePending = false else all = false
+        save()
+      } catch (_: Exception) {
+        all = false
+      }
+    }
     for(node in remaining.filter{it.id !in mediaNodes}){
-      val raw=node.original;if(raw.isBlank())continue
+      val raw=node.original;if(raw.isBlank() || !canDelete(node))continue
       try{val uri=Uri.parse(raw);if(DocumentsContract.isDocumentUri(app,uri)){if(!DocumentsContract.deleteDocument(app.contentResolver,uri))all=false else node.sourcePending=false;save()}else all=false}catch(_:Exception){all=false}
     }
     return all

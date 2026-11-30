@@ -13,7 +13,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
 
-data class GalleryMedia(val id:Int,val uri:String,val name:String,val video:Boolean,val timestamp:Long,val seconds:Int=0,val folder:String="",val present:Boolean=true)
+data class GalleryMedia(val id:Int,val uri:String,val name:String,val video:Boolean,val timestamp:Long,val seconds:Int=0,val folder:String="",val present:Boolean=true,val importedAt:Long=timestamp)
 data class GalleryAlbumInfo(val id:Int,val name:String,val members:List<Int>,val parentId:Int?=null)
 data class GallerySystemRequest(val token:String,val sender:android.content.IntentSender?=null,val restoreFolder:Boolean=false,val initialFolder:String?=null)
 private val noGalleryRequests=kotlinx.coroutines.flow.MutableStateFlow<GallerySystemRequest?>(null)
@@ -68,7 +68,18 @@ internal val LocalGalleryConnection=staticCompositionLocalOf<GalleryConnection?>
       confirmButton = {},
     )
   }
-  if(importUris.isNotEmpty()&&interactiveEnabled)MediaDialog("导入文件","导入后是否删除原文件？",{importUris=emptyList()},"删除原件",{val uris=importUris;importUris=emptyList();backend.importDocuments(uris,true)},secondary="保留原件",onSecondary={val uris=importUris;importUris=emptyList();backend.importDocuments(uris,false)}){}
+  if (importUris.isNotEmpty() && interactiveEnabled) {
+    fun importSelection(removeOriginal: Boolean) {
+      val uris = importUris
+      importUris = emptyList()
+      backend.importDocuments(uris, removeOriginal)
+    }
+    MediaDialog(
+      "导入文件", "MPR 会在库内创建副本。可以保留设备原件，也可以在副本校验成功后删除原件。",
+      { importUris = emptyList() }, "保留原件", { importSelection(false) },
+      secondary = "删除原件", onSecondary = { importSelection(true) },
+    ) {}
+  }
   val connection=remember(backend){GalleryConnection(backend,{picker.launch(arrayOf("image/*","video/*"))},{picker.launch(arrayOf("image/*","video/*"))})}
   CompositionLocalProvider(LocalGalleryConnection provides connection,content=content)
 }

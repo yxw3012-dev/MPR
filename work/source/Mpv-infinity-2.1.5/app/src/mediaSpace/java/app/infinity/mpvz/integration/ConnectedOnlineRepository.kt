@@ -72,6 +72,8 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private val candidates=mutableMapOf<String,MusicSourceCandidate>()
   private var searchGeneration=0L
   private var searchPage=0
+  private var searchKey: SearchKey? = null
+  private data class SearchKey(val query: String, val owner: String, val contentType: String)
   private var searchJob:Job?=null
   var loginLauncher:((Int,Boolean,(Boolean)->Unit)->Unit)?=null
   private fun owner(p:Int):String {
@@ -145,7 +147,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         pendingDownloads.values.filter{it.trackId.startsWith(oldPrefix)}.map{it.id}.forEach{id->pendingJobs.remove(id)?.cancel();pendingDownloads.remove(id)}
         downloads.downloads.value.filter{it.isActive&&downloadOwners[it.entity.sourceUrl?:it.entity.url]?.startsWith(oldPrefix)==true}.forEach{downloads.pause(it.id)}
       }}
-      if(contextChanged){pageJobs.values.forEach{it.cancel()};pageJobs.clear();stores.clear();searchJob?.cancel();searchGeneration++}
+      if(contextChanged){pageJobs.values.forEach{it.cancel()};pageJobs.clear();stores.clear();searchJob?.cancel();searchGeneration++;searchKey=null;searchPage=0}
       mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,
         accounts=platforms.take(3).map{p->accounts[p]?.let{OnlineAccountData(it.nickname,true,it.verified,MusicArtworkStore.cached(app,it.avatar)?.absolutePath)}?:OnlineAccountData()})}
       platforms.take(3).forEachIndexed{p,key->accounts[key]?.takeIf{it.avatar.isNotBlank()}?.let{account->
@@ -297,24 +299,58 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
       }
     }
   }
-  override suspend fun search(query:String,platform:Int,more:Boolean,contentType:String) {
-    searchPlatform=platform
-    searchJob?.cancel();val generation=++searchGeneration
-    if(query.isBlank()){mutable.update{it.copy(pages=it.pages-"search",searchHistory=searchHistory[historyKey()].orEmpty())};return}
-    val historyScope=historyKey()
-    val next=if(more)searchPage+1 else 1
-    val previous=if(more)state.value.pages["search"]?.tracks.orEmpty() else emptyList()
-    searchJob=scope.launch{
-      mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,loading=true)))}
-      try{val result=if(contentType=="mv")repo.platformApi.searchMvs(query,if(platform<0)"all" else platforms[platform],next)else repo.search(query,if(platform<0)"all" else platforms[platform],next)
-        if(generation!=searchGeneration||historyScope!=historyKey())return@launch
+  override suspend fun search(query: String, platform: Int, more: Boolean, contentType: String) {
+    val term = query.trim()
+    if (more && (term.isEmpty() || platform != searchPlatform)) return
+    searchPlatform = platform
+    val historyScope = historyKey()
+    val key = SearchKey(term, historyScope, contentType)
+    val current = state.value.pages["search"]
+    if (more && (searchKey != key || current == null || current.loading || !current.more)) return
+    searchJob?.cancel()
+    val generation = ++searchGeneration
+    searchKey = key.takeIf { term.isNotEmpty() }
+    if (!more) searchPage = 0
+    if (term.isEmpty()) {
+      mutable.update { it.copy(pages = it.pages - "search", searchHistory = searchHistory[historyScope].orEmpty()) }
+      return
+    }
 
-        val tracks=stage(result.songs);if(generation!=searchGeneration||historyScope!=historyKey())return@launch
-        val entities=if(contentType=="mv")emptyList()else deriveEntities(result.songs)
-        searchHistory[historyScope]=(listOf(query.trim())+searchHistory[historyScope].orEmpty().filterNot{it==query.trim()}).take(20);persist()
-        searchPage=next;mutable.update{it.copy(searchHistory=searchHistory[historyScope].orEmpty(),entities=it.entities+entities.associateBy{entity->entity.id},pages=it.pages+("search" to OnlinePageData((previous+tracks).distinct(),((if(more)it.pages["search"]?.entities.orEmpty() else emptyList())+entities.map{e->e.id}).distinct(),more=result.hasMore)),error=if(contentType=="mv")null else repo.status.value.takeIf{message->message.isNotBlank()})}
-      }catch(e:CancellationException){throw e}catch(e:Exception){if(generation==searchGeneration)mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,error=safe(e))),error=safe(e))}}
-    };searchJob?.join()
+    val next = searchPage + 1
+    val previous = if (more) current ?: OnlinePageData() else OnlinePageData()
+    mutable.update { it.copy(pages = it.pages + ("search" to previous.copy(loading = true, error = null))) }
+    val job = scope.launch {
+      try {
+        val platformKey = if (platform < 0) "all" else platforms[platform]
+        val result = if (contentType == "mv") repo.platformApi.searchMvs(term, platformKey, next)
+          else repo.search(term, platformKey, next)
+        if (generation != searchGeneration || historyScope != historyKey()) return@launch
+        val tracks = stage(result.songs)
+        if (generation != searchGeneration || historyScope != historyKey()) return@launch
+        val entities = if (contentType == "mv") emptyList() else deriveEntities(result.songs)
+        searchHistory[historyScope] = (listOf(term) + searchHistory[historyScope].orEmpty().filterNot { it == term }).take(20)
+        persist()
+        searchPage = next
+        val page = previous.appendSearchResults(tracks, entities.map { it.id }, result.hasMore)
+        mutable.update {
+          it.copy(
+            searchHistory = searchHistory[historyScope].orEmpty(),
+            entities = it.entities + entities.associateBy { entity -> entity.id },
+            pages = it.pages + ("search" to page),
+            error = if (contentType == "mv") null else repo.status.value.takeIf { message -> message.isNotBlank() },
+          )
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        if (generation == searchGeneration && historyScope == historyKey()) {
+          val message = safe(e)
+          mutable.update { it.copy(pages = it.pages + ("search" to previous.copy(error = message)), error = message) }
+        }
+      }
+    }
+    searchJob = job
+    job.join()
   }
   private fun deriveEntities(songs:List<OnlineSong>):List<OnlineEntityData> {
     val found=mutableListOf<OnlineEntityData>()

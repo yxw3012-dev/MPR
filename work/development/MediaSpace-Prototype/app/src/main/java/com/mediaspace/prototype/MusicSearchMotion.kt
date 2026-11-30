@@ -46,7 +46,7 @@ private class SearchEraseRun(val text:String) {
 @Composable internal fun MusicSearchMotion(
   expanded:Boolean,query:String,onQuery:(String)->Unit,onOpen:()->Unit,onClose:()->Unit,onConfirm:()->Unit,
   menu:Boolean,onMenuToggle:()->Unit,onMenuDismiss:()->Unit,onMenuChoose:(String)->Unit,
-  placeholder:String="搜索音乐",menuItems:List<Pair<String,Int>> = listOf("音源" to R.drawable.ms_source,"导入" to R.drawable.ms_import,"设置" to R.drawable.ms_settings),menuEnabled:Boolean=true,
+  placeholder:String="搜索音乐",menuItems:List<Pair<String,Int>> = listOf("音源" to R.drawable.ms_source,"导入" to R.drawable.ms_import,"设置" to R.drawable.ms_settings),menuEnabled:Boolean=true,showControls:Boolean=true,
   content:@Composable ColumnScope.()->Unit,
 ) {
   val progress=remember{Animatable(if(expanded)1f else 0f)}
@@ -76,7 +76,7 @@ private class SearchEraseRun(val text:String) {
   }
   val p=progress.value
   val visible=expanded||p>0f
-  BackHandler(visible){close()}
+  BackHandler(visible&&showControls){close()}
   BoxWithConstraints(Modifier.fillMaxSize()) {
     val slotLeft=maxWidth-104.dp+if(menuEnabled)0.dp else 48.dp*(1f-p)
     val fieldLeft=slotLeft+(24.dp-slotLeft)*p
@@ -87,7 +87,7 @@ private class SearchEraseRun(val text:String) {
         Spacer(Modifier.height(56.dp))
         content()
       }
-      Box(Modifier.offset(x=fieldLeft,y=12.dp).width(fieldWidth).height(40.dp)
+      if(showControls)Box(Modifier.offset(x=fieldLeft,y=12.dp).width(fieldWidth).height(40.dp)
         .graphicsLayer{alpha=p}.clip(RoundedCornerShape(20.dp)).background(MusicVisual.surface)) {
         if(fieldWidth>80.dp)BasicTextField(fieldValue,{
           if(it.text!=fieldValue.text||it.selection!=fieldValue.selection){eraseRun=null;cursorSweep=0f;}
@@ -106,7 +106,7 @@ private class SearchEraseRun(val text:String) {
         }
       }
     }
-    Box(Modifier.offset(x=slotLeft,y=8.dp).size(48.dp).quietClick{
+    if(showControls)Box(Modifier.offset(x=slotLeft,y=8.dp).size(48.dp).quietClick{
       if(expanded){
         cursorSweep=0f
         cursorOn=true
@@ -133,7 +133,7 @@ private class SearchEraseRun(val text:String) {
         }
       }
     }
-    if(menuEnabled||expanded||p>0f)Box(Modifier.offset(x=maxWidth-56.dp,y=8.dp).size(48.dp).quietClick{if(expanded)close() else onMenuToggle()},contentAlignment=Alignment.Center) {
+    if(showControls&&(menuEnabled||expanded||p>0f))Box(Modifier.offset(x=maxWidth-56.dp,y=8.dp).size(48.dp).quietClick{if(expanded)close() else onMenuToggle()},contentAlignment=Alignment.Center) {
       MusicAsset(R.drawable.ms_menu,Modifier.size(48.dp).graphicsLayer{alpha=1f-p},"菜单")
       MusicLabel("取消",Modifier.graphicsLayer{alpha=p})
       MusicMenu(menu,onMenuDismiss,onMenuChoose,items=menuItems)

@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-internal data class GalleryItem(val id:Int,val name:String,val image:Int,val video:Boolean,val date:String,val seconds:Int,val tags:String,val present:Boolean=true)
+internal data class GalleryItem(val id:Int,val name:String,val image:Int,val video:Boolean,val date:String,val seconds:Int,val tags:String,val present:Boolean=true,val importDate:String=date)
 internal data class MediaCollection(val id:Int,val name:String,val members:List<Int>,val parentId:Int?=null)
 private val galleryImages=listOf(R.drawable.ms_photo_0,R.drawable.ms_photo_1,R.drawable.ms_photo_2,R.drawable.ms_photo_3,R.drawable.ms_photo_4,R.drawable.ms_photo_5)
 private val galleryNames=listOf("海边","山间","街角","午后咖啡","建筑光影","林间")
@@ -43,7 +43,7 @@ internal class GalleryState(saved:JSONObject=JSONObject(),val connected:Boolean=
   fun addToAlbum(album:Int,ids:Collection<Int>):Int {if(backend?.managesLibrary==true){backend.moveItems(ids.toSet(),album);return ids.size};val index=albums.indexOfFirst{it.id==album};if(index<0||connected&&album>=1_000_000)return 0;val old=albums[index];val added=ids.filter{it in items&&it !in old.members}.distinct();albums[index]=old.copy(members=old.members+added);return added.size}
   fun moveAlbumGroups(ids:Set<Int>,target:Int?){if(backend?.managesLibrary==true){backend.moveAlbums(ids,target);return};val parents=albums.associate{it.id to it.parentId};if(!GalleryAlbumRules.canMove(ids,target,parents))return;val roots=GalleryAlbumRules.roots(ids,parents);for(i in albums.indices)if(albums[i].id in roots)albums[i]=albums[i].copy(parentId=target)}
   fun deleteAlbumGroups(ids:Set<Int>){if(backend?.managesLibrary==true){backend.deleteAlbums(ids);return};val clean=ids.filter{GalleryAlbumRules.selectable(it)}.toSet();val parents=albums.associate{it.id to it.parentId};for(i in albums.indices){albums[i]=albums[i].copy(parentId=GalleryAlbumRules.survivingParent(albums[i].parentId,clean,parents))};albums.removeAll{it.id in clean}}
-  fun find(query:String,kind:Int=0,scope:List<Int> = items.toList()):List<Int> {val available=items.toHashSet();return scope.filter{id->id in available&&id in catalog.indices}.filter{id->val item=catalog[id];(kind==0||kind==1&&!item.video||kind==2&&item.video)&&(query.isBlank()||("${item.name} ${item.tags} ${item.date} "+item.date.replace("年","/").replace("月","/").replace("日","")).contains(query.trim(),true))}}
+  fun find(query:String,kind:Int=0,scope:List<Int> = items.toList(),byImportDate:Boolean=false):List<Int> {val available=items.toHashSet();return scope.filter{id->id in available&&id in catalog.indices}.filter{id->val item=catalog[id];val date=if(byImportDate)item.importDate else item.date;(kind==0||kind==1&&!item.video||kind==2&&item.video)&&(query.isBlank()||("${item.name} ${item.tags} $date "+date.replace("年","/").replace("月","/").replace("日","")).contains(query.trim(),true))}}
   fun rememberSearch(term:String){searches=recordMediaSearch(searches,term)}
   fun json()=JSONObject().put("albumOverrides",albumOverrides).put("folderIds",JSONObject(folderIds.toMap())).put("timelineSamples",timelineSamples).put("items",JSONArray(items)).put("searches",JSONArray(searches)).put("albums",JSONArray(albums.map{JSONObject().put("id",it.id).put("name",it.name).put("members",JSONArray(it.members))}))
 }
@@ -128,7 +128,7 @@ internal val LocalReading=staticCompositionLocalOf<ReadingState>{error("ReadingS
   LaunchedEffect(backendState){if(backendState?.initialized==true){
     val catalog=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){
       val format=java.text.SimpleDateFormat("yyyy年M月d日",java.util.Locale.CHINA)
-      backendState.media.map{m->GalleryItem(m.id,m.name,-m.id-1,m.video,format.format(java.util.Date(m.timestamp)),m.seconds,m.folder,m.present)}
+      backendState.media.map{m->GalleryItem(m.id,m.name,-m.id-1,m.video,format.format(java.util.Date(m.timestamp)),m.seconds,m.folder,m.present,format.format(java.util.Date(m.importedAt)))}
     }
     if(gallery.catalog.toList()!=catalog){gallery.catalog.clear();gallery.catalog.addAll(catalog)}
     gallery.sync(backendState.media,backendState.albums);galleryReady=true

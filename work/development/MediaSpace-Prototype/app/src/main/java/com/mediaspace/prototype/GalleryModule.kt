@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -42,23 +44,55 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
   var search by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var query by remember{mutableStateOf("")};var tab by remember{mutableIntStateOf(0)}
   var dialog by remember{mutableStateOf<String?>(null)};var name by remember{mutableStateOf("")};var error by remember{mutableStateOf("")}
   var selecting by remember{mutableStateOf(false)};var selectingAlbums by remember{mutableStateOf(false)};var selected by remember{mutableStateOf(emptySet<Int>())}
+  var selectionScope by remember { mutableStateOf(emptySet<Int>()) }
   var moving by remember{mutableStateOf<GalleryMove?>(null)}
+  var mergeTarget by remember { mutableStateOf<Int?>(null) }
   var viewer by remember{mutableStateOf<GalleryViewer?>(null)}
-  fun clearSelection(){selected=emptySet();selecting=false;selectingAlbums=false}
+  val focus = LocalFocusManager.current
+  val keyboard = LocalSoftwareKeyboardController.current
+  fun clearSelection(){selected=emptySet();selectionScope=emptySet();selecting=false;selectingAlbums=false}
   fun open(page:String){clearSelection();trail=trail+screen;screen=page;menu=false;search=false}
   fun back(){clearSelection();menu=false;search=false;val request=moving;if(request!=null){screen=request.origin;moving=null;return};if(trail.isNotEmpty()){screen=trail.last();trail=trail.dropLast(1)}else if(privateMode)onRootBack()else screen="home"}
   fun showDialog(kind:String){name="";error="";dialog=kind;menu=false}
-  fun holdMedia(id:Int){val next=if(selecting&&!selectingAlbums)selected+id else setOf(id);selectingAlbums=false;selected=next;selecting=true;menu=false;search=false}
-  fun holdAlbum(id:Int){if(moving!=null||!GalleryAlbumRules.selectable(id))return;val next=if(selecting&&selectingAlbums)selected+id else setOf(id);selectingAlbums=true;selected=next;selecting=true;menu=false;search=false}
-  fun preview(id:Int,ids:List<Int>){if(selecting){if(!selectingAlbums)selected=if(id in selected)selected-id else selected+id;return};val item=catalog.getOrNull(id)?:return;if(connection!=null&&item.video){connection.backend.openVideo(id);return};val photos=datedPhotos(ids,catalog).map{it.id};if(id in photos)viewer=GalleryViewer(photos,photos.indexOf(id))}
+  fun select(id: Int, ids: List<Int>, albums: Boolean) {
+    if (moving != null || (albums && !GalleryAlbumRules.selectable(id))) return
+    if (!selecting) {
+      selectionScope = ids.filter { !albums || GalleryAlbumRules.selectable(it) }.toSet()
+      selectingAlbums = albums
+      selecting = true
+      menu = false
+      focus.clearFocus()
+      keyboard?.hide()
+    }
+    if (selectingAlbums == albums && id in selectionScope) selected = selected + id
+  }
+  fun toggleSelection(id: Int) {
+    if (id in selectionScope) selected = if (id in selected) selected - id else selected + id
+  }
+  fun preview(id:Int,ids:List<Int>){if(selecting){if(!selectingAlbums)toggleSelection(id);return};val item=catalog.getOrNull(id)?:return;if(connection!=null&&item.video){connection.backend.openVideo(id);return};val photos=datedPhotos(ids,catalog).map{it.id};if(id in photos)viewer=GalleryViewer(photos,photos.indexOf(id))}
   val album=state.albums.firstOrNull{it.id==screen.substringAfter(':',"").toIntOrNull()}
   val parents=state.albums.filter{it.id>=0}.associate{it.id to it.parentId}
   fun albumTitle(id:Int):String{var current=state.albums.firstOrNull{it.id==id};val parts=mutableListOf<String>();val seen=mutableSetOf<Int>();while(current!=null&&seen.add(current.id)){parts.add(0,current.name);val p=current.parentId;current=state.albums.firstOrNull{it.id==p}};return parts.joinToString(" / ")}
   fun chooseAlbum(id:Int){
     val request=moving
-    if(request!=null){val target=id.takeIf{it>=0};if(request.albums.isNotEmpty()){if(!GalleryAlbumRules.canMove(request.albums,target,parents))return;state.moveAlbumGroups(request.albums,target)}else if(target!=null)state.addToAlbum(target,request.media)
-      screen=request.origin;moving=null;clearSelection();return}
-    if(selecting){if(selectingAlbums&&GalleryAlbumRules.selectable(id))selected=if(id in selected)selected-id else selected+id;return}
+    if (request != null) {
+      if (id < 0 || snapshot?.loading == true) return
+      if (request.albums.isNotEmpty()) {
+        if (!GalleryAlbumRules.canMove(request.albums, id, parents)) return
+        if (connection?.backend?.managesLibrary == true) {
+          mergeTarget = id
+          return
+        }
+        state.moveAlbumGroups(request.albums, id)
+      } else {
+        state.addToAlbum(id, request.media)
+      }
+      screen = request.origin
+      moving = null
+      clearSelection()
+      return
+    }
+    if(selecting){if(selectingAlbums)toggleSelection(id);return}
     if(id==GalleryAlbumRules.PRIVATE)connection?.backend?.openPrivate()else open("album:$id")
   }
   fun beginMove(){if(selected.isEmpty())return;moving=GalleryMove(if(selectingAlbums)emptySet()else selected,if(selectingAlbums)selected else emptySet(),screen);clearSelection();search=false;menu=false;screen="move"}
@@ -69,13 +103,14 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
     return if(parent==null&&!privateMode)entries+MediaCollection(GalleryAlbumRules.PRIVATE,"私密相册",emptyList())else entries
   }
   LaunchedEffect(active){if(active)connection?.backend?.refresh()}
-  LaunchedEffect(screen,active){clearSelection();if(!active){moving?.let{screen=it.origin};moving=null;menu=false;search=false;dialog=null}}
+  LaunchedEffect(screen,active){clearSelection();if(!active){moving?.let{screen=it.origin};moving=null;mergeTarget=null;menu=false;search=false;dialog=null}}
   LaunchedEffect(album?.id,state.albums.toList()){if(screen=="album:-2"&&album==null&&moving==null)back()}
   SideEffect{nav.homes[1]=screen=="home"&&!search&&!menu&&dialog==null&&viewer==null&&!selecting&&moving==null}
   BackHandler(search||menu){if(search)search=false else menu=false}
-  BackHandler(selecting){clearSelection();search=false;menu=false}
+  BackHandler(selecting){clearSelection()}
   LaunchedEffect(search){if(!search){delay(200);query=""}}
   val searchingAlbums=screen=="albums"
+  val merging = moving?.albums?.isNotEmpty() == true && connection?.backend?.managesLibrary == true
   val kind=if(screen=="photos")1 else if(screen=="clips")2 else 0
   val menuItems=listOf("新建相册" to R.drawable.ms_ui_add,"添加" to R.drawable.ms_import,"设置" to R.drawable.ms_settings)
   Column(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().imePadding(),horizontalAlignment=Alignment.CenterHorizontally){
@@ -84,7 +119,8 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
         if(shown.name=="home")Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(top=24.dp,bottom=32.dp)){
           MediaHomeTitle("FRAMES.","YOUR MOMENTS, YOUR SPACE.","01 / VISUAL SPACE");Spacer(Modifier.height(16.dp));MusicEyebrow("02 / RECENT PHOTOS");Spacer(Modifier.height(16.dp))
           val photos=datedPhotos(state.items.filter{!catalog[it].video},catalog).map{it.id}
-          RecentPhotoMosaic(photos.take(60),active&&!search&&!menu&&dialog==null&&viewer==null&&!selecting,onLongPress=::holdMedia,catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=selected){preview(it,photos)}
+          val mosaicPhotos = photos.take(60)
+          RecentPhotoMosaic(mosaicPhotos,active&&!search&&!menu&&dialog==null&&viewer==null&&!selecting,onLongPress={select(it,mosaicPhotos,false)},catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=selected){preview(it,photos)}
           Spacer(Modifier.height(32.dp));MusicEyebrow("03 / PHOTO LIBRARY");Spacer(Modifier.height(8.dp))
           Row(horizontalArrangement=Arrangement.spacedBy(24.dp)){MediaHomeEntry("所有照片","整理那些值得留下的片段",Modifier.weight(1f)){open("photos")};MediaHomeEntry("视频片段","让画面继续流动",Modifier.weight(1f)){open("clips")}}
           MusicRule();Row(Modifier.fillMaxWidth().height(56.dp).quietClick{open("albums")},verticalAlignment=Alignment.CenterVertically){MusicLabel("浏览完整相册",size=13,line=24)};MusicRule()
@@ -92,35 +128,45 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
           val shownAlbum=state.albums.firstOrNull{it.id==shown.name.substringAfter(':',"").toIntOrNull()}
           val inAlbum=shown.name.startsWith("album:")
           val shownKind=if(shown.name=="photos")1 else if(shown.name=="clips")2 else 0
-          val ids=datedPhotos(state.find("",shownKind,if(inAlbum)shownAlbum?.members.orEmpty()else state.items.toList()),catalog).map{it.id}
+          val byImportDate = shownAlbum?.id == GalleryAlbumRules.RECENT
+          val ids=state.find("",shownKind,if(inAlbum)shownAlbum?.members.orEmpty()else state.items.toList())
           val entries=albumsAt(shown.name)
           Column(Modifier.fillMaxSize()){
             Box(Modifier.fillMaxWidth().height(48.dp)){androidx.compose.animation.AnimatedVisibility(!selecting,enter=fadeIn(tween(220,delayMillis=280)),exit=fadeOut(tween(120))){Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp).height(40.dp)){MusicAction(R.drawable.ms_back,"返回相册",Modifier.height(40.dp),visual=20.dp){back()}}}}
-            MediaHeading(when(shown.name){"photos"->"PHOTOS";"clips"->"CLIPS";"albums","move"->if(privateMode)"PRIVATE"else"ALBUMS";else->"ALBUM"},when(shown.name){"photos"->"所有照片";"clips"->"视频片段";"move"->"选择目标相册";"albums"->if(privateMode)"私密相册"else"我的相册";else->shownAlbum?.name?:"相册"},false)
+            MediaHeading(when(shown.name){"photos"->"PHOTOS";"clips"->"CLIPS";"albums","move"->if(privateMode)"PRIVATE"else"ALBUMS";else->"ALBUM"},when(shown.name){"photos"->"所有照片";"clips"->"视频片段";"move"->if(merging)"选择要合并到的相册"else"选择目标相册";"albums"->if(privateMode)"私密相册"else"我的相册";else->shownAlbum?.name?:"相册"},false)
             if(shown.name=="albums"||shown.name=="move")Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(top=8.dp,bottom=24.dp)){
               MusicEyebrow(if(shown.name=="move")"02 / DESTINATION ALBUM"else"02 / ALBUMS");Spacer(Modifier.height(8.dp))
-              GalleryAlbumGrid(entries,catalog,selecting&&selectingAlbums,selected,::holdAlbum,::chooseAlbum)
-              if(shown.name=="move"&&entries.isEmpty())MusicLabel("暂无可移动到的相册",Modifier.padding(vertical=16.dp),size=12,line=20,color=MusicVisual.secondary)
+              GalleryAlbumGrid(entries,catalog,selecting&&selectingAlbums,selected,{select(it,entries.map{entry->entry.id},true)},::chooseAlbum)
+              if(shown.name=="move"&&entries.isEmpty())MusicLabel(if(merging)"暂无可合并到的相册"else"暂无可移动到的相册",Modifier.padding(vertical=16.dp),size=12,line=20,color=MusicVisual.secondary)
             }else{
-              PhotoTimeline(ids,Modifier.weight(1f),videos=shownKind==2,album=inAlbum,selected=if(selectingAlbums)emptySet()else selected,onLongPress=::holdMedia,catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=if(selectingAlbums)emptySet()else selected){preview(it,ids)}
+              PhotoTimeline(ids,Modifier.weight(1f),videos=shownKind==2,album=inAlbum,selected=if(selectingAlbums)emptySet()else selected,onLongPress={select(it,ids,false)},catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=if(selectingAlbums)emptySet()else selected,byImportDate=byImportDate){preview(it,ids)}
             }
           }
         }
       }
       if(menu)Box(Modifier.fillMaxSize().quietClick{menu=false})
-      androidx.compose.animation.AnimatedVisibility(!selecting&&moving==null,enter=fadeIn(tween(220,delayMillis=280)),exit=fadeOut(tween(120))){MusicSearchMotion(search,query,{query=it},{menu=false;search=true},{search=false},{state.rememberSearch(query)},menu,{menu=!menu},{menu=false},{choice->when(choice){"新建相册"->showDialog("new");"添加"->showDialog("add");"设置"->connection?.backend?.openSettings()}},placeholder="搜索本地照片、视频",menuItems=menuItems){
+      androidx.compose.animation.AnimatedVisibility((!selecting||search)&&moving==null,enter=fadeIn(tween(220,delayMillis=280)),exit=fadeOut(tween(120))){MusicSearchMotion(search,query,{if(!selecting)query=it},{menu=false;search=true},{search=false},{state.rememberSearch(query)},menu,{menu=!menu},{menu=false},{choice->when(choice){"新建相册"->showDialog("new");"添加"->showDialog("add");"设置"->connection?.backend?.openSettings()}},placeholder="搜索本地照片、视频",menuItems=menuItems,showControls=!selecting){
         Row(Modifier.fillMaxWidth().padding(horizontal=24.dp).height(48.dp),verticalAlignment=Alignment.CenterVertically){MusicLabel(if(searchingAlbums)"我的相册"else"照片与视频",size=14,line=20)}
-        if(kind==0&&!searchingAlbums)SearchResultTabs(tab,listOf("全部","照片","视频")){tab=it};MusicRule(Modifier.padding(horizontal=24.dp))
+        if(kind==0&&!searchingAlbums)SearchResultTabs(tab,listOf("全部","照片","视频")){if(!selecting)tab=it};MusicRule(Modifier.padding(horizontal=24.dp))
         if(query.isBlank())RecentSearchHistory(state.searches,{query=it;state.rememberSearch(it)},{state.searches=emptyList()},Modifier.weight(1f))
-        else if(searchingAlbums)Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp)){GalleryAlbumGrid(state.findAlbums(query)+(if(!privateMode&&"私密相册".contains(query))listOf(MediaCollection(GalleryAlbumRules.PRIVATE,"私密相册",emptyList()))else emptyList()),catalog,selecting&&selectingAlbums,selected,::holdAlbum,::chooseAlbum)}
-        else{val results=datedPhotos(state.find(query,if(kind>0)kind else tab,if(screen.startsWith("album:"))album?.members.orEmpty()else state.items.toList()),catalog).map{it.id}
-          Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp)){results.forEach{id->val item=catalog[id];Row(Modifier.fillMaxWidth().height(88.dp).combinedClickable(onLongClick={holdMedia(id)},onClick={preview(id,results)}),verticalAlignment=Alignment.CenterVertically){MediaImage(item.image,Modifier.size(64.dp).clip(RoundedCornerShape(4.dp)));Spacer(Modifier.width(16.dp));Column(Modifier.weight(1f)){MusicLabel(item.name,size=14,line=20);MusicLabel(item.date,size=11,line=16,color=MusicVisual.secondary)}};MusicRule()}}
+        else if(searchingAlbums)Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp)){
+          val results = state.findAlbums(query) + if (!privateMode && "私密相册".contains(query))
+            listOf(MediaCollection(GalleryAlbumRules.PRIVATE,"私密相册",emptyList())) else emptyList()
+          GalleryAlbumGrid(results,catalog,selecting&&selectingAlbums,selected,{select(it,results.map{entry->entry.id},true)},::chooseAlbum)
+        } else {
+          val byImportDate = album?.id == GalleryAlbumRules.RECENT
+          val matches = state.find(query,if(kind>0)kind else tab,if(screen.startsWith("album:"))album?.members.orEmpty()else state.items.toList(),byImportDate)
+          val results = datedPhotos(matches,catalog,byImportDate).map{it.id}
+          Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp)){results.forEach{id->val item=catalog[id];Row(Modifier.fillMaxWidth().height(88.dp).combinedClickable(onLongClick={select(id,results,false)},onClick={preview(id,results)}),verticalAlignment=Alignment.CenterVertically){MediaImage(item.image,Modifier.size(64.dp).clip(RoundedCornerShape(4.dp)));Spacer(Modifier.width(16.dp));Column(Modifier.weight(1f)){MusicLabel(item.name,size=14,line=20);MusicLabel(if(byImportDate)item.importDate else item.date,size=11,line=16,color=MusicVisual.secondary)}};MusicRule()}}
         }
       }}
       androidx.compose.animation.AnimatedVisibility(selecting,enter=fadeIn(tween(220,delayMillis=120))+androidx.compose.animation.slideInVertically(tween(260)){ -it },exit=fadeOut(tween(240))+androidx.compose.animation.slideOutVertically(tween(280)){ -it },modifier=Modifier.align(Alignment.TopCenter)){
-        val scopeIds=if(selectingAlbums)state.albums.filter{it.id>=0}.map{it.id}.toSet()else state.find(query,if(screen=="home")1 else kind,if(screen.startsWith("album:"))album?.members.orEmpty()else state.items.toList()).toSet()
-        GallerySelectionBar(selected.size,scopeIds.isNotEmpty()&&scopeIds.all{it in selected},snapshot?.loading!=true,selectingAlbums,
-          onAll={selected=if(scopeIds.all{it in selected})emptySet()else scopeIds},onMove=::beginMove,onDelete={if(selected.isNotEmpty())dialog=if(selectingAlbums)"deleteAlbums"else"delete"},onRename={if(selected.size==1){name=state.albums.firstOrNull{it.id in selected}?.name.orEmpty();error="";dialog="rename"}},onCancel={clearSelection();search=false;menu=false})
+        val available = if (selectingAlbums) state.albums.map { it.id } else state.items
+        val scopeIds = selectionScope.intersect(available)
+        SideEffect { if (!scopeIds.containsAll(selected)) selected = selected.intersect(scopeIds) }
+        GallerySelectionBar(selected.size,scopeIds.size,scopeIds.isNotEmpty()&&scopeIds.all{it in selected},snapshot?.loading!=true,selectingAlbums,
+          mergeAlbums=connection?.backend?.managesLibrary==true,
+          onAll={selected=if(scopeIds.all{it in selected})emptySet()else scopeIds},onMove=::beginMove,onDelete={if(selected.isNotEmpty())dialog=if(selectingAlbums)"deleteAlbums"else"delete"},onRename={if(selected.size==1){name=state.albums.firstOrNull{it.id in selected}?.name.orEmpty();error="";dialog="rename"}},onCancel=::clearSelection)
       }
     }
   }
@@ -133,6 +179,24 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
     "delete"->MediaDialog("删除项目","是否恢复到原位置？",{dialog=null},"恢复",{connection?.backend?.deleteItems(selected,true);dialog=null;clearSelection()},secondary="删除",onSecondary={connection?.backend?.deleteItems(selected,false);dialog=null;clearSelection()}){}
     "add"->MediaDialog("导入照片与视频","选择设备中的文件",{dialog=null},"选择文件",{dialog=null;connection?.pick()}){}
   }}
+  val request = moving
+  val targetId = mergeTarget
+  if (request != null && targetId != null) {
+    val sources = GalleryAlbumRules.descendants(request.albums, parents)
+    val itemCount = state.albums.filter { it.id in sources }.flatMap { it.members }.distinct().size
+    val target = state.albums.firstOrNull { it.id == targetId }
+    MediaDialog(
+      "合并相册",
+      "将 ${itemCount} 项移入「${target?.name.orEmpty()}」，并移除 ${sources.size} 个源相册。照片和视频会保留在目标相册。",
+      { mergeTarget = null }, "确认合并", {
+        state.moveAlbumGroups(request.albums, targetId)
+        mergeTarget = null
+        moving = null
+        screen = request.origin
+      },
+      enabled = target != null && snapshot?.loading != true && GalleryAlbumRules.canMove(request.albums, targetId, parents),
+    ) {}
+  }
   snapshot?.error?.let{message->MediaDialog("相册",message,{connection?.backend?.clearError()},"确定",{connection?.backend?.clearError()}){}}
   viewer?.let{GalleryPreview(it,catalog){viewer=null}}
 }

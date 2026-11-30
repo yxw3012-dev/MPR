@@ -29,8 +29,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.*
 
-@Composable internal fun PhotoTimeline(ids:List<Int>,modifier:Modifier=Modifier,videos:Boolean=false,album:Boolean=false,selected:Set<Int> = emptySet(),onLongPress:(Int)->Unit = {},catalog:List<GalleryItem> = galleryCatalog,selectionMode:Boolean=false,selectedIds:Set<Int> = emptySet(),onOpen:(Int)->Unit) {
-  val data=remember(ids){datedPhotos(ids,catalog)};val resources=LocalContext.current.resources
+@Composable internal fun PhotoTimeline(ids:List<Int>,modifier:Modifier=Modifier,videos:Boolean=false,album:Boolean=false,selected:Set<Int> = emptySet(),onLongPress:(Int)->Unit = {},catalog:List<GalleryItem> = galleryCatalog,selectionMode:Boolean=false,selectedIds:Set<Int> = emptySet(),byImportDate:Boolean=false,onOpen:(Int)->Unit) {
+  val data=remember(ids,catalog.toList(),byImportDate){datedPhotos(ids,catalog,byImportDate)};val resources=LocalContext.current.resources
   val drawables=remember(ids){ids.map{catalog[it].image}.distinct()}
 
   val density=LocalDensity.current;val unit=density.density;val fontScale=density.fontScale

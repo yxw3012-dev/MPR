@@ -30,13 +30,13 @@ import kotlinx.coroutines.launch
     when(kind){"exit"->GalleryExitGlyph(phase.value,Modifier.size(24.dp));"move"->GalleryFolderInputGlyph(phase.value,Modifier.size(24.dp));"rename"->GalleryRenameGlyph(phase.value,Modifier.size(24.dp));else->PinchingTrashGlyph(kotlin.math.sin(phase.value*kotlin.math.PI).toFloat(),Modifier.size(24.dp))}
   }
 }
-@Composable internal fun GallerySelectionBar(count:Int,all:Boolean,enabled:Boolean,albums:Boolean,onAll:()->Unit,onMove:()->Unit,onDelete:()->Unit,onRename:()->Unit,onCancel:()->Unit){
+@Composable internal fun GallerySelectionBar(count:Int,scopeCount:Int,all:Boolean,enabled:Boolean,albums:Boolean,mergeAlbums:Boolean,onAll:()->Unit,onMove:()->Unit,onDelete:()->Unit,onRename:()->Unit,onCancel:()->Unit){
   val progress by animateFloatAsState(if(all)1f else 0f,tween(420),label="gallery select all")
   Row(Modifier.fillMaxWidth().height(48.dp).background(androidx.compose.ui.graphics.Color.White).padding(horizontal=12.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-    MusicLabel("已选 $count 项",Modifier.weight(1f),size=11,line=16)
+    MusicLabel("已选 $count / $scopeCount 项",Modifier.weight(1f),size=11,line=16)
     if(albums)Box(Modifier.width(44.dp)){androidx.compose.animation.AnimatedVisibility(count==1,enter=androidx.compose.animation.fadeIn(tween(500)),exit=androidx.compose.animation.fadeOut(tween(440))){GalleryMotionAction("rename","重命名相册",enabled&&count==1,Modifier.width(44.dp),onRename)}}
-    BatchIconButton("全选",enabled,Modifier.width(44.dp),onAll){RangeSelectGlyph(progress,Modifier.size(24.dp))}
-    GalleryMotionAction("move","移动到相册",enabled&&count>0,Modifier.width(44.dp),onMove)
+    BatchIconButton(if(all)"取消全选"else"全选这 $scopeCount 项",enabled&&scopeCount>0,Modifier.width(44.dp),onAll){RangeSelectGlyph(progress,Modifier.size(24.dp))}
+    GalleryMotionAction("move",if(albums&&mergeAlbums)"合并到相册"else"移动到相册",enabled&&count>0,Modifier.width(44.dp),onMove)
     GalleryMotionAction("delete","删除所选项目",enabled&&count>0,Modifier.width(44.dp),onDelete)
     GalleryMotionAction("exit","退出多选",enabled,Modifier.width(44.dp),onCancel)
   }
