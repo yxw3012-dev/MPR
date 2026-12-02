@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 data class GalleryMedia(val id:Int,val uri:String,val name:String,val video:Boolean,val timestamp:Long,val seconds:Int=0,val folder:String="",val present:Boolean=true,val importedAt:Long=timestamp)
 data class GalleryAlbumInfo(val id:Int,val name:String,val members:List<Int>,val parentId:Int?=null)
@@ -20,7 +22,31 @@ private val noGalleryRequests=kotlinx.coroutines.flow.MutableStateFlow<GallerySy
 data class GalleryImportProgress(val current:Int,val total:Int)
 data class GallerySnapshot(val media:List<GalleryMedia> = emptyList(),val loading:Boolean=false,val error:String?=null,val initialized:Boolean=false,val albums:List<GalleryAlbumInfo> = emptyList())
 private val noGalleryImportProgress=kotlinx.coroutines.flow.MutableStateFlow<GalleryImportProgress?>(null)
+data class GalleryImportReport(
+  val imported: Int,
+  val duplicates: Int,
+  val failed: Map<String, String>,
+  val changed: List<String>,
+  val originalsKept: Boolean,
+  val missingCopies: Map<String, String> = emptyMap(),
+  val recovered: Int = 0,
+  val recoveryConflicts: List<String> = emptyList(),
+) {
+  fun afterRetry(result: GalleryImportReport) = copy(
+    imported = imported + result.imported,
+    duplicates = duplicates + result.duplicates,
+    failed = result.failed,
+    changed = changed + result.changed,
+    originalsKept = originalsKept || result.originalsKept,
+    missingCopies = missingCopies + result.missingCopies,
+  )
+}
+private val noImportReport = kotlinx.coroutines.flow.MutableStateFlow<GalleryImportReport?>(null)
 interface GalleryBackend {
+  val importReport: StateFlow<GalleryImportReport?> get() = noImportReport
+  fun dismissImportReport() {}
+  fun recoverMissingCopies() {}
+  fun retryFailedImports(removeOriginal: Boolean) {}
   val state:StateFlow<GallerySnapshot>
   val importProgress:StateFlow<GalleryImportProgress?> get()=noGalleryImportProgress
   val managesLibrary:Boolean get()=false
@@ -50,6 +76,7 @@ internal val LocalGalleryConnection=staticCompositionLocalOf<GalleryConnection?>
 
 @Composable internal fun ConnectedGalleryRoot(backend:GalleryBackend?,systemHost:Boolean=true,interactiveEnabled:Boolean=true,content:@Composable ()->Unit){
   if(backend==null){content();return}
+  var choosingRetry by remember { mutableStateOf(false) }
   var importUris by remember{mutableStateOf(emptyList<String>())}
   val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){val uris=it.map{uri->uri.toString()};if(backend.managesLibrary)importUris=uris else backend.importDocuments(uris)}
   if(systemHost)GallerySystemPermissions(backend)
@@ -68,15 +95,43 @@ internal val LocalGalleryConnection=staticCompositionLocalOf<GalleryConnection?>
       confirmButton = {},
     )
   }
-  if (importUris.isNotEmpty() && interactiveEnabled) {
+  val report by backend.importReport.collectAsStateWithLifecycle()
+  val busy by remember(backend) { backend.state.map { it.loading }.distinctUntilChanged() }.collectAsStateWithLifecycle(backend.state.value.loading)
+  report?.takeIf { interactiveEnabled && !choosingRetry && !busy && progress == null }?.let { result ->
+    val retry = result.failed.isNotEmpty()
+    MediaDialog(
+      "导入结果", "已导入 ${result.imported} 项，已在库中 ${result.duplicates} 项。" + if (result.recovered > 0) "已从原图恢复 ${result.recovered} 项。" else "",
+      backend::dismissImportReport, if (retry) "重试失败项" else "完成",
+      {
+        if (retry) choosingRetry = true else backend.dismissImportReport()
+      }, secondary = if (result.missingCopies.isNotEmpty()) "从原图恢复" else null,
+      onSecondary = backend::recoverMissingCopies, showCancel = retry,
+    ) {
+      if (result.missingCopies.isNotEmpty()) MusicLabel("以下库内副本丢失。可从原图恢复到原相册，设备原件会保留。")
+      result.missingCopies.values.forEach { MusicLabel(it, maxLines = 2) }
+      if (retry) MusicLabel("以下 ${result.failed.size} 项未导入，可检查文件和读取权限后重试。")
+      result.failed.values.forEach { MusicLabel(it, maxLines = 2) }
+      if (result.recoveryConflicts.isNotEmpty()) MusicLabel("以下原图与旧副本的校验记录不同。请选回原图，或把新版另存后导入。")
+      result.recoveryConflicts.forEach { MusicLabel(it, maxLines = 2) }
+      if (result.changed.isNotEmpty()) MusicLabel("以下文件已有库内版本，原件内容已更改。要保留两个版本，请将新版另存后导入。")
+      result.changed.forEach { MusicLabel(it, maxLines = 2) }
+      if (result.originalsKept) MusicLabel("部分原件未删除，请检查授权或文件是否已更改。")
+    }
+  }
+  if ((choosingRetry || importUris.isNotEmpty()) && interactiveEnabled) {
     fun importSelection(removeOriginal: Boolean) {
+      if (choosingRetry) {
+        choosingRetry = false
+        backend.retryFailedImports(removeOriginal)
+        return
+      }
       val uris = importUris
       importUris = emptyList()
       backend.importDocuments(uris, removeOriginal)
     }
     MediaDialog(
       "导入文件", "MPR 会在库内创建副本。可以保留设备原件，也可以在副本校验成功后删除原件。",
-      { importUris = emptyList() }, "保留原件", { importSelection(false) },
+      { importUris = emptyList(); choosingRetry = false }, "保留原件", { importSelection(false) },
       secondary = "删除原件", onSecondary = { importSelection(true) },
     ) {}
   }

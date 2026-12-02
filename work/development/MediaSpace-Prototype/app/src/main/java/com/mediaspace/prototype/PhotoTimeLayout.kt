@@ -9,7 +9,8 @@ internal data class TimeRect(val left:Float,val top:Float,val width:Float,val he
 internal data class TimeLabel(val text:String,val x:Float,val y:Float,val first:Int,val alpha:Float=1f)
 internal data class TimeMonth(val key:String,val rect:TimeRect,val first:Int)
 internal data class TimeLayout(val photos:Map<Int,TimeRect>,val labels:List<TimeLabel>,val months:List<TimeMonth>,val height:Float)
-internal fun datedPhotos(ids:List<Int>,catalog:List<GalleryItem> = galleryCatalog,byImportDate:Boolean=false)=ids.map{id->val item=catalog[id];val numbers=Regex("\\d+").findAll(if(byImportDate)item.importDate else item.date).map{it.value.toInt()}.toList();DatedPhoto(id,numbers.getOrElse(0){0},numbers.getOrElse(1){0},numbers.getOrElse(2){0})}.sortedWith(compareByDescending<DatedPhoto>{it.year}.thenByDescending{it.month}.thenByDescending{it.day})
+private val dateNumbers = Regex("\\d+")
+internal fun datedPhotos(ids:List<Int>,catalog:List<GalleryItem> = galleryCatalog,byImportDate:Boolean=false)=ids.map{id->val item=catalog[id];val numbers=dateNumbers.findAll(if(byImportDate)item.importDate else item.date).map{it.value.toInt()}.toList();DatedPhoto(id,numbers.getOrElse(0){0},numbers.getOrElse(1){0},numbers.getOrElse(2){0})}.sortedWith(compareByDescending<DatedPhoto>{it.year}.thenByDescending{it.month}.thenByDescending{it.day})
 internal fun timePhotoLayout(data:List<DatedPhoto>,width:Float,mode:Int,unit:Float=1f,fontScale:Float=1f):TimeLayout {
   val photos=linkedMapOf<Int,TimeRect>();val labels=mutableListOf<TimeLabel>();val months=mutableListOf<TimeMonth>();var y=0f
   val line=max(16f,13f*fontScale)*unit;val groupGap=16f*unit;val gap=6f*unit

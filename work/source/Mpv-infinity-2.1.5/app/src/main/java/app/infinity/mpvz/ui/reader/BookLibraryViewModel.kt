@@ -27,12 +27,15 @@ import java.util.UUID
 data class ReadingDocument(val book: TextBook, val chapter: Int, val paragraphs: List<String>,
   val restoreIndex: Int = 0, val restoreOffset: Int = 0)
 
+data class BookImportSummary(val added:Int, val existing:Int, val failures:List<Pair<String,String>>,
+  val available:Set<String>, val category:Int?, val cancelled:Boolean)
 class BookLibraryViewModel(application: Application) : AndroidViewModel(application) {
   private val app = getApplication<Application>()
   private val directory = File(app.filesDir, "text_books").apply { mkdirs() }
   private val prefs = app.getSharedPreferences("text_reader_v1", 0)
   private val json = Json { ignoreUnknownKeys = true }
   val books = MutableStateFlow<List<TextBook>>(emptyList())
+  val importSummary = MutableStateFlow<BookImportSummary?>(null)
   val importBusy = MutableStateFlow(false)
   val importProgress = MutableStateFlow(0f)
   val message = MutableStateFlow<String?>(null)
@@ -62,21 +65,25 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
   fun refreshBooks() { viewModelScope.launch(Dispatchers.IO) { books.value = loadBooks() } }
   fun cancelImport() { operation?.cancel() }
 
-  fun importBooks(uris: List<Uri>, folderId: String? = null, epubImporter: (suspend (File) -> EbookParser.Publication)? = null) {
+  fun importBooks(uris: List<Uri>, folderId: String? = null, onBookAvailable: ((String) -> Unit)? = null, category: Int? = null, epubImporter: (suspend (File) -> EbookParser.Publication)? = null) {
     if (importBusy.value || uris.isEmpty()) return
+    importSummary.value = null
     importBusy.value = true
     operation = viewModelScope.launch(Dispatchers.IO) {
-      var success = 0; var failures = 0
-      var reason = ""
+      var added = 0
+      var existing = 0
+      var cancelled = false
+      val failures = mutableListOf<Pair<String,String>>()
+      val available = mutableSetOf<String>()
       try {
-        val importedHashes=mutableSetOf<String>()
-        loadBooks().forEach{existing->val original=File(originalUri(existing).path!!);if(original.isFile){val key="${existing.id}.sourceHash";try{val hash=prefs.getString(key,null)?:BookSourceIdentity.digest(original){ensureActive()}.also{prefs.edit().putString(key,it).apply()};importedHashes.add(hash)}catch(e:CancellationException){throw e}catch(_:Exception){}}}
+        val importedHashes=mutableMapOf<String,String>()
+        loadBooks().forEach{existing->val original=File(originalUri(existing).path!!);if(original.isFile){val key="${existing.id}.sourceHash";try{val hash=prefs.getString(key,null)?:BookSourceIdentity.digest(original){ensureActive()}.also{prefs.edit().putString(key,it).apply()};importedHashes.putIfAbsent(hash,existing.id)}catch(e:CancellationException){throw e}catch(_:Exception){}}}
         for ((index, uri) in uris.withIndex()) {
           ensureActive()
           val id = UUID.randomUUID().toString()
           val stage = File(directory, ".$id").apply { mkdirs() }
+          var name = uri.lastPathSegment?.substringAfterLast('/') ?: "文件 ${index+1}"
           try {
-            var name = "book"
             var size: Long? = null
             app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
               if (cursor.moveToFirst()) {
@@ -99,7 +106,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
               PrivateDocumentCopy.copy(input, source, size, cancel) { p -> importProgress.value = (index + p * .8f) / uris.size }
             } ?: throw IOException("无法读取文件")
             val sourceHash=BookSourceIdentity.digest(source){ensureActive()}
-            if(sourceHash in importedHashes){success++;importProgress.value=(index+1f)/uris.size;continue}
+            val existingId = importedHashes[sourceHash]
+            if(existingId != null){onBookAvailable?.invoke(existingId);available += existingId;existing++;importProgress.value=(index+1f)/uris.size;continue}
             val publication = when (format) {
               "TXT" -> EbookParser.importText(source, stage, name) { ensureActive() }
               "PDF" -> PdfHandle(source).use { pdf ->
@@ -118,18 +126,26 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
             catch (e: Exception) { atomic.failWrite(stream); throw e }
             ensureActive()
             if (!stage.renameTo(bookDir(id))) throw IOException("无法保存书籍")
-            importedHashes.add(sourceHash);prefs.edit().putString("$id.sourceHash",sourceHash).apply()
+            importedHashes[sourceHash] = id;prefs.edit().putString("$id.sourceHash",sourceHash).apply()
             LibraryMetadata.get(app).move("book", setOf(id), folderId)
-            success++
+            onBookAvailable?.invoke(id)
+            available += id
+            added++
           } catch (e: CancellationException) { throw e }
-          catch (e: Exception) { failures++; reason = e.message.orEmpty().take(120) }
+          catch (e: Exception) { failures += name to (e.message?.takeIf { it.any { c -> c.code > 127 } }?.take(120) ?: "文件无法读取或解析") }
           finally { stage.deleteRecursively() }
           importProgress.value = (index + 1f) / uris.size
         }
-        message.value = "已导入 $success 本" + if (failures > 0) "，$failures 本失败：$reason" else "，原文件已保留"
       } catch (e: CancellationException) {
-        message.value = "导入已取消，已完成的书籍保留"; throw e
-      } finally { books.value = loadBooks(); importBusy.value = false }
+        cancelled = true
+        throw e
+      } finally {
+        val summary = BookImportSummary(added, existing, failures.toList(), available.toSet(), category, cancelled)
+        books.value = loadBooks()
+        importSummary.value = summary
+        message.value = (if (cancelled) "导入已取消。" else "") + "新导入 $added 本，书架已有 $existing 本，失败 ${failures.size} 本。"
+        importBusy.value = false
+      }
     }
   }
 

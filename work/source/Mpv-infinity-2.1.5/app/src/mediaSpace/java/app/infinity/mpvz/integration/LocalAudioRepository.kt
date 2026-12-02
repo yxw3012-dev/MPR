@@ -1,6 +1,7 @@
 package app.infinity.mpvz.integration
 
 import android.content.*
+import androidx.room.withTransaction
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -61,6 +62,49 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   override fun createMusicPlaylist(name:String){scope.launch{
     try{require(name.trim().isNotEmpty());playlists.createPlaylist(name.trim().take(80),isAudio=true)}catch(_:Exception){fail("新建歌单失败，请重试")}
   }}
+  private val database: app.infinity.mpvz.database.MpvInfinityDatabase by inject()
+
+  override suspend fun removePlaylistSongs(playlistId: Int, trackIds: Set<String>): PlaylistRemoval {
+    val index = LocalAudioPolicy.playlistTrackIndex(state.value.tracks.associate { it.id to it.uri })
+    suspend fun editablePlaylist() = requireNotNull(playlists.getPlaylistById(playlistId)) { "歌单已移除" }.also {
+      require(it.isAudio && !it.isM3uPlaylist && !playlists.isProtectedPlaylist(it)) { "歌单不可编辑" }
+    }
+    val removed = database.withTransaction {
+      editablePlaylist()
+      val rows = playlists.getPlaylistItems(playlistId).filter { index[it.filePath] in trackIds }
+      playlists.removeItemsFromPlaylist(rows)
+      rows
+    }
+    return PlaylistRemoval(removed.size) {
+      database.withTransaction {
+        val list = editablePlaylist()
+        val existing = playlists.getPlaylistItems(playlistId).map { it.filePath }.toSet()
+        val restore = removed.filterNot { it.filePath in existing }.map { it.copy(id = 0) }
+        database.playlistDao().insertPlaylistItemsAtomically(restore)
+        playlists.updatePlaylist(list)
+      }
+    }
+  }
+
+  override suspend fun addSongsToPlaylist(trackIds: List<String>, playlistId: Int?, newName: String): Int {
+    val tracks = state.value.tracks.associateBy { it.id }
+    val chosen = trackIds.distinct().map { requireNotNull(tracks[it]) { "歌曲已失效，请重新选择" } }
+    require(chosen.isNotEmpty()) { "请选择歌曲" }
+    val index = LocalAudioPolicy.playlistTrackIndex(tracks.mapValues { it.value.uri })
+    return database.withTransaction {
+      val id = playlistId ?: run {
+        require(newName.isNotBlank()) { "请输入歌单名称" }
+        playlists.createPlaylist(newName.trim().take(80), isAudio = true).toInt()
+      }
+      val list = requireNotNull(playlists.getPlaylistById(id)) { "歌单已移除" }
+      require(list.isAudio && !list.isM3uPlaylist && !playlists.isProtectedPlaylist(list)) { "请选择可编辑的歌单" }
+      val existing = playlists.getPlaylistItems(id).mapNotNull { index[it.filePath] }.toSet()
+      val additions = chosen.filterNot { it.id in existing }.map { it.favoriteKey() to it.title }.distinctBy { it.first }
+      if (additions.isNotEmpty()) playlists.addItemsToPlaylist(id, additions)
+      additions.size
+    }
+  }
+
   private var engineView:MPVView?=null
   private var serviceBinding:PlaybackServiceBinding?=null
   private var importJob:Job?=null
@@ -130,7 +174,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
         val indexed=LocalAudioPolicy.playlistTrackIndex(tracks)
         mutableMusicPlaylists.value=lists.map{list->
           val items=playlists.getPlaylistItems(list.id)
-          MusicPlaylistData(list.id,list.name,items.mapNotNull{indexed[it.filePath]}.distinct(),items.size)
+          MusicPlaylistData(list.id,list.name,items.mapNotNull{indexed[it.filePath]}.distinct(),items.size,editable=!list.isM3uPlaylist)
         }
       }
     }
@@ -165,7 +209,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
         session.error?.takeIf{session.phase==PlaybackPhase.ERROR}?.let{
           val online=current?.startsWith("online:")==true
           val detail=if(online)OnlineMusic.get(app).status.value.takeIf{message->message.startsWith("播放失败")||message.startsWith("本次点歌")||message.startsWith("音源尝试")} else null
-          fail(if(detail!=null)detail else if(online)"在线播放加载失败，请重试；可能是音源解析或音频连接失败" else "音频加载失败，请确认文件仍可读取")
+          fail(if(detail!=null)detail else if(online)"在线播放加载失败，请重试；可能是音源解析或音频连接失败" else "音频加载失败，请确认文件仍可读取",current?.let { PlaybackRetry(it,state.value.queue) })
         }
         if(session.phase==PlaybackPhase.READY&&!MediaPlaybackService.activityForeground)PlaybackSession.markBackground()
         save()
@@ -176,8 +220,8 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     }}
     scope.launch{while(isActive){delay(1000);if(connectedToSession)save()}}
   }
-  private fun fail(message:String){mutableState.update{it.copy(error=message)}}
-  override fun clearError(){mutableState.update{it.copy(error=null)}}
+  private fun fail(message:String,retry:PlaybackRetry?=null){mutableState.update{it.copy(error=message,playbackRetry=retry)}}
+  override fun clearError(){mutableState.update{it.copy(error=null,playbackRetry=null)}}
   private fun save(){
     // Immutable state references only: JSON work and storage belong to the IO consumer.
     writes.trySend(PendingSave(state.value,timeline.value))
@@ -350,11 +394,11 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
         reportFailure={stage,e->
           // Exception messages outside our timeout errors may contain private URLs.
           Log.e("MediaSpacePlayback","stage=$stage type=${e.javaClass.name} frames=${e.stackTrace.take(8).joinToString(" <- ")}")
-          fail(when(stage){
+          if(ticket==generation) fail(when(stage){
             LocalAudioPlaybackStage.ENGINE->"播放器初始化失败，请重启应用后重试"
             LocalAudioPlaybackStage.SERVICE->if(e is LocalAudioServiceTimeout)e.message.orEmpty() else "后台播放服务启动失败，请重试并检查系统后台运行限制"
             else->if(id.startsWith("online:"))"在线播放启动失败，请检查网络及音源状态后重试" else "播放失败，请确认文件仍可读取，或重新导入后重试"
-          })
+          },PlaybackRetry(id,queue.toList()))
         },
       )
     }}

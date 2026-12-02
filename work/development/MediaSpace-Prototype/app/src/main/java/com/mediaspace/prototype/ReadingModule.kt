@@ -11,6 +11,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.*
@@ -49,7 +51,7 @@ import kotlin.math.roundToInt
 @Composable internal fun ReadingModule() {
   val backend=LocalReadingBackend.current
   val snapshot=backend?.state?.collectAsState()?.value
-  val picker=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()){backend?.importBooks(it.map{uri->uri.toString()})}
+  var pickerCategory by rememberSaveable { mutableStateOf<Int?>(null) }
   val moduleActive=LocalModuleActive.current
   LaunchedEffect(moduleActive){if(moduleActive)backend?.refresh()}
   val state=LocalReading.current;val nav=LocalModuleNavigation.current;val context=LocalContext.current
@@ -57,6 +59,16 @@ import kotlin.math.roundToInt
   var search by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var query by remember{mutableStateOf("")};var returnSearch by remember{mutableStateOf(false)}
   var dialog by remember{mutableStateOf<String?>(null)};var name by remember{mutableStateOf("")};var error by remember{mutableStateOf("")};var picked by remember{mutableStateOf(setOf<Int>())}
   var selection by remember{mutableStateOf<Set<Int>?>(null)}
+  val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+  ) { uris ->
+    val target = pickerCategory
+    pickerCategory = null
+    if (uris.isNotEmpty()) {
+      if (picked.isEmpty()) dialog = null
+      backend?.importBooks(uris.map { it.toString() }, target)
+    }
+  }
   var destination by remember{mutableStateOf<Int?>(null)}
   val focus = LocalFocusManager.current
   val keyboard = LocalSoftwareKeyboardController.current
@@ -78,6 +90,7 @@ import kotlin.math.roundToInt
   fun showDialog(kind:String){menu=false;name="";error="";picked=emptySet();dialog=kind}
   fun chooseLocalBooks() {
     if (backend != null) {
+      pickerCategory = null
       dialog = null
       picker.launch(arrayOf("text/plain", "application/epub+zip", "application/pdf"))
     } else {
@@ -175,12 +188,12 @@ import kotlin.math.roundToInt
           Row(Modifier.fillMaxWidth().padding(horizontal=24.dp).height(48.dp),verticalAlignment=Alignment.CenterVertically){MusicLabel(category?.name?:"本地书籍",Modifier.weight(1f),size=14,line=20)};MusicRule(Modifier.padding(horizontal=24.dp))
           if(query.isBlank())RecentSearchHistory(state.searches,{query=it;state.rememberSearch(it)},{state.searches=emptyList()},Modifier.weight(1f))
           else {
-            val results=state.find(query,category?.members?:state.books.toList())
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp)) {
-              MusicLabel(if(results.isEmpty())"暂无相关内容" else "${results.size} 本书籍",Modifier.padding(vertical=16.dp),size=12,line=20,color=MusicVisual.secondary)
-              results.forEachIndexed { index, id ->
+            val results by remember(query,category,state) { derivedStateOf { state.find(query,category?.members?:state.books.toList()) } }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=24.dp)) {
+              item { MusicLabel(if(results.isEmpty())"暂无相关内容" else "${results.size} 本书籍",Modifier.padding(vertical=16.dp),size=12,line=20,color=MusicVisual.secondary) }
+              itemsIndexed(results,key={_,id->id}) { index, id ->
                 val book = bookCatalog[id]
-                Column(Modifier.musicEntrance(index)) {
+                Column(if (index < 8) Modifier.musicEntrance(index) else Modifier) {
                   Row(
                     Modifier.fillMaxWidth().heightIn(min = 88.dp)
                       .readingBookClick(selectedBooks?.contains(id), { selectBook(id) }, { startSelection(id) })
@@ -218,7 +231,21 @@ import kotlin.math.roundToInt
       )
     }
   }
-  snapshot?.error?.let{message->MediaDialog("阅读",message,{backend?.clearError()},"确定",{backend?.clearError()}){}}
+  val result = snapshot?.importResult
+  if (result != null) {
+    val target = state.categories.firstOrNull { it.id == result.category }
+    val categorized = target?.members.orEmpty().count { id -> bookCatalog.getOrNull(id)?.key in result.keys }
+    val summary = buildString {
+      append("新导入 ${result.added} 本，书架已有 ${result.existing} 本，失败 ${result.failures.size} 本。")
+      if (target != null) append("本批书籍中，$categorized 本已在「${target.name}」。")
+      else if (result.category != null) append("原分类已移除，可在书架查看。")
+    }
+    MediaDialog(if(result.cancelled)"导入已取消" else "导入结果",summary,{backend?.clearError()},"完成",{backend?.clearError()},showCancel=false) {
+      LazyColumn(Modifier.heightIn(max=280.dp)) {
+        items(result.failures) { (file,reason) -> MusicLabel("$file · $reason",maxLines=4) }
+      }
+    }
+  } else snapshot?.error?.let{message->MediaDialog("阅读",message,{backend?.clearError()},"确定",{backend?.clearError()}){}}
   dialog?.let{kind->when(kind) {
     "selection:add" -> {
       val choices = state.categories.filter { target -> selectedBooks.orEmpty().any { it !in target.members } }
@@ -258,7 +285,14 @@ import kotlin.math.roundToInt
     "manage"->CollectionManager(if(category!=null)listOf(category) else state.categories.toList(),"分类",{dialog=null},{id,n->state.renameCategory(id,n)},{id,ids->state.removeCategoryMembers(id,ids)},{id->state.deleteCategory(id);if(category!=null){dialog=null;back()}},{id->bookCatalog[id].title},{id->bookCatalog[id].cover})
     "new"->MediaDialog("新建分类","为书架创建一个分类。",{dialog=null},"创建分类",{val id=state.createCategory(name);if(id==null)error="请输入不同的分类名称" else{dialog=null;open("category:$id")}},name.isNotBlank()){MediaNameField(name,{name=it;error=""},"输入分类名称");if(error.isNotEmpty())MusicLabel(error,size=11,line=16,color=Color(0xFFD92D20))}
     "add"->MediaDialog("添加书籍","从此设备导入书籍，继续你的阅读。",{dialog=null},"选择本地文件",::chooseLocalBooks){Box(Modifier.fillMaxWidth().height(40.dp).background(MusicVisual.surface,RoundedCornerShape(8.dp)).padding(horizontal=16.dp),contentAlignment=Alignment.CenterStart){MusicLabel("EPUB / PDF / TXT",size=12,line=20,color=MusicVisual.secondary)}}
-    else->{val members=kind.startsWith("members:");val target=kind.substringAfter(':',"").toIntOrNull();val existing=state.categories.firstOrNull{it.id==target}?.members.orEmpty();val choices=if(members)state.books.filter{it !in existing} else bookCatalog.map{it.id}.filter{it !in state.books};MediaDialog(if(members)"选择分类书籍" else "选择书籍","${picked.size} 本已选择",{dialog=null},"添加",{val added=if(members)state.addToCategory(target?:-1,picked) else state.importBooks(picked);dialog=null;android.widget.Toast.makeText(context,"已添加 "+added+" 本到"+(if(members)"分类" else "书架"),android.widget.Toast.LENGTH_SHORT).show()},picked.isNotEmpty()){Column(Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState())){choices.forEach{id->val book=bookCatalog[id];MediaPickerRow(book.title,book.author+" · EPUB",book.cover,id in picked){picked=if(id in picked)picked-id else picked+id}}}}}
+    else->{val members=kind.startsWith("members:");val target=kind.substringAfter(':',"").toIntOrNull();val existing=state.categories.firstOrNull{it.id==target}?.members.orEmpty();val choices=if(members)state.books.filter{it !in existing} else bookCatalog.map{it.id}.filter{it !in state.books};MediaDialog(if(members)"选择分类书籍" else "选择书籍","${picked.size} 本已选择",{dialog=null},"添加",{val added=if(members)state.addToCategory(target?:-1,picked) else state.importBooks(picked);dialog=null;android.widget.Toast.makeText(context,"已添加 "+added+" 本到"+(if(members)"分类" else "书架"),android.widget.Toast.LENGTH_SHORT).show()},picked.isNotEmpty()){
+      if (members && backend != null && target != null && snapshot?.busy != true) {
+        QuietTextButton({
+          pickerCategory = target
+          picker.launch(arrayOf("text/plain", "application/epub+zip", "application/pdf"))
+        }) { MusicLabel("从设备导入") }
+      }
+      Column(Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState())){choices.forEach{id->val book=bookCatalog[id];MediaPickerRow(book.title,listOf(book.author,book.format).filter(String::isNotBlank).joinToString(" · "),book.cover,id in picked){picked=if(id in picked)picked-id else picked+id}}}}}
   }}
 }
 @Composable private fun ReadingBookStack(
@@ -317,7 +351,7 @@ import kotlin.math.roundToInt
     MusicLabel(selected.title, size = 18, line = 24, maxLines = 2)
     Spacer(Modifier.height(4.dp))
     val started = state.started(selectedId)
-    val action = if (started) "继续阅读" else "开始阅读"
+    val action = if (state.progress(selectedId) >= 1f) "已读完 · 再次打开" else if (started) "继续阅读" else "开始阅读"
     val location = state.position(selectedId).takeIf { started && it.isNotBlank() && it != "未读" }
     MusicLabel(
       if (location == null) action else "$action · $location",

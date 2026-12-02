@@ -47,7 +47,7 @@ internal class GalleryState(saved:JSONObject=JSONObject(),val connected:Boolean=
   fun rememberSearch(term:String){searches=recordMediaSearch(searches,term)}
   fun json()=JSONObject().put("albumOverrides",albumOverrides).put("folderIds",JSONObject(folderIds.toMap())).put("timelineSamples",timelineSamples).put("items",JSONArray(items)).put("searches",JSONArray(searches)).put("albums",JSONArray(albums.map{JSONObject().put("id",it.id).put("name",it.name).put("members",JSONArray(it.members))}))
 }
-internal data class ReadingBook(val id:Int,val title:String,val author:String,val cover:Int,val total:Int,val initialPage:Int,val english:String,val key:String="",val coverPath:String?=null)
+internal data class ReadingBook(val id:Int,val title:String,val author:String,val cover:Int,val total:Int,val initialPage:Int,val english:String,val key:String="",val coverPath:String?=null,val format:String="")
 private val bookCovers=listOf(R.drawable.ms_book_0,R.drawable.ms_book_1,R.drawable.ms_book_2,R.drawable.ms_book_3,R.drawable.ms_book_4,R.drawable.ms_book_5,R.drawable.ms_book_6,R.drawable.ms_book_7,R.drawable.ms_book_8)
 private val demoBookCatalog=listOf("留白之间","山海来信","慢读","看见日常","光与影","设计的温度","时间之书","风的手记","生活片段","远方来信","纸上时光","新的故事").mapIndexed{id,name->val percent=listOf(42,18,65,78,12,35,100,100,100,0,0,0)[id];val total=if(id==0)162 else 200;ReadingBook(id,name,listOf("林木","许诺","沈清和")[id%3],bookCovers[id%9],total,(percent*total/100f).roundToInt(),listOf("The\nSpace\nBetween","Letters\nfrom\nthe Sea","Read\nSlowly","Everyday\nStories","Light\nand\nShadow","The\nWarmth\nof Design","A Book\nof\nTime","Notes\nof the\nWind","Life\nin\nFragments")[id%9])}
 internal val bookCatalog=mutableStateListOf<ReadingBook>().apply{addAll(demoBookCatalog)}
@@ -66,7 +66,7 @@ internal class ReadingState(saved:JSONObject=JSONObject(),val connected:Boolean=
   val books=mutableStateListOf<Int>().apply{addAll(if(saved.has("books"))saved.ints("books").filter{connected||it in bookCatalog.indices}.distinct() else if(connected)emptyList() else (0..8).toList())}
   val pages=mutableStateMapOf<Int,Int>().apply{bookCatalog.forEach{book->put(book.id,saved.optJSONObject("pages")?.optInt(book.id.toString(),book.initialPage)?.coerceIn(0,book.total)?:book.initialPage)}}
   var current by mutableIntStateOf(saved.optInt("current",0).takeIf{it in books}?:books.firstOrNull()?:0)
-  var searches by mutableStateOf(if(saved.has("searches"))saved.strings("searches") else listOf("留白","山海"))
+  var searches by mutableStateOf(if(saved.has("searches"))saved.strings("searches") else emptyList())
   val categories=mutableStateListOf<MediaCollection>().apply{saved.optJSONArray("categories")?.let{a->repeat(a.length()){val j=a.getJSONObject(it);add(MediaCollection(j.optInt("id"),j.optString("name"),j.ints("members").filter{connected||it in books}.distinct()))}}}
   fun open(id:Int):Boolean {if(id !in books)return false;current=id;if(page(id)==0)seek(id,1);return true}
   fun page(id:Int)=pages[id]?:0
@@ -84,18 +84,23 @@ internal class ReadingState(saved:JSONObject=JSONObject(),val connected:Boolean=
     ids.sortedByDescending { actual[it]?.lastReadAt ?: 0L }
   } else ids.sortedByDescending { it == current }
 
-  fun recentBook() = byRecentReading(books.filter(::started)).firstOrNull()
+  fun recentBook() = inProgress().firstOrNull() ?: books.firstOrNull { !started(it) } ?: completed().firstOrNull()
   fun inProgress() = byRecentReading(books.filter { started(it) && progress(it) < 1f })
   fun completed() = byRecentReading(books.filter { progress(it) >= 1f })
   fun importBooks(ids:Collection<Int>):Int {val added=ids.filter{it in bookCatalog.indices&&it !in books}.distinct();books.addAll(added);return added.size}
-  fun createCategory(name:String):Int? {val clean=name.trim().take(40);if(clean.isBlank()||categories.any{it.name.equals(clean,true)})return null;val id=(categories.maxOfOrNull{it.id}?:-1)+1;categories.add(MediaCollection(id,clean,emptyList()));return id}
+  private var nextCategoryId = maxOf(saved.optInt("nextCategoryId", 0), (categories.maxOfOrNull { it.id } ?: -1) + 1)
+  fun createCategory(name:String):Int? {val clean=name.trim().take(40);if(clean.isBlank()||categories.any{it.name.equals(clean,true)})return null;val id=nextCategoryId++;categories.add(MediaCollection(id,clean,emptyList()));return id}
   fun addToCategory(id:Int,ids:Collection<Int>):Int {val i=categories.indexOfFirst{it.id==id};if(i<0)return 0;val old=categories[i];val added=ids.filter{it in books&&it !in old.members}.distinct();categories[i]=old.copy(members=old.members+added);return added.size}
   fun renameCategory(id:Int,name:String):Boolean {val n=name.trim().take(40);val i=categories.indexOfFirst{it.id==id};if(i<0||n.isBlank()||categories.any{it.id!=id&&it.name.equals(n,true)})return false;categories[i]=categories[i].copy(name=n);return true}
   fun removeCategoryMembers(id:Int,ids:Collection<Int>){val i=categories.indexOfFirst{it.id==id};if(i>=0)categories[i]=categories[i].copy(members=categories[i].members.filterNot{it in ids})}
   fun deleteCategory(id:Int){categories.removeAll{it.id==id}}
-  fun find(query:String,scope:List<Int> = books.toList())=scope.filter{it in books&&("${bookCatalog[it].title} ${bookCatalog[it].author}").contains(query.trim(),true)}
+  fun find(query:String,scope:List<Int> = books.toList()): List<Int> {
+    val available = books.toHashSet()
+    val term = query.trim()
+    return scope.filter { it in available && ("${bookCatalog[it].title} ${bookCatalog[it].author}").contains(term,true) }
+  }
   fun rememberSearch(term:String){searches=recordMediaSearch(searches,term)}
-  fun json()=JSONObject().put("books",JSONArray(books)).put("current",current).put("pages",JSONObject().apply{pages.forEach{(id,p)->put(id.toString(),p)}}).put("searches",JSONArray(searches)).put("categories",JSONArray(categories.map{JSONObject().put("id",it.id).put("name",it.name).put("members",JSONArray(it.members))}))
+  fun json()=JSONObject().put("nextCategoryId",nextCategoryId).put("books",JSONArray(books)).put("current",current).put("pages",JSONObject().apply{pages.forEach{(id,p)->put(id.toString(),p)}}).put("searches",JSONArray(searches)).put("categories",JSONArray(categories.map{JSONObject().put("id",it.id).put("name",it.name).put("members",JSONArray(it.members))}))
 }
 private fun JSONObject.strings(key:String)=optJSONArray(key)?.let{a->List(a.length()){a.optString(it)}.filter{it.isNotBlank()}}?:emptyList()
 private fun recordMediaSearch(old:List<String>,term:String):List<String> {val t=term.trim();return if(t.isBlank())old else (listOf(t)+old.filterNot{it.equals(t,true)}).take(20)}
@@ -117,13 +122,27 @@ internal val LocalReading=staticCompositionLocalOf<ReadingState>{error("ReadingS
   LaunchedEffect(readingSnapshot){if(readingSnapshot?.initialized==true){
     val rows=readingSnapshot.books
     val catalog = rows.map { row ->
-      ReadingBook(row.id, row.title, row.author, R.drawable.ms_cover_empty, 100, 0, "", row.key, row.cover)
+      ReadingBook(row.id, row.title, row.author, R.drawable.ms_cover_empty, 100, 0, "", row.key, row.cover, row.format)
     }
     if (catalog != bookCatalog.toList()) {
       bookCatalog.clear()
       bookCatalog.addAll(catalog)
     }
-    reading.sync(rows);readingReady=true
+    reading.sync(rows)
+    if (includeReading && readingSnapshot.categoryImports.isNotEmpty()) {
+      val present = rows.filter { it.present }.associateBy { it.key }
+      val applied = readingSnapshot.categoryImports.filterTo(mutableSetOf()) { entry ->
+        val book = present[entry.substringAfter(':')] ?: return@filterTo false
+        val categoryId = entry.substringBefore(':').toIntOrNull() ?: return@filterTo true
+        reading.addToCategory(categoryId, listOf(book.id))
+        true
+      }
+      if (applied.isNotEmpty()) {
+        store.write(readingKey, reading.json().toString())
+        readingBackend?.acknowledgeCategoryImports(applied)
+      }
+    }
+    readingReady=true
   }}
   LaunchedEffect(backendState){if(backendState?.initialized==true){
     val catalog=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){

@@ -18,11 +18,15 @@ data class ReadingItem(
   val location: String = "未读",
   val present: Boolean = true,
   val lastReadAt: Long = 0,
+  val format: String = "",
 )
-data class ReadingSnapshot(val books:List<ReadingItem> = emptyList(),val busy:Boolean=false,val error:String?=null,val initialized:Boolean=false,val progress:Float=0f)
+data class ReadingImportResult(val added:Int,val existing:Int,val failures:List<Pair<String,String>>,
+  val keys:Set<String>,val category:Int?,val cancelled:Boolean)
+data class ReadingSnapshot(val books:List<ReadingItem> = emptyList(),val busy:Boolean=false,val error:String?=null,val initialized:Boolean=false,val progress:Float=0f,val categoryImports:Set<String> = emptySet(),val importResult:ReadingImportResult?=null)
 interface ReadingBackend {
   val state:StateFlow<ReadingSnapshot>
-  fun importBooks(uris:List<String>)
+  fun importBooks(uris:List<String>, categoryId:Int? = null)
+  fun acknowledgeCategoryImports(applied:Set<String>)
   fun cancelImport()
   fun open(id:Int)
   fun refresh()

@@ -29,7 +29,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.*
 
-@Composable internal fun PhotoTimeline(ids:List<Int>,modifier:Modifier=Modifier,videos:Boolean=false,album:Boolean=false,selected:Set<Int> = emptySet(),onLongPress:(Int)->Unit = {},catalog:List<GalleryItem> = galleryCatalog,selectionMode:Boolean=false,selectedIds:Set<Int> = emptySet(),byImportDate:Boolean=false,onOpen:(Int)->Unit) {
+@Composable internal fun PhotoTimeline(ids:List<Int>,modifier:Modifier=Modifier,videos:Boolean=false,album:Boolean=false,selected:Set<Int> = emptySet(),onLongPress:(Int)->Unit = {},catalog:List<GalleryItem> = galleryCatalog,selectionMode:Boolean=false,selectedIds:Set<Int> = emptySet(),byImportDate:Boolean=false,onOpen:(Int,List<Int>)->Unit) {
   val data=remember(ids,catalog.toList(),byImportDate){datedPhotos(ids,catalog,byImportDate)};val resources=LocalContext.current.resources
   val drawables=remember(ids){ids.map{catalog[it].image}.distinct()}
 
@@ -37,7 +37,7 @@ import kotlin.math.*
   var level by rememberSaveable{mutableFloatStateOf(0f)};var scroll by rememberSaveable{mutableFloatStateOf(0f)}
   var shiftX by remember{mutableFloatStateOf(0f)};var pinching by remember{mutableStateOf(false)}
   var suppressUntil by remember{mutableLongStateOf(0L)};var settling by remember{mutableStateOf<Job?>(null)}
-  val scope=rememberCoroutineScope();val open by rememberUpdatedState(onOpen);val hold by rememberUpdatedState(onLongPress)
+  val scope=rememberCoroutineScope();val orderedIds = remember(data) { data.map { it.id } };val open by rememberUpdatedState<(Int)->Unit> { id -> onOpen(id, orderedIds) };val hold by rememberUpdatedState(onLongPress)
   Column(modifier.fillMaxWidth().padding(horizontal=24.dp).padding(top=8.dp)) {
     MusicEyebrow(if(album)"02 / ALBUM CONTENTS" else if(videos)"02 / VIDEOS" else "02 / PHOTOS");Spacer(Modifier.height(8.dp))
     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {

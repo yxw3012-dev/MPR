@@ -5,11 +5,22 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.animateFloatAsState
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.gestures.animateZoomBy
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -42,6 +53,7 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
   var screen by rememberSaveable{mutableStateOf(if(privateMode)"albums"else"home")}
   var trail by rememberSaveable{mutableStateOf(emptyList<String>())}
   var search by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var query by remember{mutableStateOf("")};var tab by remember{mutableIntStateOf(0)}
+  var searchWholeLibrary by remember(search,screen) { mutableStateOf(false) }
   var dialog by remember{mutableStateOf<String?>(null)};var name by remember{mutableStateOf("")};var error by remember{mutableStateOf("")}
   var selecting by remember{mutableStateOf(false)};var selectingAlbums by remember{mutableStateOf(false)};var selected by remember{mutableStateOf(emptySet<Int>())}
   var selectionScope by remember { mutableStateOf(emptySet<Int>()) }
@@ -69,7 +81,7 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
   fun toggleSelection(id: Int) {
     if (id in selectionScope) selected = if (id in selected) selected - id else selected + id
   }
-  fun preview(id:Int,ids:List<Int>){if(selecting){if(!selectingAlbums)toggleSelection(id);return};val item=catalog.getOrNull(id)?:return;if(connection!=null&&item.video){connection.backend.openVideo(id);return};val photos=datedPhotos(ids,catalog).map{it.id};if(id in photos)viewer=GalleryViewer(photos,photos.indexOf(id))}
+  fun preview(id:Int,ids:List<Int>){if(selecting){if(!selectingAlbums)toggleSelection(id);return};val item=catalog.getOrNull(id)?:return;if(connection!=null&&item.video){connection.backend.openVideo(id);return};val photos=if(connection==null)ids else ids.filterNot{catalog[it].video};if(id in photos)viewer=GalleryViewer(photos,photos.indexOf(id))}
   val album=state.albums.firstOrNull{it.id==screen.substringAfter(':',"").toIntOrNull()}
   val parents=state.albums.filter{it.id>=0}.associate{it.id to it.parentId}
   fun albumTitle(id:Int):String{var current=state.albums.firstOrNull{it.id==id};val parts=mutableListOf<String>();val seen=mutableSetOf<Int>();while(current!=null&&seen.add(current.id)){parts.add(0,current.name);val p=current.parentId;current=state.albums.firstOrNull{it.id==p}};return parts.joinToString(" / ")}
@@ -139,7 +151,7 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
               GalleryAlbumGrid(entries,catalog,selecting&&selectingAlbums,selected,{select(it,entries.map{entry->entry.id},true)},::chooseAlbum)
               if(shown.name=="move"&&entries.isEmpty())MusicLabel(if(merging)"暂无可合并到的相册"else"暂无可移动到的相册",Modifier.padding(vertical=16.dp),size=12,line=20,color=MusicVisual.secondary)
             }else{
-              PhotoTimeline(ids,Modifier.weight(1f),videos=shownKind==2,album=inAlbum,selected=if(selectingAlbums)emptySet()else selected,onLongPress={select(it,ids,false)},catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=if(selectingAlbums)emptySet()else selected,byImportDate=byImportDate){preview(it,ids)}
+              PhotoTimeline(ids,Modifier.weight(1f),videos=shownKind==2,album=inAlbum,selected=if(selectingAlbums)emptySet()else selected,onLongPress={select(it,ids,false)},catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=if(selectingAlbums)emptySet()else selected,byImportDate=byImportDate){id,orderedIds->preview(id,orderedIds)}
             }
           }
         }
@@ -152,12 +164,24 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
         else if(searchingAlbums)Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp)){
           val results = state.findAlbums(query) + if (!privateMode && "私密相册".contains(query))
             listOf(MediaCollection(GalleryAlbumRules.PRIVATE,"私密相册",emptyList())) else emptyList()
+          if (results.isEmpty()) MusicLabel("没有找到名为「$query」的相册")
           GalleryAlbumGrid(results,catalog,selecting&&selectingAlbums,selected,{select(it,results.map{entry->entry.id},true)},::chooseAlbum)
         } else {
-          val byImportDate = album?.id == GalleryAlbumRules.RECENT
-          val matches = state.find(query,if(kind>0)kind else tab,if(screen.startsWith("album:"))album?.members.orEmpty()else state.items.toList(),byImportDate)
-          val results = datedPhotos(matches,catalog,byImportDate).map{it.id}
-          Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp)){results.forEach{id->val item=catalog[id];Row(Modifier.fillMaxWidth().height(88.dp).combinedClickable(onLongClick={select(id,results,false)},onClick={preview(id,results)}),verticalAlignment=Alignment.CenterVertically){MediaImage(item.image,Modifier.size(64.dp).clip(RoundedCornerShape(4.dp)));Spacer(Modifier.width(16.dp));Column(Modifier.weight(1f)){MusicLabel(item.name,size=14,line=20);MusicLabel(if(byImportDate)item.importDate else item.date,size=11,line=16,color=MusicVisual.secondary)}};MusicRule()}}
+          val scoped = screen.startsWith("album:") && !searchWholeLibrary
+          val byImportDate = scoped && album?.id == GalleryAlbumRules.RECENT
+          val results by remember(query, kind, tab, scoped, album, byImportDate, state) {
+            derivedStateOf {
+              val scope = if (scoped) album?.members.orEmpty() else state.items.toList()
+              val matches = state.find(query, if (kind > 0) kind else tab, scope, byImportDate)
+              datedPhotos(matches, catalog, byImportDate).map { it.id }
+            }
+          }
+          LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=24.dp)){
+            if (results.isEmpty()) item {
+              MusicLabel((if (scoped) "本相册" else "当前范围") + "没有找到「$query」",Modifier.padding(vertical=16.dp))
+              if (scoped) QuietTextButton({searchWholeLibrary=true;tab=0}) { MusicLabel("搜索全部照片和视频") }
+            }
+            items(results,key={it}){id->val item=catalog[id];Row(Modifier.fillMaxWidth().height(88.dp).combinedClickable(onLongClick={select(id,results,false)},onClick={preview(id,results)}),verticalAlignment=Alignment.CenterVertically){MediaImage(item.image,Modifier.size(64.dp).clip(RoundedCornerShape(4.dp)));Spacer(Modifier.width(16.dp));Column(Modifier.weight(1f)){MusicLabel(item.name,size=14,line=20);MusicLabel(if(byImportDate)item.importDate else item.date,size=11,line=16,color=MusicVisual.secondary)}};MusicRule()}}
         }
       }}
       androidx.compose.animation.AnimatedVisibility(selecting,enter=fadeIn(tween(220,delayMillis=120))+androidx.compose.animation.slideInVertically(tween(260)){ -it },exit=fadeOut(tween(240))+androidx.compose.animation.slideOutVertically(tween(280)){ -it },modifier=Modifier.align(Alignment.TopCenter)){
@@ -175,7 +199,16 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
       if(choice=="rename"){val id=selected.singleOrNull();if(id!=null&&state.renameAlbum(id,name)){dialog=null;clearSelection()}else error="名称不可用"}
       else{val id=state.createAlbum(name,null);if(id==null)error="名称不可用"else{dialog=null;if(moving==null)open("album:$id")}}
     },name.isNotBlank()){MediaNameField(name,{name=it;error=""},"相册名称");if(error.isNotEmpty())MusicLabel(error,size=11,line=16,color=Color(0xFFD92D20))}
-    "deleteAlbums"->MediaDialog("删除相册","仅删除相册，照片和视频保留。",{dialog=null},"删除",{state.deleteAlbumGroups(selected);dialog=null;clearSelection()}){}
+    "deleteAlbums" -> {
+      val files = state.albums.filter { it.id in selected }.flatMap { it.members }.distinct().size
+      val children = state.albums.count { it.id !in selected && it.parentId in selected }
+      val details = buildString {
+        append("将删除 ${selected.size} 个相册，保留照片和视频。")
+        if (files > 0) append("${files} 项内容将移出原相册。")
+        if (children > 0) append("${children} 个子相册将上移到最近保留的层级。")
+      }
+      MediaDialog("删除相册",details,{dialog=null},"删除",{state.deleteAlbumGroups(selected);dialog=null;clearSelection()}){}
+    }
     "delete"->MediaDialog("删除项目","是否恢复到原位置？",{dialog=null},"恢复",{connection?.backend?.deleteItems(selected,true);dialog=null;clearSelection()},secondary="删除",onSecondary={connection?.backend?.deleteItems(selected,false);dialog=null;clearSelection()}){}
     "add"->MediaDialog("导入照片与视频","选择设备中的文件",{dialog=null},"选择文件",{dialog=null;connection?.pick()}){}
   }}
@@ -270,24 +303,60 @@ internal fun videoBadge(seconds:Int) = if (seconds > 0) "▶ " + mediaDuration(s
   Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)) {
     Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
       Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment=Alignment.CenterVertically){MusicAction(R.drawable.ms_back,"关闭预览",visual=20.dp,tint=Color.White,onClick=onClose);MusicLabel(item.name,Modifier.weight(1f),size=14,line=20,color=Color.White);MusicLabel("${pager.currentPage+1}/${viewer.ids.size}",Modifier.padding(end=16.dp),size=11,line=16,color=Color.White)}
-      HorizontalPager(pager,Modifier.weight(1f).fillMaxWidth()) { page->val shown=catalog[viewer.ids[page]];var zoom by remember(shown.id){mutableStateOf(false)};val scale by animateFloatAsState(if(zoom)2f else 1f,tween(200),label="photo zoom");Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape).pointerInput(shown.id){detectTapGestures(onDoubleTap={zoom=!zoom})},contentAlignment=Alignment.Center){MediaImage(shown.image,Modifier.fillMaxSize().graphicsLayer{scaleX=scale;scaleY=scale},fit=true);if(shown.video&&connection!=null)QuietTextButton({onClose();connection.backend.openVideo(shown.id)}){MusicLabel("播放视频",color=Color.White)}}}
+      var zoomedId by remember { mutableStateOf<Int?>(null) }
+      HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = zoomedId != id) { page ->
+        val shown = catalog[viewer.ids[page]]
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          ZoomableGalleryPhoto(shown) { zoomed ->
+            if (zoomed) zoomedId = shown.id else if (zoomedId == shown.id) zoomedId = null
+          }
+          if (shown.video && connection != null) QuietTextButton({ onClose(); connection.backend.openVideo(shown.id) }) {
+            MusicLabel("播放视频", color = Color.White)
+          }
+        }
+      }
       if(item.video&&LocalGalleryConnection.current==null)Column(Modifier.fillMaxWidth().background(Color.White).padding(24.dp)) {Row(verticalAlignment=Alignment.CenterVertically){QuietTextButton({if(progress>=1f)progress=0f;playing=!playing}){MusicLabel(if(playing)"暂停" else "播放")};MusicLabel(mediaDuration((progress*item.seconds).toInt())+" / "+mediaDuration(item.seconds),size=11,line=16)};MusicSeekBar(progress,{progress=it})}
     }
   }
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+@Composable private fun ZoomableGalleryPhoto(item: GalleryItem, onZoom: (Boolean) -> Unit) {
+  val painter = if (item.image >= 0) painterResource(item.image) else {
+    val bitmap = galleryImages(listOf(item.image), 2048)[item.image] ?: return
+    remember(bitmap) { BitmapPainter(bitmap) }
+  }
+  val scope = rememberCoroutineScope()
+  var viewport by remember { mutableStateOf(IntSize.Zero) }
+  var scale by remember(item.id) { mutableFloatStateOf(1f) }
+  var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+  fun transform(center: Offset, factor: Float, pan: Offset) {
+    if (viewport.width == 0 || viewport.height == 0) return
+    val image = painter.intrinsicSize
+    if (image.width <= 0f || image.height <= 0f) return
+    val next = (scale * factor).coerceIn(1f, 5f).let { if (it < 1.0001f) 1f else it }
+    val fit = minOf(viewport.width / image.width, viewport.height / image.height)
+    val limitX = ((image.width * fit * next - viewport.width) / 2).coerceAtLeast(0f)
+    val limitY = ((image.height * fit * next - viewport.height) / 2).coerceAtLeast(0f)
+    val focus = center - Offset(viewport.width / 2f, viewport.height / 2f)
+    val moved = (offset - focus) * (next / scale) + focus + pan
+    offset = Offset(moved.x.coerceIn(-limitX, limitX), moved.y.coerceIn(-limitY, limitY))
+    scale = next
+    onZoom(next > 1f)
+  }
+  val gestures = rememberTransformableState { center, zoom, pan, _ -> transform(center, zoom, pan) }
+  Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape)
+    .onSizeChanged { viewport = it }
+    .transformable(state = gestures, canPan = { scale > 1f })
+    .pointerInput(item.id, painter, viewport) {
+      detectTapGestures(onDoubleTap = { point ->
+        scope.launch { gestures.animateZoomBy(if (scale > 1f) 1f / scale else 2f, tween(200), point) }
+      })
+    }) {
+    Image(painter, item.name, Modifier.fillMaxSize().graphicsLayer {
+      scaleX = scale
+      scaleY = scale
+      translationX = offset.x
+      translationY = offset.y
+    }, contentScale = ContentScale.Fit)
+  }
+}

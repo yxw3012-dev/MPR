@@ -349,9 +349,62 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   override fun importDocuments(uris:List<String>){importDocuments(uris,false)}
   private val mutableImportProgress=MutableStateFlow<com.mediaspace.prototype.GalleryImportProgress?>(null)
   override val importProgress:StateFlow<com.mediaspace.prototype.GalleryImportProgress?> = mutableImportProgress
-  override fun importDocuments(uris:List<String>,removeOriginal:Boolean){operate{
+  private val mutableImportReport = MutableStateFlow<GalleryImportReport?>(null)
+  override val importReport: StateFlow<GalleryImportReport?> = mutableImportReport
+  override fun dismissImportReport() { mutableImportReport.value = null }
+  override fun recoverMissingCopies() { operate {
+    val previous = mutableImportReport.value ?: return@operate
+    val pending = previous.missingCopies.toMutableMap()
+    val conflicts = previous.recoveryConflicts.toMutableList()
+    var recovered = previous.recovered
+    try {
+      for ((index, entry) in previous.missingCopies.entries.withIndex()) {
+        val (raw, label) = entry
+        mutableImportProgress.value = GalleryImportProgress(index + 1, previous.missingCopies.size)
+        try {
+          val node = nodes.firstOrNull { it.owned && !it.removed && it.original.isNotBlank() &&
+            canonical(it.original) == canonical(raw) } ?: continue
+          val managed = Uri.parse(node.uri)
+          require(managed.scheme == "file")
+          val destination = File(requireNotNull(managed.path))
+          require(owns(destination) && !destination.exists())
+          val source = Uri.parse(raw)
+          val coroutine = currentCoroutineContext()
+          val length = app.contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length }
+          val input = requireNotNull(app.contentResolver.openInputStream(source))
+          val hash = input.use {
+            GalleryFileOperations.recoverCopy(it, destination, node.digest, length) { coroutine.ensureActive() }
+          }
+          if (hash == null) {
+            conflicts += label
+          } else {
+            node.digest = hash
+            node.sourcePending = false
+            recovered++
+          }
+          pending.remove(raw)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* Keep this item available for another recovery attempt. */ }
+      }
+    } finally { mutableImportProgress.value = null }
+    mutableImportReport.value = previous.copy(missingCopies = pending, recoveryConflicts = conflicts, recovered = recovered)
+    if (pending.isNotEmpty()) throw IOException("部分副本未恢复，请确认原图仍可读取并检查剩余空间。")
+  }}
+  override fun importDocuments(uris:List<String>,removeOriginal:Boolean) = operate {
+    importBatch(uris, removeOriginal, null)
+  }
+  override fun retryFailedImports(removeOriginal: Boolean) = operate {
+    val previous = mutableImportReport.value ?: return@operate
+    if (previous.failed.isNotEmpty()) importBatch(previous.failed.keys.toList(), removeOriginal, previous)
+  }
+  private suspend fun importBatch(uris: List<String>, removeOriginal: Boolean, previous: GalleryImportReport?) {
     val documents=uris.distinct()
-    val imported=mutableListOf<Node>();var failed=0;var changed=0
+    if (previous == null) mutableImportReport.value = null
+    val imported = mutableListOf<Node>()
+    val failed = linkedMapOf<String, String>()
+    val missing = linkedMapOf<String, String>()
+    val changed = mutableListOf<String>()
+    var duplicates = 0
     try {
     for((index,raw) in documents.withIndex())try{
       mutableImportProgress.value=com.mediaspace.prototype.GalleryImportProgress(index+1,documents.size)
@@ -361,33 +414,30 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
       if (same?.owned == true) {
         val managed = Uri.parse(same.uri)
         val managedFile = File(managed.path.orEmpty())
-        if (!owns(managedFile) || !managedFile.isFile) {
-          failed++
+        if (managed.scheme == "file" && owns(managedFile) && !managedFile.exists() && same.original.isNotBlank()) {
+          missing[raw] = name
+        } else if (!owns(managedFile) || !managedFile.isFile) {
+          failed[raw] = name
         } else if (digest(managed) != digest(uri)) {
-          changed++
-        }
+          changed += name
+        } else duplicates++
         // Reusing an existing import does not make its source eligible for deletion.
         continue
       }
       val node=same?:Node(nodes.size,"import:${UUID.randomUUID()}",raw,name,mime.startsWith("video/"),System.currentTimeMillis(),0,true,recent=true)
       if(same==null)nodes+=node
       imported+=adopt(node);ignored.remove(canonical(raw));node.removed=false;node.recent=true;node.album=null;save()
-    }catch(e:CancellationException){throw e}catch(_:Exception){failed++}
+    }catch(e:CancellationException){throw e}catch(_:Exception){failed[raw] = name(Uri.parse(raw))}
     } finally {
       mutableImportProgress.value=null
     }
     if(removeOriginal){imported.forEach{it.sourcePending=true};save()}
     val deleted=if(removeOriginal&&imported.isNotEmpty())deleteOriginalsAfterConfirmedImport(imported,removeOriginal)else true
-    if (failed > 0 || changed > 0 || !deleted) {
-      val summary = buildString {
-        append("已安全导入 ${imported.size} 项。")
-        if (changed > 0) append("${changed} 项已有库内版本，源文件内容已更改。已保留原件和库内版本；如需导入新版，请先在设备上另存为新文件。")
-        if (failed > 0) append("${failed} 项未导入，原件已保留。")
-        if (!deleted) append("部分原件未删除，请检查授权或文件是否已更改。")
-      }
-      throw IOException(summary)
+    if (previous != null || documents.size > 1 || missing.isNotEmpty() || failed.isNotEmpty() || changed.isNotEmpty() || duplicates > 0 || !deleted) {
+      val result = GalleryImportReport(imported.size, duplicates, failed, changed, !deleted, missing)
+      mutableImportReport.value = previous?.afterRetry(result) ?: result
     }
-  }}
+  }
   private suspend fun adopt(node:Node):Node{
     if(node.owned)return node
     val uri=Uri.parse(node.uri);val extension=node.name.substringAfterLast('.',"media").lowercase().takeIf{it.matches(Regex("[a-z0-9]{1,8}"))}?:"media"

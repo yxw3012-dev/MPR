@@ -117,30 +117,31 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
     LocalAccountDemo provides binding.accounts,LocalOnlineCollections provides binding.groups,LocalSourceState provides binding.sources){content()}
 }
 
-@Composable internal fun ConnectedOnlineHost(backend:OnlineBackend,audio:LocalAudioBackend,onBack:()->Unit,onFullPlayer:()->Unit,initialRoute:String?=null,onImport:()->Unit={},onPlaylist:()->Unit=onFullPlayer) {
+@Composable internal fun ConnectedOnlineHost(backend:OnlineBackend,audio:LocalAudioBackend,onBack:()->Unit,onFullPlayer:()->Unit,initialRoute:String?=null,onImport:()->Unit={},onPlaylist:()->Unit=onFullPlayer,favoriteEntryId:String?=null) {
   val value by backend.state.collectAsStateWithLifecycle()
   val playback by audio.state.collectAsStateWithLifecycle()
   val binding=LocalConnectedOnline.current?:remember(backend){ConnectedOnlineBinding.get(backend)}
   val scope=rememberCoroutineScope()
-  var platform by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
+  var platform by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(initialRoute?.let(OnlineRoute::parse)?.platform ?: 0)}
   var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(initialRoute?:"online")}
   var stack by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(emptyList<String>())}
-  var pageEntity by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<String?>(null)}
+  var pageEntity by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(favoriteEntryId)}
   var stackEntities by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(emptyList<String>())}
   var showSources by remember{mutableStateOf(false)}
   val batch=remember{BatchSession()}
   val route=pageEntity?.let{value.entities[it]}?.let(binding::route)?:OnlineRoute.parse(page)
   val shownPage=route?.name?:page
-  LaunchedEffect(initialRoute){if(initialRoute!=null){page=initialRoute;stack=listOf("online");stackEntities=listOf("");OnlineRoute.parse(initialRoute)?.let{platform=it.platform;pageEntity=binding.entity(it)?.id}}}
+  LaunchedEffect(initialRoute){if(initialRoute!=null && favoriteEntryId==null){page=initialRoute;stack=listOf("online");stackEntities=listOf("");OnlineRoute.parse(initialRoute)?.let{platform=it.platform;pageEntity=binding.entity(it)?.id}}}
   val group=binding.groups.get(platform)
   fun back(){batch.enabled.value=false;batch.selected.value=emptySet();if(stack.isEmpty())onBack() else{page=stack.last();stack=stack.dropLast(1);pageEntity=stackEntities.lastOrNull()?.takeIf{it.isNotBlank()};stackEntities=stackEntities.dropLast(1)}}
   fun open(target:OnlineRoute){batch.enabled.value=false;batch.selected.value=emptySet();stack=stack+shownPage;stackEntities=stackEntities+pageEntity.orEmpty();platform=target.platform;page=target.name;pageEntity=binding.entity(target)?.id}
-  LaunchedEffect(platform,page,value.accountRevision){
+  val missingDetail = route != null && route.key in listOf("playlist","userlist","artist","album")&&((pageEntity!=null&&pageEntity !in value.entities)||(pageEntity==null&&binding.entity(route)==null))
+  LaunchedEffect(platform,page,value.accountRevision,missingDetail){
     if(page=="online") {
       launch{backend.load(platform,"daily")}
       if(platform==1)launch{backend.load(platform,"recommend")}
     }else if(route!=null){
-      if(route.key in listOf("playlist","userlist","artist","album")&&((pageEntity!=null&&pageEntity !in value.entities)||(pageEntity==null&&binding.entity(route)==null))){page="online";pageEntity=null;stack=emptyList();stackEntities=emptyList();return@LaunchedEffect}
+      if (missingDetail) return@LaunchedEffect
       if(route.key=="liked")listOf("liked","my","sub").forEach{section->launch{backend.load(platform,section)}}
       else backend.load(platform,if(route.key=="recommended")"recommend" else if(route.key=="userlist")"playlist" else route.key,pageEntity?:binding.entity(route)?.id.orEmpty())
     }
@@ -154,9 +155,13 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
     LocalFavoriteLibrary provides group.library) {
     Column(Modifier.fillMaxSize()) {
       Box(Modifier.weight(1f)) {
-        MusicPageMotion(MusicScene(shownPage,if(page=="online")"home" else "online",stack),!batch.enabled.value,{back()}){shown->
+        MusicPageMotion(MusicScene(shownPage,if(page=="online")"home" else "online",stack),!batch.enabled.value && (favoriteEntryId==null || stack.isNotEmpty()),{back()}){shown->
           val shownRoute=OnlineRoute.parse(shown.name)
           when {
+            missingDetail && shown.name == shownPage -> Column(Modifier.padding(24.dp)) {
+              MusicLabel("当前账号下找不到这项内容")
+              QuietTextButton(::back) { MusicLabel(if(favoriteEntryId!=null && stack.isEmpty()) "返回收藏" else "返回上一页") }
+            }
             shown.name=="online"->OnlinePlatformPage(platform,{platform=it},{back()},group.songs.value,binding::play,binding::like,::open){feature->
               if(feature=="我的")open(OnlineRoute(platform,"liked"))
               else onlineFeatures(platform).firstOrNull{it.label==feature}?.let{open(OnlineRoute(platform,it.key))}

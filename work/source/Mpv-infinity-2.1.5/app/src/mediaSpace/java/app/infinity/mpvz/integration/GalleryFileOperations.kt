@@ -18,6 +18,22 @@ internal object GalleryFileOperations {
       return expected
     }catch(e:Exception){target.delete();throw e}
   }
+  /** Returns null when the source no longer matches the recorded copy. */
+  fun recoverCopy(input: InputStream, destination: File, expectedHash: String, length: Long?, check: () -> Unit = {}): String? {
+    require(!destination.exists()) { "库内文件已存在" }
+    val parent = requireNotNull(destination.parentFile)
+    require(parent.isDirectory || parent.mkdirs())
+    val staging = File(parent, ".restore-${java.util.UUID.randomUUID()}")
+    try {
+      val hash = copyVerified(input, staging, check)
+      require(length == null || length < 0 || length == staging.length()) { "原图读取不完整" }
+      if (expectedHash.isNotBlank() && expectedHash != hash) return null
+      check()
+      java.nio.file.Files.move(staging.toPath(), destination.toPath())
+      return hash
+    } finally { staging.delete() }
+  }
+
   fun move(source:File,target:File,allowedRoots:List<File>){
     fun allowed(file:File)=allowedRoots.any{file.canonicalPath.startsWith(it.canonicalPath+File.separator)}
     require(allowed(source)&&allowed(target)&&source.isFile){"无法确认文件归属，未移动"}
