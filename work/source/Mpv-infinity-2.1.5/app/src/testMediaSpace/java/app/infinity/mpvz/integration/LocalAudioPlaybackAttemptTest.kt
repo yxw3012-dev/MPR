@@ -1,5 +1,8 @@
 package app.infinity.mpvz.integration
 
+import app.infinity.mpvz.ui.player.PlaybackItem
+import app.infinity.mpvz.ui.player.PlaybackQueueState
+import app.infinity.mpvz.ui.player.validateMusicCandidates
 import java.io.FileNotFoundException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -13,6 +16,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalAudioPlaybackAttemptTest {
+  @Test fun unreadableSongSelectsNextThroughLibraryPlaybackAttempt() = runBlocking {
+    val first = PlaybackItem.fromUri("file:///invalid.mp3", stableId = "local:saf:a", mimeType = "audio/*")
+    val second = PlaybackItem.fromUri("file:///valid.mp3", stableId = "local:saf:b", mimeType = "audio/*")
+    val initial = PlaybackQueueState(items = listOf(first, second), currentIndex = 0, isExplicitQueue = true)
+    val failed = linkedSetOf<String>()
+    val logged = mutableListOf<String>()
+    var loaded: PlaybackItem? = null
+    runLocalAudioPlaybackAttempt(
+      validate = {
+        requireNotNull(validateMusicCandidates(initial, failed, validate = { item ->
+          if (item == first) throw FileNotFoundException()
+        }, onFailure = { queue, _ -> logged += queue.currentItem!!.stableId }))
+      },
+      initialize = {},
+      prepare = { requireNotNull(it.currentItem) },
+      commit = { queue, item ->
+        assertEquals(initial.items, queue.items)
+        assertEquals(1, queue.currentIndex)
+        loaded = item
+      },
+      pauseFailedLoad = { error("A successfully selected next song must not be paused") },
+      reportFailure = { _, error -> throw error },
+    )
+    assertEquals(second, loaded)
+    assertEquals(setOf(first.stableId), failed)
+    assertEquals(listOf(first.stableId), logged)
+  }
+
   @Test fun unreadableFileKeepsCurrentQueueAndPlayback() = runBlocking {
     var playing = true
     var current = "old"

@@ -1,0 +1,131 @@
+name: MPR P160 unsigned packaging
+
+on:
+  push:
+    branches: [build/mpr-p160-music-failure]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.6.0'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0'
+      - name: Fetch trusted P159 published APK and pinned dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mpr-prior" "$RUNNER_TEMP/mpr-delivery"
+          gh release download p159-music-session --repo "$GITHUB_REPOSITORY" --pattern MPR-P159-1.59.apk --dir "$RUNNER_TEMP/mpr-prior"
+          prior="$RUNNER_TEMP/mpr-prior/MPR-P159-1.59.apk"
+          echo "f3c3196f563095e37cb790d88fa3a85ad72c5f4980da69d98cae14256bb0e7b0  $prior" | sha256sum --check
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --verbose --print-certs "$prior" | tee "$RUNNER_TEMP/mpr-delivery/p159-cert.txt"
+          "$bt/aapt2" dump badging "$prior" > "$RUNNER_TEMP/mpr-delivery/p159-badging.txt"
+          grep -F "package: name='app.infinity.mpvz.figmapreview' versionCode='26000187' versionName='1.59-music-session'" "$RUNNER_TEMP/mpr-delivery/p159-badging.txt"
+          app=work/source/Mpv-infinity-2.1.5/app
+          mkdir -p "$app/libs"
+          upstream=https://raw.githubusercontent.com/ZHINFINITY/Mpv-infinity/v2.1.5/app/libs
+          curl --fail --location --retry 3 "$upstream/mpvlib.aar" --output "$app/libs/mpvlib.aar"
+          curl --fail --location --retry 3 "$upstream/quickjs-kt-android-1.0.5-nuvio.aar" --output "$app/libs/quickjs-kt-android-1.0.5-nuvio.aar"
+          (cd "$app"; sha256sum --check <<'CHECKSUMS'
+          ec92e628586ebdc854bee571600ee43e8b41a89801dd539a6064bd4e74fbaa85  libs/mpvlib.aar
+          7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab  libs/quickjs-kt-android-1.0.5-nuvio.aar
+          CHECKSUMS
+          )
+          # Reuse native outputs from the hash-pinned prior APK. Neither PR changes native code.
+          python3 - "$prior" "$RUNNER_TEMP/mpr-native" "$app/src/main/assets" <<'PY'
+          import pathlib, sys, zipfile
+          apk, native, assets = sys.argv[1:]
+          native, assets = pathlib.Path(native), pathlib.Path(assets)
+          with zipfile.ZipFile(apk) as src:
+              for folder, name in [('app','libytdl.so'),('app','libqjs.so'),('subtitle','libmedia3_subtitle_libass.so')]:
+                  rel = 'lib/arm64-v8a/' + name
+                  dest = native / folder / 'arm64-v8a' / name
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  dest.write_bytes(src.read(rel))
+                  print('Reused pinned native library:', name, dest.stat().st_size)
+              for item in src.infolist():
+                  if item.is_dir() or not item.filename.startswith(('assets/ffmpeg/','assets/ytdl/')):
+                      continue
+                  relative = pathlib.PurePosixPath(item.filename).relative_to('assets')
+                  assert '..' not in relative.parts
+                  dest = assets.joinpath(*relative.parts)
+                  if not dest.exists():
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      dest.write_bytes(src.read(item))
+                      print('Restored prior runtime asset:', relative, dest.stat().st_size)
+          PY
+      - name: Compile and run JVM tests
+        run: |
+          gradle -p work/source/Mpv-infinity-2.1.5 :app:testStandardMediaSpaceUnitTest \
+            "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-native" -PtargetAbi=arm64-v8a \
+            -PprototypeUnsigned=true -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false \
+            -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
+      - name: Build unsigned arm64 APK
+        run: |
+          set -euo pipefail
+          gradle -p work/source/Mpv-infinity-2.1.5 :app:assembleStandardMediaSpace \
+            "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-native" -PtargetAbi=arm64-v8a \
+            -PprototypeUnsigned=true -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
+          app=work/source/Mpv-infinity-2.1.5/app
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          mapfile -t apks < <(find "$app/build/outputs/apk/standard/mediaSpace" -name '*.apk' -type f)
+          test "${#apks[@]}" -eq 1
+          out="$RUNNER_TEMP/mpr-delivery"
+          cp "${apks[0]}" "$out/MPR-P160-unsigned.apk"
+          if "$bt/apksigner" verify "$out/MPR-P160-unsigned.apk"; then
+            echo 'Refusing to export a signed APK from CI' >&2
+            exit 1
+          fi
+          "$bt/aapt2" dump badging "$out/MPR-P160-unsigned.apk" | tee "$out/p160-badging.txt"
+          grep -F "package: name='app.infinity.mpvz.figmapreview' versionCode='26000188' versionName='1.60-music-failure'" "$out/p160-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$out/p160-badging.txt"
+          python3 - "$RUNNER_TEMP/mpr-prior/MPR-P159-1.59.apk" "$out/MPR-P160-unsigned.apk" <<'PY'
+          import pathlib, struct, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as old, zipfile.ZipFile(sys.argv[2]) as new:
+              # Refuse any JAR/APK signature entries, signing blocks, or embedded key containers.
+              names = new.namelist()
+              assert not any(n.upper().startswith('META-INF/') and n.upper().endswith(('.RSA','.DSA','.EC','.SF')) for n in names)
+              assert not any(n.lower().endswith(('.keystore','.jks','.p12','.pfx')) or pathlib.PurePosixPath(n).name in ('local.properties','.env') for n in names)
+              data = pathlib.Path(sys.argv[2]).read_bytes()
+              eocd = data.rfind(b'PK\x05\x06', max(0,len(data)-65557))
+              assert eocd >= 0
+              central_dir = struct.unpack_from('<I', data, eocd + 16)[0]
+              assert data[central_dir-16:central_dir] != b'APK Sig Block 42'
+              print('Verified no signing block, signature entries or key containers')
+              oldlibs = {n for n in old.namelist() if n.startswith('lib/arm64-v8a/') and not n.endswith('/')}
+              newlibs = {n for n in new.namelist() if n.startswith('lib/arm64-v8a/') and not n.endswith('/')}
+              missing = oldlibs - newlibs
+              if missing: raise SystemExit('Missing prior native libraries: ' + ', '.join(sorted(missing)))
+              print('All prior native library names present:', len(oldlibs))
+              missing_assets = {n for n in old.namelist() if n.startswith(('assets/ffmpeg/','assets/ytdl/')) and not n.endswith('/')} - set(new.namelist())
+              if missing_assets: raise SystemExit('Missing prior runtime assets: ' + ', '.join(sorted(missing_assets)))
+              assert new.testzip() is None
+          PY
+          # The only uploaded file is the verified unsigned APK; prior APK and diagnostics stay on the runner.
+          git rev-parse HEAD
+          sha256sum "$out/MPR-P160-unsigned.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mpr-p160-unsigned-private
+          path: ${{ runner.temp }}/mpr-delivery/MPR-P160-unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

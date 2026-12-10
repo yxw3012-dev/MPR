@@ -145,6 +145,9 @@ object PlaybackSession : MPVLib.EventObserver {
   private val observedProperties = mutableSetOf<Pair<String, Int>>()
   private val seekAudioGuardHandler = Handler(Looper.getMainLooper())
   private val playbackTransitionAudioGuardHandler = Handler(Looper.getMainLooper())
+  private val musicFailureHandler = Handler(Looper.getMainLooper())
+  private val musicFailures = MusicFailureRecovery()
+  private var musicNativeEntryId: Long? = null
 
   val state: StateFlow<PlaybackSessionState> = _state.asStateFlow()
   val queue: StateFlow<PlaybackQueueState> = _queue.asStateFlow()
@@ -386,6 +389,8 @@ object PlaybackSession : MPVLib.EventObserver {
   /** Stop playback while keeping the app-scoped core ready for a later screen attachment. */
   fun stop(clearQueue: Boolean = true) {
     withCore(Unit) {
+      musicFailures.invalidate()
+      musicNativeEntryId = null
       val previousPhase = _state.value.phase
       if (previousPhase == PlaybackPhase.STOPPING) {
         pendingStopClearQueue = pendingStopClearQueue || clearQueue
@@ -498,6 +503,8 @@ object PlaybackSession : MPVLib.EventObserver {
   }
 
   private fun destroyLocked() {
+    musicFailures.invalidate()
+    musicNativeEntryId = null
     updateState { it.copy(phase = PlaybackPhase.STOPPING) }
     desiredPaused = true
     loadedGeneration = 0L
@@ -657,7 +664,7 @@ object PlaybackSession : MPVLib.EventObserver {
       // magnet/torrent source into mpv would fail and desync the queue.
       if (_queue.value.items.getOrNull(index)?.requiresTorrentResolution() == true) return@withLock null
       val item = selectQueueItem(index) ?: return@withLock null
-      load(item)
+      loadSelectedItem(item)
       item
     }
 
@@ -665,7 +672,7 @@ object PlaybackSession : MPVLib.EventObserver {
     nativeLock.withLock {
       if (PlaybackQueueReducer.peekNext(_queue.value)?.requiresTorrentResolution() == true) return@withLock null
       val item = selectNext() ?: return@withLock null
-      load(item)
+      loadSelectedItem(item)
       item
     }
 
@@ -673,7 +680,7 @@ object PlaybackSession : MPVLib.EventObserver {
     nativeLock.withLock {
       if (PlaybackQueueReducer.peekPrevious(_queue.value)?.requiresTorrentResolution() == true) return@withLock null
       val item = selectPrevious() ?: return@withLock null
-      load(item)
+      loadSelectedItem(item)
       item
     }
 
@@ -685,6 +692,7 @@ object PlaybackSession : MPVLib.EventObserver {
     flattenEditions: Boolean = false,
     initiallyPaused: Boolean = false,
     commit: ((() -> Long) -> Long)? = null,
+    musicFailureHistory: Set<String> = emptySet(),
   ): Long {
     val resolved = resolvePlayableUri(item)
     return try {
@@ -701,6 +709,7 @@ object PlaybackSession : MPVLib.EventObserver {
               initialPositionSeconds = initialPositionSeconds,
               flattenEditions = flattenEditions,
               initiallyPaused = initiallyPaused,
+              musicFailureHistory = musicFailureHistory,
             )
           if (generation >= 0L) {
             previous = activeNetworkStream
@@ -737,6 +746,7 @@ object PlaybackSession : MPVLib.EventObserver {
     initialPositionSeconds: Double? = null,
     flattenEditions: Boolean = false,
     initiallyPaused: Boolean = false,
+    musicFailureHistory: Set<String> = emptySet(),
   ): Long =
     withCore(default = -1L) {
       if (_state.value.phase == PlaybackPhase.STOPPING) return@withCore -1L
@@ -781,6 +791,9 @@ object PlaybackSession : MPVLib.EventObserver {
       beginPlaybackTransitionAudioGuardLocked(canRestore = true)
 
       val generation = _state.value.generation + 1L
+      musicNativeEntryId = null
+      if (resolvedItem.isMprMusic()) musicFailures.begin(generation, musicFailureHistory)
+      else musicFailures.invalidate()
       val initialPosition = initialPositionSeconds?.takeIf { it.isFinite() && it > 0.0 }
       pendingPositionRestoreGeneration =
         generation.takeIf {
@@ -823,9 +836,100 @@ object PlaybackSession : MPVLib.EventObserver {
           }
         }.joinToString(",")
       MPVLib.command("loadfile", playableUri, "replace", "-1", loadOptions)
+      if (resolvedItem.isMprMusic()) {
+        musicFailureHandler.postDelayed({
+          reportLoadTimeout(generation, "Music load timed out")
+        }, musicFailureTimeoutMillis(resolvedItem))
+      }
       propBoolean.emit("pause", holdForPositionRestore || desiredPaused)
       generation
     }
+
+  /** Cancel deferred failure recovery immediately when a new library selection starts preparing. */
+  internal fun cancelMusicFailureRecovery() {
+    nativeLock.withLock { musicFailures.invalidate() }
+  }
+
+  /** The library supplies the same queue ordering it used to preflight the initial candidate. */
+  internal fun loadMusicQueue(
+    queue: PlaybackQueueState,
+    failed: Set<String>,
+    initialPositionSeconds: Double,
+    initiallyPaused: Boolean,
+  ): Long = nativeLock.withLock {
+    val item = queue.currentItem ?: return@withLock -1L
+    if (_state.value.phase == PlaybackPhase.STOPPING) return@withLock -1L
+    _queue.value = queue
+    loadSelectedItem(item, failed, initialPositionSeconds, initiallyPaused)
+  }
+
+  private fun loadSelectedItem(
+    item: PlaybackItem,
+    failed: Set<String> = emptySet(),
+    initialPositionSeconds: Double? = null,
+    initiallyPaused: Boolean = false,
+  ): Long {
+    if (!item.isMprMusic()) return load(item, initialPositionSeconds = initialPositionSeconds, initiallyPaused = initiallyPaused)
+    return try {
+      load(item, initialPositionSeconds = initialPositionSeconds, initiallyPaused = initiallyPaused, musicFailureHistory = failed)
+    } catch (error: java.util.concurrent.CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      // URI preparation or the synchronous native load command can fail before START_FILE.
+      val generation = _state.value.generation + 1L
+      musicNativeEntryId = null
+      musicFailures.begin(generation, failed)
+      desiredPaused = initiallyPaused
+      updateState {
+        it.copy(generation = generation, activeGeneration = 0L, currentItem = item, phase = PlaybackPhase.LOADING)
+      }
+      claimMusicFailureLocked(_state.value, "LOAD_${error.javaClass.simpleName}")
+      runCatching { MPVLib.command("stop") }
+      generation
+    }
+  }
+
+  private fun nativePlaylistEntryId(data: MPVNode): Long? =
+    (data["playlist_entry_id"] ?: data["playlist-entry-id"])?.asInt()?.toLong()
+
+  private fun claimMusicFailureLocked(
+    current: PlaybackSessionState,
+    reason: String,
+    code: Long? = null,
+  ): Boolean {
+    val item = current.currentItem ?: return false
+    if (_queue.value.currentItem?.stableId != item.stableId ||
+      !musicFailures.claim(current.generation, item.stableId)
+    ) return false
+
+    Log.w(TAG, "music_failure track=${musicFailureTrackKey(item.stableId)} generation=${current.generation} " +
+      "queueIndex=${_queue.value.currentIndex} reason=$reason code=${code ?: "unknown"}")
+    updateState { it.copy(phase = PlaybackPhase.ERROR, activeGeneration = 0L, paused = true, error = null) }
+    propBoolean.emit("pause", true)
+    clearTimelinePropertiesLocked()
+
+    // Do not load from inside libmpv's observer. Recheck selection and generation on the main
+    // thread after the native event has returned, so a user stop or replacement wins the race.
+    musicFailureHandler.post {
+      nativeLock.withLock {
+        val latest = _state.value
+        if (latest.generation != current.generation || latest.phase != PlaybackPhase.ERROR ||
+          !musicFailures.isClaimed(current.generation) ||
+          _queue.value.currentItem?.stableId != item.stableId
+        ) return@withLock
+        val previousFailures = musicFailures.history()
+        val next = nextUntriedMusicQueue(_queue.value, previousFailures)
+        if (next == null) {
+          stop(clearQueue = false)
+        } else {
+          _queue.value = next
+          val candidate = next.currentItem ?: return@withLock
+          loadSelectedItem(candidate, previousFailures, initiallyPaused = desiredPaused)
+        }
+      }
+    }
+    return true
+  }
 
   /** Publishes a terminal UI state when a load never produces a native completion event. */
   fun reportLoadTimeout(
@@ -838,6 +942,13 @@ object PlaybackSession : MPVLib.EventObserver {
         current.phase !in setOf(PlaybackPhase.LOADING, PlaybackPhase.ERROR)
       ) {
         return@withLock false
+      }
+      if (current.currentItem?.isMprMusic() == true) {
+        if (current.phase != PlaybackPhase.LOADING) return@withLock false
+        if (!claimMusicFailureLocked(current, "TIMEOUT")) return@withLock false
+        // A timed-out native request may still be opening. Cancel it before loading the next song.
+        runCatching { MPVLib.command("stop") }
+        return@withLock true
       }
       desiredPaused = true
       updateState { it.copy(phase = PlaybackPhase.ERROR, paused = true, error = message) }
@@ -1239,6 +1350,14 @@ object PlaybackSession : MPVLib.EventObserver {
       propFloat.emit(property, null)
       return
     }
+    if (property == "time-pos" && value >= 1.0) {
+      nativeLock.withLock {
+        val current = _state.value
+        if (current.currentItem?.isMprMusic() == true && loadedGeneration == current.generation &&
+          current.phase in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND)
+        ) musicFailures.succeeded(current.generation)
+      }
+    }
     propDouble.emit(property, value)
     propFloat.emit(property, value.toFloat())
     observerSnapshot().forEach { observer -> runCatching { observer.eventProperty(property, value) } }
@@ -1265,6 +1384,10 @@ object PlaybackSession : MPVLib.EventObserver {
             // per-load FIFO desyncs permanently on that skip, so the started file is always
             // attributed to the latest requested generation.
             if (_state.value.phase != PlaybackPhase.STOPPING) {
+              if (_state.value.currentItem?.isMprMusic() == true) {
+                if (_state.value.phase != PlaybackPhase.LOADING || musicFailures.isClaimed(_state.value.generation)) return@withLock false
+                musicNativeEntryId = nativePlaylistEntryId(data)
+              }
               updateState { it.copy(phase = PlaybackPhase.LOADING, activeGeneration = it.generation) }
             }
             true
@@ -1274,6 +1397,11 @@ object PlaybackSession : MPVLib.EventObserver {
             if (current.phase == PlaybackPhase.STOPPING) {
               runCatching { MPVLib.command("stop") }
               return@withLock true
+            }
+            if (current.currentItem?.isMprMusic() == true) {
+              if (current.activeGeneration != current.generation ||
+                current.phase != PlaybackPhase.LOADING || musicFailures.isClaimed(current.generation)
+              ) return@withLock false
             }
             loadedGeneration = current.generation
             loadedPlaybackItem = current.currentItem
@@ -1339,9 +1467,16 @@ object PlaybackSession : MPVLib.EventObserver {
               }
               return@withLock true
             }
+            if (current.currentItem?.isMprMusic() == true) {
+              val entryId = nativePlaylistEntryId(data)
+              if (!matchesMusicEndEvent(current.generation, current.activeGeneration, musicNativeEntryId, entryId)) return@withLock false
+            }
             if (current.activeGeneration == current.generation) {
               val reason = parseEndFileReason(data)
-              if (reason == EndFileReason.EOF) AudiobookPlayback.capture(reachedEnd = true)
+              if (reason == EndFileReason.EOF) {
+                AudiobookPlayback.capture(reachedEnd = true)
+                if (loadedGeneration == current.generation) musicFailures.succeeded(current.generation)
+              }
               if (reason == EndFileReason.REDIRECT && loadedGeneration != current.generation) {
                 // Redirects emit END_FILE before mpv starts the resolved target. Preserve LOADING;
                 // the following START_FILE belongs to the same app-level generation.
@@ -1351,6 +1486,14 @@ object PlaybackSession : MPVLib.EventObserver {
                 val isFailure =
                   reason == EndFileReason.ERROR ||
                     (failedBeforeReady && reason !in setOf(EndFileReason.STOP, EndFileReason.QUIT))
+                if (isFailure && current.currentItem?.isMprMusic() == true) {
+                  val code = sequenceOf(data["error"], data["file_error"])
+                    .mapNotNull { it?.asInt()?.toLong() ?: it?.asString()?.toLongOrNull() }
+                    .firstOrNull { it != 0L }
+                  if (claimMusicFailureLocked(current, reason.name, code)) return@withLock false
+                  // Superseded selections and duplicate callbacks must not drive auto-advance.
+                  return@withLock false
+                }
                 val error =
                   if (isFailure) {
                     parseEndFileError(data)
@@ -1380,6 +1523,8 @@ object PlaybackSession : MPVLib.EventObserver {
             true
           }
           MPVLib.MpvEvent.MPV_EVENT_SHUTDOWN -> {
+            musicFailures.invalidate()
+            musicNativeEntryId = null
             loadedPlaybackItem = null
             loadedAudiobookEnded = false
             loadedAudiobookDurationMs = 0L

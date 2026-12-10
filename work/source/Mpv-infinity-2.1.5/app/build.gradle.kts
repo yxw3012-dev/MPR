@@ -136,7 +136,7 @@ android {
       initWith(getByName("debug"))
       applicationIdSuffix = ".figmapreview"
       versionNameSuffix = ""
-      signingConfig = signingConfigs.create("mediaSpace") {
+      signingConfig = if (providers.gradleProperty("prototypeUnsigned").orNull == "true") null else signingConfigs.create("mediaSpace") {
         initWith(signingConfigs.getByName("debug"))
         storeFile = providers.gradleProperty("prototypeSigningStoreFile").map { file(it) }
           .getOrElse(File(System.getProperty("user.home"), ".android/debug.keystore"))
@@ -255,8 +255,8 @@ androidComponents {
 
       val channelVersionCode =
         if (variant.buildType == "preview") previewVersionCode else (output.versionCode.orNull ?: stableVersionCode)
-      output.versionCode.set(if (variant.buildType == "mediaSpace") 26000187 else channelVersionCode * 10 + (abiCodes[abi] ?: 0))
-      if (variant.buildType == "mediaSpace") output.versionName.set("1.59-music-session")
+      output.versionCode.set(if (variant.buildType == "mediaSpace") 26000188 else channelVersionCode * 10 + (abiCodes[abi] ?: 0))
+      if (variant.buildType == "mediaSpace") output.versionName.set("1.60-music-failure")
     }
   }
 }
