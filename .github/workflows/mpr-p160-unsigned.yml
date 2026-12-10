@@ -55,7 +55,7 @@ jobs:
           apk, native, assets = sys.argv[1:]
           native, assets = pathlib.Path(native), pathlib.Path(assets)
           with zipfile.ZipFile(apk) as src:
-              for folder, name in [('app','libytdl.so'),('app','libqjs.so'),('subtitle','libmedia3_subtitle_libass.so')]:
+              for folder, name in [('app','libytdl.so'),('app','libqjs.so'),('app','libffmpeg_exec.so'),('app','libffprobe_exec.so'),('app','libpython.so'),('subtitle','libmedia3_subtitle_libass.so')]:
                   rel = 'lib/arm64-v8a/' + name
                   dest = native / folder / 'arm64-v8a' / name
                   dest.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +115,11 @@ jobs:
               missing = oldlibs - newlibs
               if missing: raise SystemExit('Missing prior native libraries: ' + ', '.join(sorted(missing)))
               print('All prior native library names present:', len(oldlibs))
+              reused = ('libytdl.so','libqjs.so','libffmpeg_exec.so','libffprobe_exec.so','libpython.so','libmedia3_subtitle_libass.so')
+              for name in reused:
+                  entry = 'lib/arm64-v8a/' + name
+                  assert old.read(entry) == new.read(entry), 'Reused native library changed: ' + name
+              print('All 6 pinned native prebuilt libraries are byte-identical to P159')
               missing_assets = {n for n in old.namelist() if n.startswith(('assets/ffmpeg/','assets/ytdl/')) and not n.endswith('/')} - set(new.namelist())
               if missing_assets: raise SystemExit('Missing prior runtime assets: ' + ', '.join(sorted(missing_assets)))
               assert new.testzip() is None
