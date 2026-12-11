@@ -48,7 +48,7 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
         val budget=musicStartupBudgetMillis(snapshot.options)
         val remaining=if(ticket!=null)repo.playbackRequests.remaining(ticket,budget) else budget
         repo.usingResolution(snapshot){withTimeout(remaining){
-          repo.usingPlaybackAlternatives(song,snapshot,playback&&pinned==null){serveRemote(session,song,snapshot,ticket,trace,playback,pinned?.first).also{prepared=it}}
+          repo.usingPlaybackAlternatives(song,snapshot,playback&&pinned==null,trace){serveRemote(session,song,snapshot,ticket,trace,playback,pinned?.first).also{prepared=it}}
         }}
       }
       if(ticket!=null)repo.playbackRequests.using(ticket,startup) else startup()
@@ -99,7 +99,10 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
           if((candidate.isSuccessful&&!errorDocument&&!shortAudio)||candidate.code==416){
             repo.ensureResolutionCurrent(snapshot);currentCoroutineContext().ensureActive()
             if(ticket!=null && session.method==Method.GET && candidate.isSuccessful)repo.playbackRequests.connected(ticket)
-            if(candidate.isSuccessful)repo.playbackLinkConnected(resolved)
+            if(candidate.isSuccessful){
+              repo.playbackLinkConnected(resolved)
+              if(session.method==Method.GET)trace.candidate(musicCandidateRoute(resolved.source),MusicCandidateOutcome.USED)
+            }
             if(pinned==null&&ticket!=null&&resolved.clipStartSeconds!=null&&resolved.clipEndSeconds!=null){
               synchronized(clips){clips[ticket.id]=resolved to snapshot}
               val raw="http://127.0.0.1:$listeningPort${session.uri}?segment=1"
@@ -116,6 +119,9 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
           candidate.close();upstream=null
         } catch(e:CancellationException){throw e}
           catch(e:IOException){failure=if(e is MusicResolutionException)e else MusicResolutionException(if(musicResolutionTimedOut(e))MusicFailureKind.TIMEOUT else MusicFailureKind.NETWORK,"音频网络请求失败",cause=e)}
+        val kind=musicFailure(failure)
+        trace.candidate(musicCandidateRoute(resolved.source),MusicCandidateOutcome.REJECTED,kind)
+        recordMusicCandidateConnectionFailure(resolved,kind)
         val retry=policy.afterFailure(resolved.source,failedStatus,attempt+1)
         repo.playbackLinkFailed(song,resolved,markSource=retry!=MusicConnectionRetry.REFRESH,error=failure)
         if(retry==MusicConnectionRetry.STOP)throw failure

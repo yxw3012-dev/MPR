@@ -29,38 +29,152 @@ internal object MusicAlternativeMatch {
   }
 }
 
-private suspend fun prepareMusicAlternative(label:String,errors:MutableMap<String,String>,block:suspend()->ResolvedMusic?):ResolvedMusic?=try{
-  withTimeoutOrNull(10_000){block()}.also{if(it==null)errors.putIfAbsent(label,"未找到可靠匹配或等待超时")}
-}catch(e:CancellationException){throw e}catch(e:Exception){errors[label]=OnlineMusicRepository.safeMessage(e);null}
+internal enum class MusicCandidateRoute { PRIMARY, BILIBILI, MV }
+internal enum class MusicCandidateOutcome { START, MISS, TIMEOUT, ERROR, CANCELLED, SKIPPED, HIT, SELECTED, USED, REJECTED }
+internal fun musicCandidateRoute(source:String)=when {
+  source=="bilibili"->MusicCandidateRoute.BILIBILI
+  source.startsWith("mv.")->MusicCandidateRoute.MV
+  else->MusicCandidateRoute.PRIMARY
+}
+internal fun interface MusicCandidateObserver {
+  fun record(route:MusicCandidateRoute,outcome:MusicCandidateOutcome,kind:MusicFailureKind?)
+}
+private fun MusicCandidateObserver?.event(route:MusicCandidateRoute,outcome:MusicCandidateOutcome,kind:MusicFailureKind?=null) =
+  this?.record(route,outcome,kind)
 
-private class MusicAlternativePreparation(val bili:Deferred<ResolvedMusic?>,val mv:Deferred<ResolvedMusic?>,val errors:MutableMap<String,String>):AbstractCoroutineContextElement(Key){
+internal data class MusicCandidateTimeouts(val primary:Long=8_000,val alternative:Long=10_000)
+private data class CandidateResult(val value:ResolvedMusic?,val kind:MusicFailureKind=MusicFailureKind.UNAVAILABLE)
+
+/** A null result is evidence of a miss, not a timeout. External cancellation must escape. */
+private suspend fun attemptMusicCandidate(
+  route:MusicCandidateRoute, timeout:Long, observer:MusicCandidateObserver?, block:suspend()->ResolvedMusic?
+):CandidateResult {
+  observer.event(route,MusicCandidateOutcome.START)
+  return try {
+    val result=withTimeoutOrNull(timeout){ CandidateResult(block()) }
+    currentCoroutineContext().ensureActive()
+    when {
+      result==null -> CandidateResult(null,MusicFailureKind.TIMEOUT).also{observer.event(route,MusicCandidateOutcome.TIMEOUT,it.kind)}
+      result.value==null -> result.also{observer.event(route,MusicCandidateOutcome.MISS,it.kind)}
+      else -> result.also{observer.event(route,MusicCandidateOutcome.HIT)}
+    }
+  }catch(e:TimeoutCancellationException){
+    if(!currentCoroutineContext().isActive){observer.event(route,MusicCandidateOutcome.CANCELLED);throw e}
+    CandidateResult(null,MusicFailureKind.TIMEOUT).also{observer.event(route,MusicCandidateOutcome.TIMEOUT,it.kind)}
+  }catch(e:CancellationException){
+    observer.event(route,MusicCandidateOutcome.CANCELLED);throw e
+  }catch(e:Exception){
+    currentCoroutineContext().ensureActive()
+    val kind=musicFailure(e)
+    observer.event(route,if(kind==MusicFailureKind.TIMEOUT)MusicCandidateOutcome.TIMEOUT else MusicCandidateOutcome.ERROR,kind)
+    CandidateResult(null,kind)
+  }
+}
+
+private class MusicAlternativePreparation(
+  val bili:Deferred<CandidateResult>, val mv:Deferred<CandidateResult>, val observer:MusicCandidateObserver?,
+):AbstractCoroutineContextElement(Key){
   companion object Key:CoroutineContext.Key<MusicAlternativePreparation>
+  private val connectionFailures=java.util.concurrent.ConcurrentHashMap<MusicCandidateRoute,MusicFailureKind>()
+  fun rejected(route:MusicCandidateRoute,kind:MusicFailureKind){connectionFailures[route]=kind}
+  fun previousFailure(route:MusicCandidateRoute)=connectionFailures[route]
 }
 
 /** Keep prepared alternatives alive until the gateway confirms a working media connection. */
-internal suspend fun <T> withMusicAlternativePreparation(bili:suspend()->ResolvedMusic?,mv:suspend()->ResolvedMusic?,block:suspend()->T):T=supervisorScope {
-  val errors=java.util.concurrent.ConcurrentHashMap<String,String>()
-  val warm=MusicAlternativePreparation(async{prepareMusicAlternative("B站",errors,bili)},async{prepareMusicAlternative("MV",errors,mv)},errors)
+internal suspend fun <T> withMusicAlternativePreparation(
+  bili:suspend()->ResolvedMusic?,mv:suspend()->ResolvedMusic?,observer:MusicCandidateObserver?=null,
+  timeouts:MusicCandidateTimeouts=MusicCandidateTimeouts(),block:suspend()->T
+):T=supervisorScope {
+  val warm=MusicAlternativePreparation(
+    async(start=CoroutineStart.UNDISPATCHED){attemptMusicCandidate(MusicCandidateRoute.BILIBILI,timeouts.alternative,observer,bili)},
+    async(start=CoroutineStart.UNDISPATCHED){attemptMusicCandidate(MusicCandidateRoute.MV,timeouts.alternative,observer,mv)},observer)
   try{withContext(warm){block()}}finally{warm.bili.cancel();warm.mv.cancel()}
 }
 
-/** Exactly one primary chain, with independent bounded preparation and ordered consumption. */
+internal suspend fun recordMusicCandidateConnectionFailure(resolved:ResolvedMusic,kind:MusicFailureKind) {
+  currentCoroutineContext()[MusicAlternativePreparation]?.rejected(musicCandidateRoute(resolved.source),kind)
+}
+
+/** One primary chain, bounded preparation, ordered consumption. A prepared but rejected
+ * link is never treated as a new match; a transport failure survives later exclusion. */
 internal suspend fun orderedMusicFallback(
   primary:suspend()->ResolvedMusic,
   bili:suspend()->ResolvedMusic?,
   mv:suspend()->ResolvedMusic?,
+  observer:MusicCandidateObserver?=null,
+  skipPrimary:Boolean=false,skipBili:Boolean=false,skipMv:Boolean=false,
+  timeouts:MusicCandidateTimeouts=MusicCandidateTimeouts(),
 ):ResolvedMusic=supervisorScope {
   val warm=currentCoroutineContext()[MusicAlternativePreparation]
-  val errors=warm?.errors?:java.util.concurrent.ConcurrentHashMap<String,String>()
-  val b=async{if(warm!=null)bili() else prepareMusicAlternative("B站",errors,bili)}
-  val m=async{if(warm!=null)mv() else prepareMusicAlternative("MV",errors,mv)}
+  val events=observer?:warm?.observer
+  fun skipped(route:MusicCandidateRoute):CandidateResult {
+    events.event(route,MusicCandidateOutcome.SKIPPED)
+    return CandidateResult(null,warm?.previousFailure(route)?:MusicFailureKind.UNAVAILABLE)
+  }
+  suspend fun candidate(route:MusicCandidateRoute,preparation:Deferred<CandidateResult>?,skip:Boolean,block:suspend()->ResolvedMusic?):CandidateResult {
+    if(skip)return skipped(route)
+    if(preparation==null)return attemptMusicCandidate(route,timeouts.alternative,events,block)
+    val prepared=preparation.await()
+    if(prepared.value==null)return prepared
+    // The repository applies exclusions and failed-link quarantine after preparation.
+    val selected=block()
+    currentCoroutineContext().ensureActive()
+    return if(selected!=null)CandidateResult(selected) else skipped(route)
+  }
+  val b=async(start=CoroutineStart.UNDISPATCHED){candidate(MusicCandidateRoute.BILIBILI,warm?.bili,skipBili,bili)}
+  val m=async(start=CoroutineStart.UNDISPATCHED){candidate(MusicCandidateRoute.MV,warm?.mv,skipMv,mv)}
+  fun select(result:CandidateResult,route:MusicCandidateRoute):ResolvedMusic? =
+    result.value?.also{events.event(route,MusicCandidateOutcome.SELECTED)}
   try {
-    val first=try{withTimeoutOrNull(8_000){primary()}.also{if(it==null)errors["原曲"]="取流超时"}}catch(e:CancellationException){throw e}catch(e:Exception){errors["原曲"]=OnlineMusicRepository.safeMessage(e);null}
-    first ?: b.await() ?: m.await() ?: throw java.io.IOException("未取得可播放内容。"+listOf("原曲","B站","MV").joinToString("；"){it+"："+(errors[it]?:"未找到可用内容")})
+    val first=if(skipPrimary)skipped(MusicCandidateRoute.PRIMARY) else attemptMusicCandidate(MusicCandidateRoute.PRIMARY,timeouts.primary,events,primary)
+    currentCoroutineContext().ensureActive()
+    select(first,MusicCandidateRoute.PRIMARY)?.let{return@supervisorScope it}
+    val second=b.await()
+    currentCoroutineContext().ensureActive()
+    select(second,MusicCandidateRoute.BILIBILI)?.let{return@supervisorScope it}
+    val third=m.await()
+    currentCoroutineContext().ensureActive()
+    select(third,MusicCandidateRoute.MV)?.let{return@supervisorScope it}
+    val kinds=MusicCandidateRoute.entries.zip(listOf(first,second,third)).map{(route,result)->
+      if(result.kind==MusicFailureKind.UNAVAILABLE)warm?.previousFailure(route)?:result.kind else result.kind
+    }
+    // Keep actual route outcomes separate. Prefer the earliest meaningful failure over misses.
+    val kind=kinds.firstOrNull{it!=MusicFailureKind.UNAVAILABLE}?:MusicFailureKind.UNAVAILABLE
+    throw MusicResolutionException(kind,"未取得可播放内容："+MusicCandidateRoute.entries.zip(kinds).joinToString("；"){(route,failure)->"${route.name}=${failure.name}"})
   }finally{b.cancel();m.cancel()}
 }
 
-internal suspend fun preparedBilibiliAlternative(fallback:suspend()->ResolvedMusic?):ResolvedMusic?=
-  currentCoroutineContext()[MusicAlternativePreparation]?.bili?.await() ?: if(currentCoroutineContext()[MusicAlternativePreparation]==null)fallback() else null
-internal suspend fun preparedMvAlternative(fallback:suspend()->ResolvedMusic?):ResolvedMusic?=
-  currentCoroutineContext()[MusicAlternativePreparation]?.mv?.await() ?: if(currentCoroutineContext()[MusicAlternativePreparation]==null)fallback() else null
+internal suspend fun preparedBilibiliAlternative(fallback:suspend()->ResolvedMusic?):ResolvedMusic? {
+  val warm=currentCoroutineContext()[MusicAlternativePreparation] ?: return fallback()
+  return warm.bili.await().value
+}
+internal suspend fun preparedMvAlternative(fallback:suspend()->ResolvedMusic?):ResolvedMusic? {
+  val warm=currentCoroutineContext()[MusicAlternativePreparation] ?: return fallback()
+  return warm.mv.await().value
+}
+
+internal fun musicAlternativesAllowed(song:OnlineSong,playback:Boolean,lockedSource:String):Boolean =
+  playback&&song.kind!="mv"&&song.platform!="bili"&&lockedSource.isBlank()
+
+/** Retry only other already-strict matches; never retry rate limits, auth or transport failures. */
+internal class MusicStrictCandidateAttempts<K> {
+  private val tried=mutableSetOf<K>()
+  private var failure:Exception?=null
+  suspend fun resolve(key:K,block:suspend()->ResolvedMusic):ResolvedMusic? {
+    if(!tried.add(key))return null
+    return try {
+      block().also{currentCoroutineContext().ensureActive()}
+    }catch(e:CancellationException){throw e}
+    catch(e:Exception){
+      currentCoroutineContext().ensureActive()
+      if(musicFailure(e) !in setOf(MusicFailureKind.UNAVAILABLE,MusicFailureKind.SCRIPT))throw e
+      if(failure==null)failure=e
+      null
+    }
+  }
+  fun requireNoFailure(){failure?.let{throw it}}
+}
+
+internal fun musicLinkedMvMatches(song:OnlineSong,expectedId:String,candidate:OnlineSong):Boolean =
+  candidate.kind=="mv"&&candidate.id==expectedId&&
+    MusicAlternativeMatch.matches(song,candidate.title,candidate.title+" "+candidate.artist,candidate.duration.toDouble())

@@ -34,6 +34,12 @@ class MusicPlaybackTrace private constructor(private val state: MusicTraceState,
     Log.d("MusicStartup", "${child.prefix} stage=ROUTE platform=$safePlatform quality=$safeQuality")
     return child
   }
+  internal val candidateObserver = MusicCandidateObserver { route, outcome, kind ->
+    val failure=kind?.let{" kind=${it.name}"}.orEmpty()
+    Log.d("MusicStartup", "$prefix stage=CANDIDATE route=${route.name} result=${outcome.name}$failure elapsedMs=${(System.nanoTime()-state.started)/1_000_000}")
+  }
+  internal fun candidate(route:MusicCandidateRoute,outcome:MusicCandidateOutcome,kind:MusicFailureKind?=null) =
+    candidateObserver.record(route,outcome,kind)
   internal fun failure(kind:MusicFailureKind) { Log.d("MusicStartup", "$prefix stage=FAILURE kind=${kind.name}") }
   internal fun httpRequest() = MusicPlaybackTrace(state, operation, state.requests.incrementAndGet())
   internal fun response(status: Int) {

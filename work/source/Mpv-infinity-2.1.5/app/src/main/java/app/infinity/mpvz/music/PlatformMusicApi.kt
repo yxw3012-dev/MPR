@@ -142,32 +142,43 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
     return QqAccountPlaybackCodec.responseQualities(song,qualities,http("tx","https://u.y.qq.com/cgi-bin/musicu.fcg",body=request))
   }
   internal suspend fun fallbackMv(song:OnlineSong):ResolvedMusic? {
+    var directFailure:MusicResolutionException?=null
+    fun miss():ResolvedMusic? { directFailure?.let{throw it};return null }
     if(song.platform=="tx"){
       val vid=song.raw.text("vid")
       if(vid.matches(Regex("[A-Za-z0-9]+"))){
-        val resolved=try{withTimeoutOrNull(4000){resolveMv(song.copy(id=vid,kind="mv"))}}catch(e:CancellationException){throw e}catch(_:Exception){null}
-        if(resolved!=null&&MusicAlternativeMatch.matches(song,resolved.song.title,resolved.song.title+" "+resolved.song.artist,resolved.song.duration.toDouble()))return resolved
+        val resolved=try{
+          withTimeoutOrNull(4000){resolveMv(song.copy(id=vid,kind="mv"))}.also{
+            if(it==null)directFailure=MusicResolutionException(MusicFailureKind.TIMEOUT,"直接关联MV取流超时")
+          }
+        }catch(e:CancellationException){throw e}catch(e:Exception){
+          directFailure=MusicResolutionException(musicFailure(e),"直接关联MV取流失败")
+          null
+        }
+        if(resolved!=null&&musicLinkedMvMatches(song,vid,resolved.song))return resolved
       }
     }
     val canonical=if(song.platform=="wy")song else {
       val raw=repo.runtime.run("","__lxSearch(\"wy\",${JsonPrimitive(song.title+" "+song.artist)},1)",8,true,readCookie("wy")).jsonObject
-      (raw["list"] as? JsonArray).orEmpty().mapNotNull{(it as? JsonObject)?.let{row->repo.normalize("wy",row)}}.firstOrNull{OnlineMusicRepository.sameRecording(song,it)} ?: return null
+      (raw["list"] as? JsonArray).orEmpty().mapNotNull{(it as? JsonObject)?.let{row->repo.normalize("wy",row)}}.firstOrNull{OnlineMusicRepository.sameRecording(song,it)} ?: return miss()
     }
     require(canonical.id.matches(Regex("[0-9]+"))){"MV关联歌曲标识无效"}
     val detail=http("wy","https://music.163.com/api/song/detail/",mapOf("ids" to "[${canonical.id}]"))
-    val track=(detail["songs"] as? JsonArray)?.singleOrNull() as? JsonObject ?: return null
-    val mvId=track.text("mv","mvid").toLongOrNull()?.takeIf{it>0} ?: return null
+    val track=(detail["songs"] as? JsonArray)?.singleOrNull() as? JsonObject ?: return miss()
+    if(track.text("id")!=canonical.id)return miss()
+    val mvId=track.text("mv","mvid").toLongOrNull()?.takeIf{it>0} ?: return miss()
     val mv=http("wy","https://music.163.com/api/mv/detail",mapOf("id" to mvId.toString(),"type" to "mp4"))
     check(mv["code"]?.jsonPrimitive?.intOrNull==200){"对应MV不可播放"}
-    val data=mv["data"] as? JsonObject ?: return null
+    val data=mv["data"] as? JsonObject ?: return miss()
+    val matched=MusicMvCodec.item("wy",data) ?: return miss()
+    if(!musicLinkedMvMatches(song,mvId.toString(),matched))return miss()
     val playback=http("wy","https://music.163.com/api/song/enhance/play/mv/url",mapOf("id" to mvId.toString(),"r" to "480"))
     check(playback["code"]?.jsonPrimitive?.intOrNull==200){"对应MV未返回播放权限"}
-    val media=playback["data"] as? JsonObject ?: return null
-    if(media["freeTrialInfo"] !in listOf(null,JsonNull))return null
+    val media=playback["data"] as? JsonObject ?: return miss()
+    if(media["freeTrialInfo"] !in listOf(null,JsonNull))return miss()
     val url=media.text("url").toHttpUrl()
     require(url.isHttps&&url.port==443&&url.username.isEmpty()&&url.password.isEmpty()&&(url.host.endsWith(".126.net")||url.host.endsWith(".163.com"))){"MV未返回可信音频服务器"}
-    val duration=(data["duration"] as? JsonPrimitive)?.longOrNull?.let{if(it>10000)it/1000 else it}?.toInt() ?: canonical.duration
-    val actual=canonical.copy(platform="mv",id="wy:$mvId",duration=duration)
+    val actual=canonical.copy(platform="mv",id="wy:$mvId",duration=matched.duration)
     return ResolvedMusic(actual,url.toString(),"mv.wy","MV音轨",mapOf("Referer" to "https://music.163.com/"))
   }
   private fun qqParams():Map<String,String>{

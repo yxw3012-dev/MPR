@@ -285,9 +285,15 @@ class OnlineMusicRepository(val context: Context) {
   }
   internal fun resolutionSnapshot() = resolutionState.snapshot({ options.value }, { sources.value }, { platformAccountRevision.value })
   internal suspend fun <T> usingResolution(snapshot: MusicResolutionSnapshot, block: suspend () -> T): T = resolutionState.using(snapshot, block)
-  internal suspend fun <T> usingPlaybackAlternatives(song:OnlineSong,snapshot:MusicResolutionSnapshot,playback:Boolean,block:suspend()->T):T {
-    if(!playback||song.kind=="mv"||song.platform=="bili"||snapshot.options.lockedSource.isNotBlank())return block()
-    return withMusicAlternativePreparation({bilibili.fallback(song)},{platformApi.fallbackMv(song)},block)
+  internal suspend fun <T> usingPlaybackAlternatives(song:OnlineSong,snapshot:MusicResolutionSnapshot,playback:Boolean,trace:MusicPlaybackTrace?=null,block:suspend()->T):T {
+    if(!musicAlternativesAllowed(song,playback,snapshot.options.lockedSource)){
+      if(playback&&song.kind!="mv"&&song.platform!="bili"){
+        trace?.candidate(MusicCandidateRoute.BILIBILI,MusicCandidateOutcome.SKIPPED)
+        trace?.candidate(MusicCandidateRoute.MV,MusicCandidateOutcome.SKIPPED)
+      }
+      return block()
+    }
+    return withMusicAlternativePreparation({bilibili.fallback(song)},{platformApi.fallbackMv(song)},trace?.candidateObserver,block=block)
   }
   internal fun ensureResolutionCurrent(snapshot: MusicResolutionSnapshot) = resolutionState.ensureCurrent(snapshot)
   suspend fun resolve(song:OnlineSong,force:Boolean=false,exclude:Set<String> = emptySet(),playback:Boolean=false,trace:MusicPlaybackTrace?=null):ResolvedMusic =
@@ -345,14 +351,23 @@ class OnlineMusicRepository(val context: Context) {
       if(!force)resolutionState.cached(song,snapshot)?.takeUnless{failedPlaybackLinks.blocked(it.url)}?.let{return it}
       return resolutionState.remember(song,snapshot,platformApi.resolveMv(song))
     }
-    if(song.platform=="bili"||!playback||snapshot.options.lockedSource.isNotBlank())return resolvePrimary(song,snapshot,force,exclude,playback,trace,manualRetry)
+    if(!musicAlternativesAllowed(song,playback,snapshot.options.lockedSource))return resolvePrimary(song,snapshot,force,exclude,playback,trace,manualRetry).also{
+      if(playback)trace?.candidate(musicCandidateRoute(it.source),MusicCandidateOutcome.SELECTED)
+    }
     if(!force)resolutionState.cached(song,snapshot)?.takeIf{it.source !in exclude&&!failedPlaybackLinks.blocked(it.url)}?.let{cached->
-      snapshot.sources.firstOrNull{it.id==cached.source}?.let{resolutionCode(it,snapshot)};return cached
+      snapshot.sources.firstOrNull{it.id==cached.source}?.let{resolutionCode(it,snapshot)}
+      trace?.record(MusicPlaybackStage.RESOLVE,MusicPlaybackOutcome.CACHE_HIT)
+      trace?.candidate(musicCandidateRoute(cached.source),MusicCandidateOutcome.SELECTED)
+      return cached
     }
     val result=orderedMusicFallback(
-      primary={if(exclude.any{it in setOf("primary.exhausted","bilibili","mv.wy","mv.tx")})error("原曲链路已尝试");resolvePrimary(song,snapshot,force,exclude,playback,trace,manualRetry)},
-      bili={if("bilibili" in exclude)null else preparedBilibiliAlternative{bilibili.fallback(song)}?.takeUnless{failedPlaybackLinks.blocked(it.url)}},
+      primary={resolvePrimary(song,snapshot,force,exclude,playback,trace,manualRetry)},
+      bili={preparedBilibiliAlternative{bilibili.fallback(song)}?.takeUnless{failedPlaybackLinks.blocked(it.url)}},
       mv={preparedMvAlternative{platformApi.fallbackMv(song)}?.takeUnless{it.source in exclude||failedPlaybackLinks.blocked(it.url)}},
+      observer=trace?.candidateObserver,
+      skipPrimary=exclude.any{it in setOf("primary.exhausted","bilibili","mv.wy","mv.tx")},
+      skipBili="bilibili" in exclude,
+      skipMv="mv.wy" in exclude&&"mv.tx" in exclude,
     )
     ensureResolutionCurrent(snapshot)
     return resolutionState.remember(song,snapshot,result).also{status.value=when(it.source){"bilibili"->if(it.clipStartSeconds!=null)"B站章节音轨"else"B站音轨";"mv.wy","mv.tx"->"对应MV音轨";else->status.value}}
@@ -369,6 +384,7 @@ class OnlineMusicRepository(val context: Context) {
     val accountRoute=MusicResolutionRoute(song.platform,accountSource,snapshot.accountRevision.toString(),config.quality)
     var accountPermit:MusicRouteBackoff.Permit?=null
     var accountFailure:String?=null
+    var accountError:Throwable?=null
     if(song.platform in setOf("wy","tx")&&cookie(song.platform).isNotBlank()&&config.lockedSource.isBlank()&&accountSource !in exclude&&(!playback || routeBackoff.acquire(accountRoute,manualRetry).also{accountPermit=it}!=null)){
       try{
         val hasFallback = active.any { source -> source.id !in exclude &&
@@ -389,11 +405,12 @@ class OnlineMusicRepository(val context: Context) {
         val url=resolved.url
         if(!(url.startsWith("https://") || url.startsWith("http://")) || failedPlaybackLinks.blocked(url))throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"账号未返回可用播放链接")
         return resolutionState.remember(song,snapshot,resolved).also{status.value="${musicPlatforms[song.platform]}账号 · 请求音质 ${config.quality}"}
-      }catch(e:TimeoutCancellationException){currentCoroutineContext().ensureActive();accountFailure="账号取流超时";if(playback)resolutionState.ifCurrent(snapshot.revision){routeBackoff.failed(accountRoute,e)};status.value="账号取流超时，正在尝试音源"}
-       catch(e:CancellationException){throw e}catch(e:Exception){accountFailure=safeMessage(e);if(playback)resolutionState.ifCurrent(snapshot.revision){routeBackoff.failed(accountRoute,e)};trace?.failure(musicFailure(e));status.value="账号接口暂不可用，正在尝试音源"}finally{if(playback)routeBackoff.released(accountPermit)}
+      }catch(e:TimeoutCancellationException){currentCoroutineContext().ensureActive();accountError=e;accountFailure="账号取流超时";if(playback)resolutionState.ifCurrent(snapshot.revision){routeBackoff.failed(accountRoute,e)};status.value="账号取流超时，正在尝试音源"}
+       catch(e:CancellationException){throw e}catch(e:Exception){accountError=e;accountFailure=safeMessage(e);if(playback)resolutionState.ifCurrent(snapshot.revision){routeBackoff.failed(accountRoute,e)};trace?.failure(musicFailure(e));status.value="账号接口暂不可用，正在尝试音源"}finally{if(playback)routeBackoff.released(accountPermit)}
     }
     if(config.lockedSource.isNotBlank())require(active.any{it.id==config.lockedSource}){"固定音源尚未可用，请授权启用或明确解除固定"}
-    require(active.isNotEmpty()){accountFailure?.let{"账号播放失败：$it"} ?: "请先到音乐设置导入并启用音源"}
+    if(active.isEmpty())throw MusicResolutionException(accountError?.let(::musicFailure)?:MusicFailureKind.UNAVAILABLE,
+      accountFailure?.let{"账号播放失败：$it"} ?: "请先到音乐设置导入并启用音源",cause=accountError)
     var count=0;var last="没有音源支持 ${musicPlatforms[song.platform]}";var lastError:Throwable?=null
     val codeBySource=mutableMapOf<String,String>()
     val limit=if(playback)1 else if(config.autoSwitch)config.attempts else 1
@@ -449,7 +466,9 @@ class OnlineMusicRepository(val context: Context) {
     }
     if(config.autoSwitch&&config.downgrade&&count<limit)attempt(song,true)?.let{return it}
     val failureMessage=accountFailure?.let{"账号：$it；音源：$last"} ?: last
-    status.value="解析失败：$failureMessage";throw java.io.IOException("播放链接获取失败：$failureMessage",lastError)
+    status.value="解析失败：$failureMessage"
+    val cause=lastError?:accountError
+    throw MusicResolutionException(cause?.let(::musicFailure)?:MusicFailureKind.UNAVAILABLE,"播放链接获取失败：$failureMessage",cause=cause)
   }
   /** Invalidate only the URL that failed, leaving a newer concurrent resolution intact. */
   fun playbackLinkFailed(song:OnlineSong,resolved:ResolvedMusic,markSource:Boolean,error:Throwable?=null) {

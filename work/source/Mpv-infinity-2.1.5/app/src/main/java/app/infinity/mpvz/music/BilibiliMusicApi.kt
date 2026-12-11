@@ -41,13 +41,13 @@ class BilibiliMusicApi(private val client:OkHttpClient=OkHttpClient.Builder().ca
   }
   private var signingKey:Pair<Long,String>?=null
   private suspend fun request(path:String,query:Map<String,String> = emptyMap()):JsonObject {
-    check(System.currentTimeMillis()>=blockedUntil){"B站暂时限流，请稍后重试"}
+    if(System.currentTimeMillis()<blockedUntil)throw MusicResolutionException(MusicFailureKind.RATE_LIMIT,"B站暂时限流，请稍后重试")
     val cookie=visitor()
     val url=("https://api.bilibili.com/"+path).toHttpUrl().newBuilder().apply{query.forEach{(k,v)->addQueryParameter(k,v)}}.build()
     val call=client.newCall(Request.Builder().url(url).header("Referer","https://www.bilibili.com/").header("User-Agent",USER_AGENT).header("Cookie",cookie).build())
     return withMusicRequestCancellation(call::cancel){call.awaitResponse().use{r->
       if(r.code in setOf(412,429))blockedUntil=System.currentTimeMillis()+(musicHttpFailure(r.code,r.header("Retry-After"))?.retryAfterMillis ?: 60_000)
-      check(r.isSuccessful){"哔哩哔哩请求失败（HTTP ${r.code}）"}
+      if(!r.isSuccessful)throw (musicHttpFailure(r.code,r.header("Retry-After")) ?: MusicResolutionException(if(r.code==412)MusicFailureKind.RATE_LIMIT else MusicFailureKind.UNAVAILABLE,"哔哩哔哩请求失败（HTTP ${r.code}）"))
       val bytes=r.body.byteStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){currentCoroutineContext().ensureActive();val n=input.read(buffer);if(n<0)break;check(out.size()+n<=4*1024*1024){"平台响应过大"};out.write(buffer,0,n)};out.toByteArray()}
       json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
     }}
@@ -103,7 +103,16 @@ class BilibiliMusicApi(private val client:OkHttpClient=OkHttpClient.Builder().ca
   }
   suspend fun fallback(song:OnlineSong):ResolvedMusic?=withContext(Dispatchers.IO){
     val key=song.key+"/"+song.title+"/"+song.artist+"/"+song.duration
-    synchronized(matches){matches[key]}?.takeIf{System.currentTimeMillis()-it.first<30*60_000}?.let{return@withContext resolve(it.second)}
+    val attempts=MusicStrictCandidateAttempts<Triple<String,Double?,Double?>>()
+    suspend fun resolveSelected(selected:OnlineSong):ResolvedMusic? {
+      val identity=Triple(selected.id,selected.raw["clipStart"]?.jsonPrimitive?.doubleOrNull,selected.raw["clipEnd"]?.jsonPrimitive?.doubleOrNull)
+      return attempts.resolve(identity){resolve(selected)}?.also{synchronized(matches){matches[key]=System.currentTimeMillis() to selected}}
+    }
+    val cached=synchronized(matches){matches[key]}?.takeIf{System.currentTimeMillis()-it.first<30*60_000}
+    if(cached!=null){
+      resolveSelected(cached.second)?.let{return@withContext it}
+      synchronized(matches){if(matches[key]==cached)matches.remove(key)}
+    }
     suspend fun select(candidate:OnlineSong):OnlineSong? {
       val data=detail(candidate.id.substringBefore(':'))
       val allParts=parts(candidate);val context=candidate.title+" "+data.text("title")
@@ -123,10 +132,11 @@ class BilibiliMusicApi(private val client:OkHttpClient=OkHttpClient.Builder().ca
       val initial=search(query,1).songs.take(8)
       for(candidate in initial.sortedWith(compareByDescending<OnlineSong>{MusicAlternativeMatch.matches(song,it.title,it.title,it.duration.toDouble())}.thenBy{if(song.duration>0)kotlin.math.abs(it.duration-song.duration)else it.duration})){
         if(!candidate.title.contains(song.title,true)&&candidate.duration<song.duration*1.5)continue
-        val selected=select(candidate)?:continue;synchronized(matches){matches[key]=System.currentTimeMillis() to selected};return@withContext resolve(selected)
+        val selected=select(candidate)?:continue;resolveSelected(selected)?.let{return@withContext it}
       }
     }
-    for(candidate in search(song.artist+" 歌曲合集",1).songs.take(2)){val selected=select(candidate)?:continue;synchronized(matches){matches[key]=System.currentTimeMillis() to selected};return@withContext resolve(selected)}
+    for(candidate in search(song.artist+" 歌曲合集",1).songs.take(2)){val selected=select(candidate)?:continue;resolveSelected(selected)?.let{return@withContext it}}
+    attempts.requireNoFailure()
     null
   }
   companion object{private const val USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"}
