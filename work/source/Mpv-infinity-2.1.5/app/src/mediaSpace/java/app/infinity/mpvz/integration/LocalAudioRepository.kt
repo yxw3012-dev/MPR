@@ -310,46 +310,99 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     check(!requestAudioFocus||active.takeAudioOwnership()){ "暂时无法获取音频焦点，请稍后重试" }
   }
   override fun play(id:String,queue:List<String>)=startPlayback(id,queue,0)
+  private class MusicQueueExhausted: IllegalStateException()
   private fun startPlayback(id:String,queue:List<String>,resumePosition:Long,initiallyPaused:Boolean=false){
+    PlaybackSession.cancelMusicFailureRecovery()
     selectionId=id
     clearError()
     val ticket=++generation
     selectionJob?.cancel()
     selectionJob=scope.launch{playbackMutations.withLock{
+      var musicQueue:PlaybackQueueState?=null
+      val failed=linkedSetOf<String>()
       runLocalAudioPlaybackAttempt(
         validate={
-          val selected=state.value.tracks.firstOrNull{it.id==id}?:error("歌曲不存在，请重新导入")
-          if(selected.id.startsWith("online:"))require(selected.uri.startsWith("lxmusic://"))
-          else withContext(Dispatchers.IO){
-            requireNotNull(app.contentResolver.openAssetFileDescriptor(Uri.parse(selected.uri),"r")).use{}
+          val snapshot=state.value
+          val tracksById=snapshot.tracks.associateBy{it.id}
+          var selected=tracksById[id]?:error("歌曲不存在，请重新导入")
+          val mode=snapshot.mode
+          if(selected.playbackItem().isMprMusic()){
+            val items=(queue+id).distinct().mapNotNull(tracksById::get).map{it.playbackItem()}
+            val seed=PlaybackQueueState(repeatMode=when(mode){
+              LocalAudioMode.SINGLE->RepeatMode.ONE
+              LocalAudioMode.REPEAT_ALL->RepeatMode.ALL
+              else->RepeatMode.OFF
+            },shuffleEnabled=mode==LocalAudioMode.SHUFFLE)
+            musicQueue=PlaybackQueueReducer.replace(seed,items,items.indexOfFirst{it.stableId==id},true,false)
           }
-          selected to state.value.mode
+          suspend fun validate(track:LocalAudioTrack){
+            if(track.id.startsWith("online:"))require(track.uri.startsWith("lxmusic://"))
+            else withContext(Dispatchers.IO){
+              requireNotNull(app.contentResolver.openAssetFileDescriptor(Uri.parse(track.uri),"r")).use{}
+            }
+          }
+          val planned=musicQueue
+          if(planned!=null){
+            val validated=validateMusicCandidates(planned,failed,
+              validate={candidate->validate(tracksById.getValue(candidate.stableId))},
+              onFailure={current,e->
+                if(ticket!=generation)throw CancellationException("Superseded music selection")
+                musicQueue=current
+                val failedId=current.currentItem!!.stableId
+                Log.w("MediaSpacePlayback","music_failure track=${musicFailureTrackKey(failedId)} queueIndex=${current.currentIndex} reason=VALIDATE_${e.javaClass.simpleName} code=unknown")
+              },
+            )?:throw MusicQueueExhausted()
+            musicQueue=validated
+            selected=tracksById.getValue(validated.currentItem!!.stableId)
+            selectionId=selected.id
+          }else validate(selected)
+          selected to mode
         },
         initialize=::ensureEngine,
         prepare={(selected,_)->
           val tracksById=state.value.tracks.associateBy{it.id}
           val tracks=queue.distinct().mapNotNull(tracksById::get).toMutableList()
-          if(tracks.none{it.id==id})tracks.add(selected)
-          val items=tracks.map{it.playbackItem()}
-          val index=tracks.indexOfFirst{it.id==id}
+          if(tracks.none{it.id==selected.id})tracks.add(selected)
+          val items=musicQueue?.items?:tracks.map{it.playbackItem()}
+          val index=musicQueue?.currentIndex?:tracks.indexOfFirst{it.id==selected.id}
           ensureService(items[index],requestAudioFocus=!initiallyPaused)
           items to index
         },
         commit=commit@{(selected,wantedMode),(items,index)->
           if(ticket!=generation)return@commit
-          PlaybackSession.replaceQueue(items,index,isExplicitQueue=true)
-          applyMode(wantedMode)
-          val loadGeneration=PlaybackSession.load(items[index],initialPositionSeconds=resumePosition/1000.0,initiallyPaused=initiallyPaused)
+          val position=if(selected.id==id)resumePosition else 0L
+          val planned=musicQueue
+          val loadGeneration=if(planned!=null){
+            PlaybackSession.loadMusicQueue(planned,failed,position/1000.0,initiallyPaused)
+          }else{
+            PlaybackSession.replaceQueue(items,index,isExplicitQueue=true)
+            applyMode(wantedMode)
+            PlaybackSession.load(items[index],initialPositionSeconds=position/1000.0,initiallyPaused=initiallyPaused)
+          }
           check(loadGeneration>=0){"音频加载失败，请重新选择文件"}
-          val timeoutMessage=if(selected.uri.startsWith("lxmusic://"))"在线播放加载超时，请检查网络或音源后重试" else "音频加载超时，请重新选择文件后重试"
-          scope.launch{delay(LocalAudioPolicy.loadTimeoutMillis(selected.uri));if(PlaybackSession.reportLoadTimeout(loadGeneration,timeoutMessage))PlaybackSession.setPropertyBoolean("pause",true)}
-          mutableTimeline.value=LocalAudioTimeline(resumePosition,selected.durationMs)
+          // The shared session owns the watchdog for every music candidate, including auto-next.
+          if(planned==null){
+            val timeoutMessage=if(selected.uri.startsWith("lxmusic://"))"在线播放加载超时，请检查网络或音源后重试" else "音频加载超时，请重新选择文件后重试"
+            scope.launch{delay(LocalAudioPolicy.loadTimeoutMillis(selected.uri));if(PlaybackSession.reportLoadTimeout(loadGeneration,timeoutMessage))PlaybackSession.setPropertyBoolean("pause",true)}
+          }
+          mutableTimeline.value=LocalAudioTimeline(position,selected.durationMs)
           save()
         },
         pauseFailedLoad={PlaybackSession.setPropertyBoolean("pause",true)},
-        reportFailure={stage,e->
+        reportFailure=report@{stage,e->
+          if(ticket!=generation)return@report
+          if(e is MusicQueueExhausted){
+            val exhausted=musicQueue
+            if(connectedToSession){
+              PlaybackSession.stop(clearQueue=false)
+              if(exhausted!=null)PlaybackSession.replaceQueue(exhausted.items,exhausted.currentIndex,isExplicitQueue=true)
+            }
+            mutableState.update{it.copy(playing=false,queue=exhausted?.items?.map{item->item.stableId}?:it.queue,currentId=exhausted?.currentItem?.stableId?:it.currentId)}
+            save()
+            return@report
+          }
           // Exception messages outside our timeout errors may contain private URLs.
-          Log.e("MediaSpacePlayback","stage=$stage type=${e.javaClass.name} frames=${e.stackTrace.take(8).joinToString(" <- ")}")
+          Log.e("MediaSpacePlayback","music_failure track=${musicFailureTrackKey(selectionId?:id)} reason=${stage}_${e.javaClass.simpleName} code=unknown")
           fail(when(stage){
             LocalAudioPlaybackStage.ENGINE->"播放器初始化失败，请重启应用后重试"
             LocalAudioPlaybackStage.SERVICE->if(e is LocalAudioServiceTimeout)e.message.orEmpty() else "后台播放服务启动失败，请重试并检查系统后台运行限制"
@@ -374,6 +427,8 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     if(duration>0)PlaybackSession.command("seek",(fraction.coerceIn(0f,1f)*duration/1000.0).toString(),"absolute+exact")
   }
   override fun step(delta:Int){
+    if(selectionJob?.isActive==true){generation++;selectionJob?.cancel();selectionId=null}
+    PlaybackSession.cancelMusicFailureRecovery()
     if(!connectedToSession){val ids=state.value.queue;val index=ids.indexOf(state.value.currentId);ids.getOrNull((index+delta).coerceIn(0,(ids.size-1).coerceAtLeast(0)))?.let{play(it,ids)};return}
     if(delta<0)PlaybackSession.playPrevious() else PlaybackSession.playNext()
   }
