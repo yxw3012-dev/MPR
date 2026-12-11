@@ -114,7 +114,7 @@ object AboutScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               modifier = Modifier.settingsSearchTarget(R.string.pref_about_title),
@@ -319,7 +319,7 @@ object AboutScreen : Screen {
         Spacer(Modifier.height(8.dp))
 
         if (updateViewModel != null) {
-          PreferenceSectionHeader(title = "更新", index = 3)
+          PreferenceSectionHeader(title = "更新", index = 1, englishTitle = "UPDATE")
           val autoUpdate by updateViewModel.isAutoUpdateEnabled.collectAsState()
           val updateState by updateViewModel.updateState.collectAsState()
           PreferenceCard {
@@ -356,7 +356,7 @@ object AboutScreen : Screen {
         Spacer(Modifier.height(8.dp))
 
         // System Stats Section
-        PreferenceSectionHeader(title = stringResource(R.string.pref_section_system), index = 4)
+        PreferenceSectionHeader(title = stringResource(R.string.pref_section_system), index = if(updateViewModel != null) 2 else 1, englishTitle = "SYSTEM")
 
         val systemStats = remember { collectSystemStats(context) }
         PreferenceCard {
@@ -482,7 +482,7 @@ object LibrariesScreen : Screen {
     val backstack = LocalBackStack.current
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(id = R.string.pref_about_oss_libraries),

@@ -63,7 +63,7 @@ class ReadingActivity : AppCompatActivity() {
     enableEdgeToEdge()
     val vm = ViewModelProvider(this)[BookLibraryViewModel::class.java]
     val bookId = intent.getStringExtra("book") ?: run { finish(); return }
-    setContent { MaterialTheme { Reader(vm, bookId) } }
+    setContent { com.mediaspace.prototype.ProvideMprDesign { MaterialTheme { Reader(vm, bookId) } } }
   }
 
   @OptIn(FlowPreview::class)

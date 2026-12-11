@@ -191,7 +191,7 @@ data class ControlLayoutEditorScreen(
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = { Text(text = title) },
           navigationIcon = {
             IconButton(onClick = { backstack.popSafely() }) {

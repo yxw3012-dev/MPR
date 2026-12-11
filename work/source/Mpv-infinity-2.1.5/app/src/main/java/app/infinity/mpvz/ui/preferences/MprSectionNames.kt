@@ -4,8 +4,8 @@ private val mprSectionNames = mapOf(
   "音乐" to "MUSIC",
   "相册" to "PHOTOS",
   "阅读" to "READING",
-  "存储与安全" to "PRIVACY",
-  "数据与缓存" to "STORAGE",
+  "存储与安全" to "STORAGE & SECURITY",
+  "数据与缓存" to "DATA & CACHE",
   "扩展功能与诊断" to "DIAGNOSTICS",
   "播放器动画" to "PLAYER ANIMATION",
   "页面与节奏" to "MOTION",
@@ -58,6 +58,17 @@ private val mprSectionNames = mapOf(
   "发布渠道" to "RELEASE CHANNEL",
   "字幕与语言" to "SUBTITLES & LANGUAGE",
   "播放列表行为" to "PLAYLIST BEHAVIOR",
-  "高级网络设置" to "ADVANCED NETWORKING"
+  "高级网络设置" to "ADVANCED NETWORKING",
+  "模块设置" to "MODULES",
+  "高级" to "ADVANCED",
+  "文字阅读" to "TEXT & READING",
+  "完整音频播放器外观" to "PLAYER APPEARANCE",
+  "点缀色" to "ACCENT COLOR",
+  "平台与账号" to "ACCOUNTS",
+  "音源管理" to "SOURCES",
+  "播放与音质" to "PLAYBACK & QUALITY",
+  "自动换源" to "AUTO SOURCE",
+  "音乐缓存" to "MUSIC CACHE",
+  "更新" to "UPDATE"
 )
-internal fun mprSectionName(title:String):String = mprSectionNames[title] ?: title.uppercase(java.util.Locale.ROOT)
+internal fun mprSectionName(title:String):String = mprSectionNames[title] ?: if(title.any { it.code >= 0x2E80 }) "DETAILS" else title.uppercase(java.util.Locale.ROOT)

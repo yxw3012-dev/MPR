@@ -162,7 +162,7 @@ object AppearancePreferencesScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(R.string.pref_appearance_title),
@@ -198,9 +198,9 @@ object AppearancePreferencesScreen : Screen {
         ) {
           item {
             PreferenceSectionHeader(
-              title = stringResource(id = R.string.pref_appearance_category_theme),
+              title = stringResource(id = R.string.pref_appearance_category_theme), englishTitle = "THEME",
               modifier = Modifier.settingsSearchTarget(R.string.pref_appearance_title),
-             index = 2)
+             index = 1)
           }
 
           item {
@@ -375,8 +375,8 @@ object AppearancePreferencesScreen : Screen {
           if (!app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION) {
           item {
             PreferenceSectionHeader(
-              title = stringResource(id = R.string.pref_appearance_category_file_browser),
-             index = 3)
+              title = stringResource(id = R.string.pref_appearance_category_file_browser), englishTitle = "FILE BROWSER",
+             index = 2)
           }
 
           item {
@@ -589,8 +589,8 @@ object AppearancePreferencesScreen : Screen {
 
           item {
             PreferenceSectionHeader(
-              title = stringResource(id = R.string.pref_appearance_category_thumbnails),
-             index = 4)
+              title = stringResource(id = R.string.pref_appearance_category_thumbnails), englishTitle = "THUMBNAILS",
+             index = 3)
           }
 
           item {
@@ -767,8 +767,8 @@ object AppearancePreferencesScreen : Screen {
           }
           item {
             PreferenceSectionHeader(
-              title = stringResource(id = R.string.pref_appearance_category_navigation),
-             index = 5)
+              title = stringResource(id = R.string.pref_appearance_category_navigation), englishTitle = "NAVIGATION",
+             index = 4)
           }
 
           item {
@@ -808,7 +808,7 @@ object AppearancePreferencesScreen : Screen {
 
           // ── Animations ────────────────────────────────────────
           item {
-            PreferenceSectionHeader(title = stringResource(R.string.pref_section_animations), index = 6)
+            PreferenceSectionHeader(title = stringResource(R.string.pref_section_animations), englishTitle = "ANIMATIONS", index = 5)
           }
 
           item {

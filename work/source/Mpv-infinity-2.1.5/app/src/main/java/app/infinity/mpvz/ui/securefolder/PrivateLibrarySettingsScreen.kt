@@ -39,7 +39,7 @@ data object PrivateLibrarySettingsScreen : Screen {
       return
     }
     app.infinity.mpvz.ui.preferences.OriginalSettingsPage(stringResource(R.string.private_library_protection)) {
-      item { app.infinity.mpvz.ui.preferences.PreferenceSectionHeader(stringResource(R.string.private_library_protection)) }
+      item { app.infinity.mpvz.ui.preferences.PreferenceSectionHeader(stringResource(R.string.private_library_protection), englishTitle = "PRIVATE ALBUM") }
       item {
         app.infinity.mpvz.ui.preferences.PreferenceCard {
           me.zhanghai.compose.preference.Preference(title={Text("打开私密相册")},summary={Text("密码保护应用于这里的所有私密照片与视频")},onClick={openAlbum=true})

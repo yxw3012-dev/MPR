@@ -320,7 +320,7 @@ object AdvancedPreferencesScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = section?.title ?: stringResource(R.string.pref_advanced),
@@ -355,13 +355,14 @@ object AdvancedPreferencesScreen : Screen {
               .padding(padding)
               .then(settingsHighlight),
         ) {
-          if (!app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION && (section == null || section == AdvancedSettingsSection.LANGUAGE)) {
+          var mprHeaderIndex = 0
+          if ((section == AdvancedSettingsSection.LANGUAGE || (!app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION && section == null))) {
             // App Language Section
-            item {
-              PreferenceSectionHeader(
-                title = stringResource(R.string.pref_section_app_language),
+            val mprSection1 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(
+                title = stringResource(R.string.pref_section_app_language), englishTitle = "APP LANGUAGE",
                 modifier = Modifier.settingsSearchTarget(R.string.pref_advanced),
-               index = 2)
+               index = mprSection1)
             }
 
             item {
@@ -386,10 +387,10 @@ object AdvancedPreferencesScreen : Screen {
             }
           }
 
-          if (!app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION && (section == null || section == AdvancedSettingsSection.BACKUP)) {
+          if ((section == AdvancedSettingsSection.BACKUP || (!app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION && section == null))) {
             // Backup & Restore Section
-            item {
-              PreferenceSectionHeader(title = stringResource(R.string.pref_section_backup_restore), index = 3)
+            val mprSection2 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_backup_restore), englishTitle = "BACKUP & RESTORE", index = mprSection2)
             }
 
             item {
@@ -443,8 +444,8 @@ object AdvancedPreferencesScreen : Screen {
 
           if (section == null || section == AdvancedSettingsSection.STORAGE) {
             // Storage Root Section
-            item {
-              PreferenceSectionHeader(title = stringResource(R.string.pref_section_storage_root), index = 4)
+            val mprSection3 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_storage_root), englishTitle = "STORAGE ROOT", index = mprSection3)
             }
 
             item {
@@ -502,8 +503,8 @@ object AdvancedPreferencesScreen : Screen {
 
           if (section == null || section == AdvancedSettingsSection.MPV) {
             // MPV Configuration Section
-            item {
-              PreferenceSectionHeader(title = stringResource(R.string.pref_section_mpv_config), index = 5)
+            val mprSection4 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_mpv_config), englishTitle = "MPV CONFIGURATION", index = mprSection4)
             }
 
             item {
@@ -595,8 +596,8 @@ object AdvancedPreferencesScreen : Screen {
           }
 
           if (section == null || section == AdvancedSettingsSection.NETWORK) {
-            item {
-              PreferenceSectionHeader(title = stringResource(R.string.pref_section_p2p_streaming), index = 6)
+            val mprSection5 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_p2p_streaming), englishTitle = "P2P STREAMING", index = mprSection5)
             }
 
             item {
@@ -637,8 +638,8 @@ object AdvancedPreferencesScreen : Screen {
 
           if (section == null || section == AdvancedSettingsSection.MPV) {
             // Scripts Section
-            item {
-              PreferenceSectionHeader(title = stringResource(R.string.pref_section_scripts), index = 7)
+            val mprSection6 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_scripts), englishTitle = "SCRIPTS (LUA / JS)", index = mprSection6)
             }
 
             item {
@@ -713,8 +714,8 @@ object AdvancedPreferencesScreen : Screen {
           }
 
           if (section == null || section == AdvancedSettingsSection.NETWORK) {
-            item {
-              PreferenceSectionHeader(title = stringResource(R.string.ui_network), index = 8)
+            val mprSection7 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.ui_network), englishTitle = "NETWORK", index = mprSection7)
             }
 
             item {
@@ -751,8 +752,8 @@ object AdvancedPreferencesScreen : Screen {
 
           if (section == null || section == AdvancedSettingsSection.DATA) {
             // Data & Cache Section
-            item {
-              PreferenceSectionHeader(title = stringResource(R.string.pref_section_data_cache), index = 9)
+            val mprSection8 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_data_cache), englishTitle = "DATA & CACHE", index = mprSection8)
             }
 
             item {
@@ -1078,8 +1079,8 @@ object AdvancedPreferencesScreen : Screen {
 
           if (section == null || section == AdvancedSettingsSection.LOGGING) {
             // Logging Section
-            item {
-              PreferenceSectionHeader(title = stringResource(R.string.pref_section_logging), index = 10)
+            val mprSection9 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_logging), englishTitle = "LOGGING", index = mprSection9)
             }
 
             item {

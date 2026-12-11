@@ -360,7 +360,7 @@ data class LuaScriptEditorScreen(
       modifier = Modifier.fillMaxSize(),
     ) {
       // Fixed TopAppBar
-      TopAppBar(
+      MprSettingsTopBar(
         title = {
           Column {
             androidx.compose.foundation.text.BasicTextField(

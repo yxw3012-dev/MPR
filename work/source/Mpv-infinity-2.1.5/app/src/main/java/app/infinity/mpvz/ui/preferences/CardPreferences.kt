@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import app.infinity.mpvz.BuildConfig
 import app.infinity.mpvz.ui.theme.LocalEmphasizedTypography
+import com.mediaspace.prototype.MprDesign
+import com.mediaspace.prototype.MprSectionLabel
 
 /**
  * A card container for grouping related preferences, mimicking modern Android settings UI.
@@ -39,7 +41,15 @@ import app.infinity.mpvz.ui.theme.LocalEmphasizedTypography
 fun PreferenceCard(
   modifier: Modifier = Modifier,
   content: @Composable ColumnScope.() -> Unit,
-) {
+ ) {
+  if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
+    Column(modifier.fillMaxWidth().padding(horizontal=MprDesign.s24)) {
+      HorizontalDivider(thickness=MprDesign.ruleWidth, color=MprDesign.divider)
+      content()
+      HorizontalDivider(thickness=MprDesign.ruleWidth, color=MprDesign.divider)
+    }
+    return
+  }
   Card(
     modifier =
       modifier
@@ -69,7 +79,9 @@ fun PreferenceCard(
  */
 @Composable
 fun PreferenceDivider(modifier: Modifier = Modifier) {
-  HorizontalDivider(
+  if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
+    HorizontalDivider(modifier=modifier, thickness=MprDesign.ruleWidth, color=MprDesign.divider)
+  } else HorizontalDivider(
     modifier = modifier.padding(horizontal = 16.dp),
     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
   )
@@ -82,9 +94,15 @@ fun PreferenceDivider(modifier: Modifier = Modifier) {
 fun PreferenceSectionHeader(
   title: String,
   modifier: Modifier = Modifier,
-  index: Int = 2,
+  index: Int = 1,
+  englishTitle: String? = null,
 ) {
   val emphasizedTypography = LocalEmphasizedTypography.current
+  if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
+    MprSectionLabel("%02d / %s".format(index,englishTitle ?: mprSectionName(title)),
+      modifier.fillMaxWidth().padding(start=MprDesign.s24,end=MprDesign.s24,top=MprDesign.s32,bottom=MprDesign.s16))
+    return
+  }
 
   Column(
     modifier =

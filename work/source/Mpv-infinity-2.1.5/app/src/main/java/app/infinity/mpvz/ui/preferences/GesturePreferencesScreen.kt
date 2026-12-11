@@ -77,7 +77,7 @@ object GesturePreferencesScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(R.string.pref_gesture),
@@ -114,9 +114,9 @@ object GesturePreferencesScreen : Screen {
           // ── Swipe & Speed ──────────────────────────────────────────────
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.pref_section_swipe_speed),
+              title = stringResource(R.string.pref_section_swipe_speed), englishTitle = "SWIPE & SPEED",
               modifier = Modifier.settingsSearchTarget(R.string.pref_gesture),
-             index = 2)
+             index = 1)
           }
           item {
             PreferenceCard {
@@ -258,7 +258,7 @@ object GesturePreferencesScreen : Screen {
 
           // ── Double Tap ─────────────────────────────────────────────────
           item {
-            PreferenceSectionHeader(title = stringResource(R.string.pref_gesture_double_tap_title), index = 3)
+            PreferenceSectionHeader(title = stringResource(R.string.pref_gesture_double_tap_title), englishTitle = "DOUBLE TAP", index = 2)
           }
 
           item {
@@ -501,7 +501,7 @@ object GesturePreferencesScreen : Screen {
           }
 
           item {
-            PreferenceSectionHeader(title = stringResource(R.string.pref_gesture_media_title), index = 4)
+            PreferenceSectionHeader(title = stringResource(R.string.pref_gesture_media_title), englishTitle = "MEDIA CONTROLS", index = 3)
           }
 
           item {

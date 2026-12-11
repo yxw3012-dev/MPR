@@ -17,13 +17,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
+import com.mediaspace.prototype.MprDesign
+import com.mediaspace.prototype.ProvideMprDesign
+import com.mediaspace.prototype.mprReadableAccent
 
 /** Settings follow the connected frontend's white, ink and quiet gray palette. */
 @Composable
 @OptIn(ExperimentalTextApi::class)
 fun MprSettingsTheme(content: @Composable () -> Unit) {
-  val ink = Color(0xFF121212)
-  val secondary = Color(0xFF666666)
+  val ink = MprDesign.ink
+  val secondary = MprDesign.secondary
   val paper = Color.White
   val muted = Color(0xFFF7F7F7)
   val type = Typography().run {
@@ -35,7 +38,7 @@ fun MprSettingsTheme(content: @Composable () -> Unit) {
   }
   fun body(size:Int,line:Int,weight:FontWeight=FontWeight.Normal)=TextStyle(fontFamily=FontFamily.SansSerif,fontSize=size.sp,lineHeight=line.sp,fontWeight=weight)
   val unified = type.copy(
-    titleLarge=body(18,26), titleMedium=body(16,24), titleSmall=body(14,20),
+    titleLarge=body(28,36,FontWeight.ExtraBold), titleMedium=body(16,24), titleSmall=body(14,20),
     bodyLarge=body(16,24), bodyMedium=body(13,20), bodySmall=body(13,20),
     labelLarge=body(13,20), labelMedium=body(11,16,FontWeight.Medium), labelSmall=body(11,16),
     headlineSmall=body(18,26), headlineMedium=body(24,32),
@@ -47,17 +50,18 @@ fun MprSettingsTheme(content: @Composable () -> Unit) {
     unified.bodyLarge, unified.bodyMedium, unified.bodySmall,
     unified.labelLarge, unified.labelMedium, unified.labelSmall,
   )
+  ProvideMprDesign {
   CompositionLocalProvider(LocalEmphasizedTypography provides emphasized) {
     MaterialTheme(
       colorScheme = lightColorScheme(
-        primary = ink, onPrimary = paper, primaryContainer = muted, onPrimaryContainer = ink,
+        primary = mprReadableAccent(), onPrimary = paper, primaryContainer = muted, onPrimaryContainer = ink,
         secondary = secondary, onSecondary = paper, secondaryContainer = muted, onSecondaryContainer = ink,
         tertiary = secondary, onTertiary = paper, tertiaryContainer = muted, onTertiaryContainer = ink,
         background = paper, onBackground = ink, surface = paper, onSurface = ink,
         surfaceVariant = muted, onSurfaceVariant = secondary,
         surfaceContainerLowest = paper, surfaceContainerLow = paper, surfaceContainer = muted,
         surfaceContainerHigh = muted, surfaceContainerHighest = Color(0xFFEEEEEE),
-        surfaceTint = Color.Transparent, outline = Color(0xFF858C83), outlineVariant = Color(0xFFE7E7E7),
+        surfaceTint = Color.Transparent, outline = MprDesign.auxiliary, outlineVariant = MprDesign.divider,
         inverseSurface = ink, inverseOnSurface = paper, inversePrimary = paper,
       ),
       typography = unified,
@@ -70,4 +74,4 @@ fun MprSettingsTheme(content: @Composable () -> Unit) {
     )
   }
 }
-
+}

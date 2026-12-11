@@ -115,7 +115,7 @@ object PlayerControlsPreferencesScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(id = R.string.pref_layout_title),
@@ -152,9 +152,9 @@ object PlayerControlsPreferencesScreen : Screen {
           // Landscape Controls Section
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.pref_section_landscape_controls),
+              title = stringResource(R.string.pref_section_landscape_controls), englishTitle = "LANDSCAPE CONTROLS",
               modifier = Modifier.settingsSearchTarget(R.string.pref_layout_title),
-             index = 2)
+             index = 1)
           }
 
           item {
@@ -194,7 +194,7 @@ object PlayerControlsPreferencesScreen : Screen {
 
           // Portrait Controls Section
           item {
-            PreferenceSectionHeader(title = stringResource(R.string.pref_section_portrait_controls), index = 3)
+            PreferenceSectionHeader(title = stringResource(R.string.pref_section_portrait_controls), englishTitle = "PORTRAIT CONTROLS", index = 2)
           }
 
           item {
@@ -213,9 +213,9 @@ object PlayerControlsPreferencesScreen : Screen {
           // Seekbar Section
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.pref_section_seekbar_style),
+              title = stringResource(R.string.pref_section_seekbar_style), englishTitle = "SEEKBAR STYLE",
               modifier = Modifier.settingsSearchTarget(R.string.pref_section_seekbar_style),
-             index = 4)
+             index = 3)
           }
 
           item {
@@ -261,7 +261,7 @@ object PlayerControlsPreferencesScreen : Screen {
 
           // Appearance Section
           item {
-            PreferenceSectionHeader(title = stringResource(R.string.pref_section_player_controls_appearance), index = 5)
+            PreferenceSectionHeader(title = stringResource(R.string.pref_section_player_controls_appearance), englishTitle = "APPEARANCE", index = 4)
           }
 
           item {

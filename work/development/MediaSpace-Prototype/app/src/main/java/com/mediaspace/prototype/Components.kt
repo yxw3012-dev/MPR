@@ -34,6 +34,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -42,13 +45,13 @@ import com.mediaspace.prototype.R
 
 @OptIn(ExperimentalTextApi::class)
 internal object MusicVisual {
-  val heading = Color(0xFF19201C)
-  val ink = Color(0xFF121212)
-  val secondary = Color(0xFF666666)
-  val subtitle = Color(0xFF747A72)
-  val caption = Color(0xFF858C83)
-  val divider = Color(0xFFE7E7E7)
-  val entryDivider = Color(0xFFB9C0B6)
+  val heading = MprDesign.ink
+  val ink = MprDesign.ink
+  val secondary = MprDesign.secondary
+  val subtitle = MprDesign.auxiliary
+  val caption = MprDesign.auxiliary
+  val divider = MprDesign.divider
+  val entryDivider = MprDesign.divider
   val surface = Color(0xFFF7F7F7)
   private fun family(resource: Int) = FontFamily(listOf(400, 500, 700, 850).map { weight ->
     Font(resource, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight)))
@@ -62,7 +65,7 @@ internal object MusicVisual {
   text: String, modifier: Modifier = Modifier, size: Int = 12, line: Int = 16,
   weight: Int = 400, color: Color = MusicVisual.ink, spacing: TextUnit = 0.sp,
   maxLines: Int = 1,
-  editorial: Boolean = false, opticalStart: Boolean = false,
+  editorial: Boolean = false, opticalStart: Boolean = false, accentPeriod: Boolean = false,
 ) {
   val isChinese=text.any { it.code >= 0x2E80 }
   val displayHeading=!isChinese&&weight>=800&&size>=36
@@ -83,7 +86,12 @@ internal object MusicVisual {
     with(LocalDensity.current){(em*size).sp.toPx()}
   } else 0f
   val textModifier=if(inset==0f)modifier else modifier.graphicsLayer{translationX=-inset}
-  Text(text, textModifier, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+  val accent=mprVisibleAccent()
+  val label=buildAnnotatedString {
+    if(accentPeriod&&text.endsWith(".")){append(text.dropLast(1));withStyle(SpanStyle(color=accent)){append(".")}}
+    else append(text)
+  }
+  Text(label, textModifier, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
     style = TextStyle(fontFamily = if(useInter)MusicVisual.latin else MusicVisual.body,
       fontWeight = if(useInter)FontWeight(weight) else FontWeight.Normal,fontSynthesis=FontSynthesis.None,fontSize = size.sp, lineHeight = line.sp,
       letterSpacing = spacing, platformStyle = PlatformTextStyle(includeFontPadding = false)))
@@ -127,20 +135,27 @@ internal object MusicVisual {
 }
 
 @Composable internal fun MusicRule(modifier: Modifier = Modifier, color: Color = MusicVisual.divider) {
-  Box(modifier.fillMaxWidth().height(1.dp).background(color))
+  Box(modifier.fillMaxWidth().height(MprDesign.ruleWidth).background(color))
 }
 
-@Composable internal fun MusicEyebrow(text: String) {
-  // Section headings share one style; Chinese must not pass through MusicLabel's regular body rule.
-  Text(text,color=MusicVisual.secondary,maxLines=1,overflow=TextOverflow.Ellipsis,
+@Composable fun MprSectionLabel(text: String, modifier: Modifier = Modifier) {
+  val accent=mprReadableAccent()
+  val split=text.indexOf(" / ")
+  val label=buildAnnotatedString {
+    if(split>0&&text.take(split).all(Char::isDigit)){withStyle(SpanStyle(color=accent)){append(text.take(split))};append(text.substring(split))}
+    else append(text)
+  }
+  Text(label,modifier,color=MusicVisual.secondary,maxLines=1,overflow=TextOverflow.Ellipsis,
     style=TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight.Bold,fontSynthesis=FontSynthesis.Weight,
       fontSize=10.sp,lineHeight=16.sp,letterSpacing=1.6.sp,
       platformStyle=PlatformTextStyle(includeFontPadding=false)))
 }
 
+@Composable internal fun MusicEyebrow(text: String) = MprSectionLabel(text)
+
 /** Preserve the pre-body-font-change MUSIC tagline independently of body styles. */
 @Composable internal fun MusicHomeTagline() {
-  MusicLabel("YOUR SOUND, YOUR SPACE.",size=11,line=16,weight=500,
+  MusicLabel("YOUR SOUND, YOUR SPACE.",size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,
     color=MusicVisual.subtitle,spacing=1.2.sp,editorial=true)
 }
 
@@ -152,7 +167,7 @@ internal object MusicVisual {
       MusicLabel(word, size = headingSize, line = 64, weight = 850, color = MusicVisual.heading, spacing = (-0.06).em)
       Spacer(Modifier.width(4.dp))
       Box(Modifier.width(12.dp).height(64.dp)) {
-        Box(Modifier.offset(y=48.dp).size(10.dp).background(MusicVisual.heading, androidx.compose.foundation.shape.CircleShape))
+        Box(Modifier.offset(y=48.dp).size(10.dp).background(mprVisibleAccent(), androidx.compose.foundation.shape.CircleShape))
       }
     }
     Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){MusicLabel(subtitle, size = 9, weight = 500, spacing = 1.sp, color = MusicVisual.subtitle,editorial=true)}
@@ -179,14 +194,16 @@ internal fun Modifier.musicTrackClick(onLongClick: (() -> Unit)?, onClick: () ->
 }
 
 @Composable internal fun PlaybackButton(playing: Boolean, modifier: Modifier = Modifier, size: Dp = 56.dp, enabled:Boolean=true, onClick: () -> Unit) {
+  val accent=LocalMprAccent.current
+  val foreground=mprAccentForeground()
   val feedback=rememberButtonPressFeedback()
   // Keep the hit target and layout fixed; only the circle and glyph respond to pressure.
   Box(modifier.size(size)
     .clickable(interactionSource=feedback.interactions,indication=null,role=Role.Button,enabled=enabled,onClickLabel=if(playing)"暂停" else "播放",onClick=onClick)
     .semantics{contentDescription=if(playing)"暂停" else "播放";stateDescription=if(playing)"正在播放" else "已暂停"},contentAlignment = Alignment.Center) {
     Box(Modifier.fillMaxSize().graphicsLayer{scaleX=feedback.scale;scaleY=feedback.scale}
-      .background(MusicVisual.ink,androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center) {
-      PlayPauseGlyph(playing,Modifier.size(size*(24f/56f)))
+      .background(accent,androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center) {
+      PlayPauseGlyph(playing,Modifier.size(size*(24f/56f)),foreground)
     }
   }
 }

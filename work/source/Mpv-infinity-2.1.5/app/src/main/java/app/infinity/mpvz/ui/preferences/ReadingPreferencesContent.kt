@@ -16,7 +16,7 @@ internal fun ReadingPreferencesContent() {
   val size by vm.fontSize.collectAsState()
   val dark by vm.dark.collectAsState()
   OriginalSettingsPage("阅读") {
-    item { PreferenceSectionHeader("文字阅读", index = 2) }
+    item { PreferenceSectionHeader("文字阅读", index = 1,englishTitle="TEXT & READING") }
     item {
       PreferenceCard {
         ListPreference(value = size, onValueChange = vm::setFont,

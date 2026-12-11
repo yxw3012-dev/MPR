@@ -609,7 +609,7 @@ object CodecCapabilitiesScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Column {
               Text(

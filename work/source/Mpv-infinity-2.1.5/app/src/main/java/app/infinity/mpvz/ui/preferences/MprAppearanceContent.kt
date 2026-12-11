@@ -22,7 +22,7 @@ import me.zhanghai.compose.preference.SliderPreference
     "Slide Up"->"向上滑入";"Cinema Bars"->"电影幕布";"Elastic Slide"->"弹性滑动";"Depth Zoom"->"纵深缩放";"Flip Fade"->"翻转淡入";else->s
   }
   OriginalSettingsPage("外观与动画") {
-    item { PreferenceSectionHeader("播放器动画",index=2) }
+    item { PreferenceSectionHeader("播放器动画",index=1,englishTitle="PLAYER ANIMATION") }
     item { PreferenceCard {
       ListPreference(value=controls,onValueChange=prefs.controlsAnimStyle::set,values=ControlsAnimationStyle.entries,
         valueToText={AnnotatedString(label(it.displayName))},title={Text("完整播放器控件")},summary={Text(label(controls.displayName))})
@@ -30,7 +30,7 @@ import me.zhanghai.compose.preference.SliderPreference
       ListPreference(value=video,onValueChange=prefs.videoOpenAnimation::set,values=VideoOpenAnimation.entries,
         valueToText={AnnotatedString(label(it.displayName))},title={Text("视频打开动画")},summary={Text(label(video.displayName))})
     } }
-    item { PreferenceSectionHeader("页面与节奏",index=3) }
+    item { PreferenceSectionHeader("页面与节奏",index=2,englishTitle="MOTION") }
     item { PreferenceCard {
       ListPreference(value=nav,onValueChange=prefs.appNavStyle::set,values=NavigationAnimStyle.entries,
         valueToText={AnnotatedString(label(it.displayName))},title={Text("设置及原生页面切换")},summary={Text(label(nav.displayName))})

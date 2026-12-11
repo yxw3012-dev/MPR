@@ -256,7 +256,7 @@ object CustomButtonScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Column {
               Text(
@@ -740,7 +740,7 @@ fun ButtonSlotCard(
       Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         val dialogBackstack = LocalBackStack.current
         Column(Modifier.fillMaxSize()) {
-          TopAppBar(
+          MprSettingsTopBar(
             title = {
               Text(
                 text = fieldLabel,
@@ -1110,7 +1110,7 @@ fun ImportSelectionScreen(
 ) {
   Scaffold(
     topBar = {
-      TopAppBar(
+      MprSettingsTopBar(
         title = {
           Column {
             Text(

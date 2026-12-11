@@ -92,7 +92,7 @@ object ExtraFeaturesScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = { Text(stringResource(R.string.extra_features_title)) },
           navigationIcon = {
             if (LocalShowSettingsBackArrow.current) {
@@ -108,9 +108,9 @@ object ExtraFeaturesScreen : Screen {
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.extra_features_section_safe),
+              title = stringResource(R.string.extra_features_section_safe), englishTitle = "OPTIONAL TOOLS",
               modifier = Modifier.padding(top = 8.dp),
-             index = 2)
+             index = 1)
           }
           item {
             Text(

@@ -92,7 +92,7 @@ object AudioPreferencesScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(settingsAudioTitle),
@@ -128,9 +128,9 @@ object AudioPreferencesScreen : Screen {
         ) {
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.pref_media_library_section),
+              title = stringResource(R.string.pref_media_library_section), englishTitle = "MEDIA LIBRARY",
               modifier = Modifier.settingsSearchTarget(R.string.pref_audio),
-             index = 2)
+             index = 1)
           }
 
           item {
@@ -225,7 +225,7 @@ object AudioPreferencesScreen : Screen {
           }
 
           item {
-            PreferenceSectionHeader(title = "完整音频播放器外观", index = 3)
+            PreferenceSectionHeader(title = "完整音频播放器外观", index = 2, englishTitle = "PLAYER APPEARANCE")
           }
 
           item {
@@ -345,7 +345,7 @@ object AudioPreferencesScreen : Screen {
           }
 
           item {
-            PreferenceSectionHeader(title = stringResource(R.string.pref_section_playback), index = 4)
+            PreferenceSectionHeader(title = stringResource(R.string.pref_section_playback), englishTitle = "PLAYBACK", index = 3)
           }
 
           item {
