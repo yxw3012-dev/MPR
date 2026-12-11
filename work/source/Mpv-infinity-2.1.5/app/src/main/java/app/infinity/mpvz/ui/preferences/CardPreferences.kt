@@ -99,7 +99,9 @@ fun PreferenceSectionHeader(
 ) {
   val emphasizedTypography = LocalEmphasizedTypography.current
   if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
-    MprSectionLabel("%02d / %s".format(index,englishTitle ?: mprSectionName(title)),
+    // Older pages supplied 2 for the first header. Keep their existing business code untouched.
+    val actualIndex = if (englishTitle == null && index > 1) index - 1 else index
+    MprSectionLabel("%02d / %s".format(actualIndex,englishTitle ?: mprSectionName(title)),
       modifier.fillMaxWidth().padding(start=MprDesign.s24,end=MprDesign.s24,top=MprDesign.s32,bottom=MprDesign.s16))
     return
   }

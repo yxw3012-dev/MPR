@@ -71,14 +71,14 @@ private val CoverEase=CubicBezierEasing(0.25f,1f,0.5f,1f)
   val planeHeight=cover+reflection
   val planeHeightPx=with(density){planeHeight.toPx()}
 
-  LaunchedEffect(song,dragging) {
+  // Position is owned by selection and drag state, not by title/duration/artwork refreshes.
+  // A same-identity metadata update must not cancel/restart an in-flight cover transition.
+  LaunchedEffect(song.identity,dragging) {
     if(appliedName!=song.identity) {
       target+=if(direction<0)-1 else 1
       slots[target]=song
       appliedName=song.identity
     }
-    // Artwork may arrive after metadata for this same stable song identity.
-    if(slots[target]!=song)slots[target]=song
     if(!dragging) {
       releasedPosition?.let{position.snapTo(it);releasedPosition=null}
       val distance=abs(target-position.value)
@@ -87,6 +87,10 @@ private val CoverEase=CubicBezierEasing(0.25f,1f,0.5f,1f)
       else position.snapTo(target.toFloat())
       slots.keys.filter{abs(it-target)>1}.toList().forEach{slots.remove(it)}
     }
+  }
+  LaunchedEffect(song) {
+    // Refresh this slot's drawing without touching the other slot or its animation.
+    if(appliedName==song.identity && slots[target]!=song)slots[target]=song
   }
   val shown=if(dragging)dragPosition else releasedPosition?:position.value
   val settled=!dragging&&releasedPosition==null&&!position.isRunning&&abs(shown-target)<0.0001f
@@ -118,8 +122,7 @@ private val CoverEase=CubicBezierEasing(0.25f,1f,0.5f,1f)
       onDragEnd={
         if(dragging) {
           val speed=velocity.calculateVelocity().x
-          val destination=if(abs(speed)>flingThreshold)dragAnchor+(if(speed<0)1 else -1)
-            else dragPosition.roundToInt().coerceIn(dragAnchor-1,dragAnchor+1)
+          val destination=mprCoverDestination(dragAnchor,dragPosition,speed,flingThreshold)
           releasedPosition=dragPosition;dragging=false
           if(destination>dragAnchor)next() else if(destination<dragAnchor)previous()
         }

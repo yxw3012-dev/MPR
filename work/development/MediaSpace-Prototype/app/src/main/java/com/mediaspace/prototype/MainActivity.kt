@@ -303,13 +303,20 @@ internal val demo = mutableStateListOf(
   val shownProgress by androidx.compose.animation.core.animateFloatAsState(
     targetValue=if(rewinding)0f else progress,
     animationSpec=if(rewinding)androidx.compose.animation.core.tween(260) else androidx.compose.animation.core.snap(),label="track rewind")
-  BoxWithConstraints(Modifier.fillMaxWidth().height(216.dp)) {
+  // Text metrics vary with fallback fonts (emoji, CJK, missing artists). Give the three
+  // one-line metadata fields explicit typographic slots, independent of the animated cover.
+  val density=androidx.compose.ui.platform.LocalDensity.current
+  val geometry=with(density){mprPlayerGeometry(24.sp.toDp(),16.sp.toDp(),16.sp.toDp())}
+  BoxWithConstraints(Modifier.fillMaxWidth().height(geometry.height)) {
     val cover = (if(maxWidth <= 342.dp) 144.dp+(maxWidth-312.dp)*(7f/30f) else 151.dp+(maxWidth-342.dp)*(33f/50f)).coerceIn(144.dp,184.dp)
     val info = (if(maxWidth <= 342.dp) 128.dp+(maxWidth-312.dp)*(23f/30f) else 151.dp+(maxWidth-342.dp)*(17f/50f)).coerceIn(128.dp,168.dp)
     Column(Modifier.width(info)) {
-      MusicTrackTitle(song.name); Spacer(Modifier.height(8.dp)); MusicTrackArtist(song.artist); Spacer(Modifier.height(32.dp))
+      Box(Modifier.fillMaxWidth().height(geometry.title),contentAlignment=Alignment.CenterStart){MusicTrackTitle(song.name)}
+      Spacer(Modifier.height(MprDesign.s8))
+      Box(Modifier.fillMaxWidth().height(geometry.artist),contentAlignment=Alignment.CenterStart){MusicTrackArtist(song.artist)}
+      Spacer(Modifier.height(MprDesign.s32))
       MusicSeekBar(shownProgress,seek)
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { MusicLabel(musicTime((shownProgress*song.time.split(':').fold(0L){total,part->total*60+(part.toLongOrNull()?:0L)}).toLong()),size=11,color=MusicVisual.secondary,editorial=true);MusicLabel(song.time,size=11,color=MusicVisual.secondary,editorial=true) }
+      Row(Modifier.fillMaxWidth().height(geometry.time), horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) { MusicLabel(musicTime((shownProgress*song.time.split(':').fold(0L){total,part->total*60+(part.toLongOrNull()?:0L)}).toLong()),size=11,color=MusicVisual.secondary,editorial=true);MusicLabel(song.time,size=11,color=MusicVisual.secondary,editorial=true) }
     }
     // The whole band scales to 80%; its centre follows the progress bar at every width.
     // Transparent touch targets remain at least 48dp high.
