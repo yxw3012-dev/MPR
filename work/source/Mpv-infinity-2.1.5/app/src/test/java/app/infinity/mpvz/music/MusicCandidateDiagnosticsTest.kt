@@ -56,6 +56,23 @@ class MusicCandidateDiagnosticsTest {
     assertEquals(1,r.count(MusicCandidateRoute.MV,MusicCandidateOutcome.START))
     assertTrue(r.seen(MusicCandidateRoute.PRIMARY,MusicCandidateOutcome.SKIPPED))
   }
+  @Test fun earlierPrimaryResolutionFailureSurvivesLaterConnectionRejection()=runBlocking {
+    val r=Recorder()
+    withMusicAlternativePreparation(bili={media("bilibili")},mv={null},observer=r.observer){
+      val initial=orderedMusicFallback(primary={throw MusicResolutionException(MusicFailureKind.TIMEOUT,"fixture timeout")},
+        bili={preparedBilibiliAlternative{error("duplicate")}},mv={preparedMvAlternative{error("duplicate")}})
+      assertEquals("bilibili",initial.source)
+      recordMusicCandidateConnectionFailure(initial,MusicFailureKind.NETWORK)
+      try{
+        orderedMusicFallback(primary={error("must skip")},bili={error("must skip")},
+          mv={preparedMvAlternative{error("duplicate")}},skipPrimary=true,skipBili=true)
+        fail("All failed")
+      }catch(e:MusicResolutionException){
+        assertEquals(MusicFailureKind.TIMEOUT,e.kind)
+        assertTrue(e.message!!.contains("BILIBILI=NETWORK"))
+      }
+    }
+  }
   @Test fun nullTimeoutAndTypedErrorStayDistinctWithoutRawExceptionMessages()=runBlocking {
     val r=Recorder()
     try {
@@ -109,6 +126,10 @@ class MusicCandidateDiagnosticsTest {
       attempts.resolve("rate-limited"){throw MusicResolutionException(MusicFailureKind.RATE_LIMIT,"rate limited")}
       fail("Rate limits must stop candidate retry")
     }catch(e:MusicResolutionException){assertEquals(MusicFailureKind.RATE_LIMIT,e.kind)}
+    try {
+      attempts.resolve("opaque"){error("unknown platform error")}
+      fail("Opaque service failures must not trigger more requests")
+    }catch(e:IllegalStateException){assertEquals(MusicFailureKind.SCRIPT,musicFailure(e))}
   }
   @Test fun linkedMvMustHaveMatchingIdRecordingAndDuration() {
     val mv=song.copy(platform="wy",id="linked",kind="mv")

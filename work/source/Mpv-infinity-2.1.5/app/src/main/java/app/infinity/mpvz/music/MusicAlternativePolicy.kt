@@ -64,7 +64,7 @@ private suspend fun attemptMusicCandidate(
   }catch(e:CancellationException){
     observer.event(route,MusicCandidateOutcome.CANCELLED);throw e
   }catch(e:Exception){
-    currentCoroutineContext().ensureActive()
+    if(!currentCoroutineContext().isActive){observer.event(route,MusicCandidateOutcome.CANCELLED);currentCoroutineContext().ensureActive()}
     val kind=musicFailure(e)
     observer.event(route,if(kind==MusicFailureKind.TIMEOUT)MusicCandidateOutcome.TIMEOUT else MusicCandidateOutcome.ERROR,kind)
     CandidateResult(null,kind)
@@ -76,8 +76,12 @@ private class MusicAlternativePreparation(
 ):AbstractCoroutineContextElement(Key){
   companion object Key:CoroutineContext.Key<MusicAlternativePreparation>
   private val connectionFailures=java.util.concurrent.ConcurrentHashMap<MusicCandidateRoute,MusicFailureKind>()
+  private val resolutionFailures=java.util.concurrent.ConcurrentHashMap<MusicCandidateRoute,MusicFailureKind>()
   fun rejected(route:MusicCandidateRoute,kind:MusicFailureKind){connectionFailures[route]=kind}
-  fun previousFailure(route:MusicCandidateRoute)=connectionFailures[route]
+  fun failedResolution(route:MusicCandidateRoute,kind:MusicFailureKind) {
+    if(kind!=MusicFailureKind.UNAVAILABLE)resolutionFailures[route]=kind
+  }
+  fun previousFailure(route:MusicCandidateRoute)=connectionFailures[route]?.takeUnless{it==MusicFailureKind.UNAVAILABLE}?:resolutionFailures[route]?:connectionFailures[route]
 }
 
 /** Keep prepared alternatives alive until the gateway confirms a working media connection. */
@@ -128,6 +132,7 @@ internal suspend fun orderedMusicFallback(
   try {
     val first=if(skipPrimary)skipped(MusicCandidateRoute.PRIMARY) else attemptMusicCandidate(MusicCandidateRoute.PRIMARY,timeouts.primary,events,primary)
     currentCoroutineContext().ensureActive()
+    if(!skipPrimary&&first.value==null)warm?.failedResolution(MusicCandidateRoute.PRIMARY,first.kind)
     select(first,MusicCandidateRoute.PRIMARY)?.let{return@supervisorScope it}
     val second=b.await()
     currentCoroutineContext().ensureActive()
@@ -167,7 +172,7 @@ internal class MusicStrictCandidateAttempts<K> {
     }catch(e:CancellationException){throw e}
     catch(e:Exception){
       currentCoroutineContext().ensureActive()
-      if(musicFailure(e) !in setOf(MusicFailureKind.UNAVAILABLE,MusicFailureKind.SCRIPT))throw e
+      if(musicFailure(e)!=MusicFailureKind.UNAVAILABLE)throw e
       if(failure==null)failure=e
       null
     }

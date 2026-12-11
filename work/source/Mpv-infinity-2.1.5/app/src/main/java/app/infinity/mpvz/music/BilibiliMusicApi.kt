@@ -47,7 +47,7 @@ class BilibiliMusicApi(private val client:OkHttpClient=OkHttpClient.Builder().ca
     val call=client.newCall(Request.Builder().url(url).header("Referer","https://www.bilibili.com/").header("User-Agent",USER_AGENT).header("Cookie",cookie).build())
     return withMusicRequestCancellation(call::cancel){call.awaitResponse().use{r->
       if(r.code in setOf(412,429))blockedUntil=System.currentTimeMillis()+(musicHttpFailure(r.code,r.header("Retry-After"))?.retryAfterMillis ?: 60_000)
-      if(!r.isSuccessful)throw (musicHttpFailure(r.code,r.header("Retry-After")) ?: MusicResolutionException(if(r.code==412)MusicFailureKind.RATE_LIMIT else MusicFailureKind.UNAVAILABLE,"哔哩哔哩请求失败（HTTP ${r.code}）"))
+      if(!r.isSuccessful)throw (musicHttpFailure(r.code,r.header("Retry-After")) ?: MusicResolutionException(when(r.code){412->MusicFailureKind.RATE_LIMIT;404,410->MusicFailureKind.UNAVAILABLE;else->MusicFailureKind.SCRIPT},"哔哩哔哩请求失败（HTTP ${r.code}）"))
       val bytes=r.body.byteStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){currentCoroutineContext().ensureActive();val n=input.read(buffer);if(n<0)break;check(out.size()+n<=4*1024*1024){"平台响应过大"};out.write(buffer,0,n)};out.toByteArray()}
       json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
     }}
@@ -88,16 +88,16 @@ class BilibiliMusicApi(private val client:OkHttpClient=OkHttpClient.Builder().ca
     return params+("w_rid" to digest)
   }
   suspend fun resolve(song:OnlineSong):ResolvedMusic=withContext(Dispatchers.IO){
-    val part=if(song.raw["cid"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())parts(song).firstOrNull()?:error("视频没有可播放分集") else song
+    val part=if(song.raw["cid"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())parts(song).firstOrNull()?:throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"视频没有可播放分集") else song
     val query=sign(mapOf("bvid" to part.id.substringBefore(':'),"cid" to part.raw["cid"]!!.jsonPrimitive.content,"fnval" to "4048","fnver" to "0","fourk" to "0"))
     val response=request("x/player/wbi/playurl",query)
     check(response["code"]?.jsonPrimitive?.intOrNull==0){"哔哩哔哩播放解析失败：${response.text("message").take(80)}"}
     val data=response["data"]!!.jsonObject
-    check(data["is_preview"]?.jsonPrimitive?.booleanOrNull!=true){"B站仅提供预览"}
+    if(data["is_preview"]?.jsonPrimitive?.booleanOrNull==true)throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"B站仅提供预览")
     val audio=(data["dash"] as? JsonObject)?.get("audio") as? JsonArray
     val best=audio?.map{it.jsonObject}?.maxByOrNull{it["bandwidth"]?.jsonPrimitive?.longOrNull?:0}
-      ?: error("此视频暂无可用的独立音轨")
-    val url=best.text("baseUrl").ifBlank{best.text("base_url")};require(url.startsWith("https://")||url.startsWith("http://"))
+      ?: throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"此视频暂无可用的独立音轨")
+    val url=best.text("baseUrl").ifBlank{best.text("base_url")};if(!(url.startsWith("https://")||url.startsWith("http://")))throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"B站未返回可用音频地址")
     ResolvedMusic(part,url,"bilibili","平台可用音质",mapOf("Referer" to "https://www.bilibili.com/","User-Agent" to USER_AGENT),
       clipStartSeconds=part.raw["clipStart"]?.jsonPrimitive?.doubleOrNull,clipEndSeconds=part.raw["clipEnd"]?.jsonPrimitive?.doubleOrNull)
   }

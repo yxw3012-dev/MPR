@@ -115,7 +115,7 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
           failedStatus=if(candidate.isSuccessful)null else candidate.code
           failure=if(shortAudio)MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源返回短片段或授权提示音，已拒绝播放")
             else if(candidate.isSuccessful)MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源返回了错误页面，未提供音频")
-            else musicHttpFailure(candidate.code,candidate.header("Retry-After")) ?: IOException("音频请求失败（HTTP $failedStatus）")
+            else musicHttpFailure(candidate.code,candidate.header("Retry-After")) ?: MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音频请求失败（HTTP $failedStatus）")
           candidate.close();upstream=null
         } catch(e:CancellationException){throw e}
           catch(e:IOException){failure=if(e is MusicResolutionException)e else MusicResolutionException(if(musicResolutionTimedOut(e))MusicFailureKind.TIMEOUT else MusicFailureKind.NETWORK,"音频网络请求失败",cause=e)}
