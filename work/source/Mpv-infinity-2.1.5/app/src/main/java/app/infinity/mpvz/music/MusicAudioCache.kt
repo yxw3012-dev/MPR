@@ -5,21 +5,22 @@ import java.io.File
 import java.io.InputStream
 import java.io.FilterInputStream
 import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.util.UUID
 
 /** Only a complete response is committed. User downloads live outside this disposable directory. */
 class MusicAudioCache(private val directory:File,private val capacity:()->Long){
-  private fun key(identity:String)=MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString(""){"%02x".format(it)}
-  @Synchronized fun find(identity:String,expectedSeconds:Int=0):File? {
+  private var generation=0L
+  @Synchronized internal fun find(scope:MusicAudioCacheScope,identity:String,expectedSeconds:Int=0):File? {
+    val key=scope.fileKey(identity) ?: return null
     if(capacity()<=0)return null
-    val file=File(directory,key(identity)+".audio").takeIf{it.isFile&&it.length()>0} ?: return null
-    if(runCatching{file.inputStream().use{MusicAudioContentCheck.reject(MusicAudioContentCheck.readPrefix(it),expectedSeconds)}}.getOrDefault(false)) {
+    val file=File(directory,key+".audio").takeIf{it.isFile&&it.length()>0} ?: return null
+    val rejected=runCatching{file.inputStream().use{MusicAudioContentCheck.reject(MusicAudioContentCheck.readPrefix(it),expectedSeconds)}}.getOrNull() ?: return null
+    if(rejected) {
       file.delete();return null // Disposable cache only; user downloads are outside this directory.
     }
     return file.also{it.setLastModified(System.currentTimeMillis())}
   }
-  @Synchronized fun clear(){directory.listFiles().orEmpty().filter{it.extension=="audio"||it.extension=="part"}.forEach{it.delete()}}
+  @Synchronized fun clear(){generation++;directory.listFiles().orEmpty().filter{it.extension=="audio"||it.extension=="part"}.forEach{it.delete()}}
   @Synchronized fun trim(){
     val maximum=capacity().coerceAtLeast(0)
     var total=directory.listFiles().orEmpty().filter{it.extension=="audio"}.sumOf{it.length()}
@@ -28,9 +29,12 @@ class MusicAudioCache(private val directory:File,private val capacity:()->Long){
     }
     directory.listFiles().orEmpty().filter{it.extension=="part"&&System.currentTimeMillis()-it.lastModified()>10*60_000}.forEach{it.delete()}
   }
-  fun capture(identity:String,input:InputStream,expectedLength:Long):InputStream{
+  @Synchronized internal fun capture(scope:MusicAudioCacheScope,identity:String,input:InputStream,expectedLength:Long,
+    publishIfCurrent: (()->Unit)->Unit = {it()}):InputStream{
+    val key=scope.fileKey(identity) ?: return input
     val max=capacity();if(max<=0||expectedLength>max)return input
     if(!directory.isDirectory&&!directory.mkdirs())return input
+    val openedGeneration=generation
     val stage=File(directory,"${UUID.randomUUID()}.part")
     val output=runCatching{FileOutputStream(stage)}.getOrNull() ?: return input
     return object:FilterInputStream(input){
@@ -46,14 +50,21 @@ class MusicAudioCache(private val directory:File,private val capacity:()->Long){
         if(closed)return;closed=true
         try{super.close()}finally{
           runCatching{output.close()}
-          synchronized(this@MusicAudioCache){
-            if(caching&&(complete||(expectedLength>0&&count==expectedLength))&&count>0&&(expectedLength<0||count==expectedLength)&&capacity()>0){
-              val target=File(directory,key(identity)+".audio")
-              if(!target.exists())stage.renameTo(target)
-              trim()
+          try {
+            if(caching&&(complete||(expectedLength>0&&count==expectedLength))&&count>0&&(expectedLength<0||count==expectedLength)){
+              // Gate before taking the cache lock: callers hold the configuration/ticket locks
+              // during publication, so a superseded stream cannot publish into a current scope.
+              publishIfCurrent {
+                synchronized(this@MusicAudioCache){
+                  if(generation==openedGeneration&&capacity()>0&&stage.isFile&&stage.length()==count){
+                    val target=File(directory,key+".audio")
+                    if(!target.exists())stage.renameTo(target)
+                    trim()
+                  }
+                }
+              }
             }
-            stage.delete()
-          }
+          } finally { stage.delete() }
         }
       }
     }

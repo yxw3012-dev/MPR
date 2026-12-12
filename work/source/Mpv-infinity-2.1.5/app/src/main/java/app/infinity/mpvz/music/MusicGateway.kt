@@ -8,7 +8,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.FilterInputStream
 import java.io.IOException
-import app.infinity.mpvz.network.awaitResponse
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
@@ -33,21 +32,42 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
     val identity=runCatching{String(android.util.Base64.decode(path.last(),android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP))}.getOrNull() ?: return newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","")
     val ticket=if(playback)path[1].toLongOrNull()?.let{repo.playbackRequests.ticket(it,identity)} else null
     if(playback&&ticket==null)return newFixedLengthResponse(Response.Status.GONE,"text/plain","Playback superseded")
-    val song=repo.find(identity) ?: return newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","Song missing")
+    val song=repo.find(identity)
     val trace=MusicPlaybackTrace()
     val segment=session.parameters["segment"]?.firstOrNull()=="1"
     val pinned=if(segment&&ticket!=null)synchronized(clips){clips[ticket.id]}else null
     if(segment&&pinned==null)return newFixedLengthResponse(Response.Status.GONE,"text/plain","Segment expired")
     val snapshot=pinned?.second ?: repo.resolutionSnapshot()
-    val failureKey=snapshot.failureKey(song)
+    val failureKey=song?.let{snapshot.failureKey(it)}
     trace.record(MusicPlaybackStage.REQUEST,MusicPlaybackOutcome.START,0)
-    if(!segment)repo.localAudio(identity)?.let{trace.record(MusicPlaybackStage.REQUEST,MusicPlaybackOutcome.LOCAL_HIT);return localResponse(session,it)}
     var prepared:Response?=null
     return try{runBlocking(Dispatchers.IO){
       val startup:suspend()->Response={
         val budget=musicStartupBudgetMillis(snapshot.options)
         val remaining=if(ticket!=null)repo.playbackRequests.remaining(ticket,budget) else budget
         repo.usingResolution(snapshot){withTimeout(remaining){
+          // Local files must obey the same ticket/snapshot cancellation as network candidates.
+          if(!segment){
+            val local=repo.localAudio(identity,snapshot)
+            if(local!=null){
+              val opened=try{localResponse(session,local)}catch(_:IOException){null}
+              if(opened!=null){
+                val (response,outcome)=opened
+                prepared=response
+                currentCoroutineContext().ensureActive()
+                if(!repo.ifPlaybackContextCurrent(snapshot,ticket){
+                  if(ticket!=null&&outcome==MusicMediaOutcome.AUDIO)repo.playbackRequests.connected(ticket)
+                })throw CancellationException("音乐播放请求已失效")
+                trace.record(MusicPlaybackStage.REQUEST,when(outcome){
+                  MusicMediaOutcome.RANGE_UNSATISFIABLE->MusicPlaybackOutcome.RANGE_UNSATISFIABLE
+                  MusicMediaOutcome.HEAD->MusicPlaybackOutcome.HEAD_RESPONSE
+                  else->MusicPlaybackOutcome.LOCAL_HIT
+                })
+                return@withTimeout response
+              }
+            }
+          }
+          if(song==null)return@withTimeout newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","Song missing")
           repo.usingPlaybackAlternatives(song,snapshot,playback&&pinned==null,trace){serveRemote(session,song,snapshot,ticket,trace,playback,pinned?.first).also{prepared=it}}
         }}
       }
@@ -55,16 +75,18 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
     }.also{prepared=null}} catch(e:CancellationException){
       prepared?.close()
       if(e is TimeoutCancellationException){
-        if(playback)repo.playbackAttemptTimedOut(failureKey)
+        repo.ifPlaybackContextCurrent(snapshot,ticket){
+          if(playback&&failureKey!=null)repo.playbackAttemptTimedOut(failureKey)
+          repo.status.value="本次点歌等待已超时，请稍后重试或切换音源"
+        }
         trace.record(MusicPlaybackStage.REQUEST,MusicPlaybackOutcome.TIMEOUT)
-        repo.status.value="本次点歌等待已超时，请稍后重试或切换音源"
       } else trace.record(MusicPlaybackStage.REQUEST,MusicPlaybackOutcome.CANCELLED)
       newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE,"text/plain","Playback cancelled")
     } catch(e:Exception){
       prepared?.close()
       trace.failure(musicFailure(e))
       trace.record(MusicPlaybackStage.REQUEST,if(musicFailure(e)==MusicFailureKind.TIMEOUT)MusicPlaybackOutcome.TIMEOUT else MusicPlaybackOutcome.ERROR)
-      repo.status.value="播放失败："+OnlineMusicRepository.safeMessage(e)
+      repo.ifPlaybackContextCurrent(snapshot,ticket){repo.status.value="播放失败："+OnlineMusicRepository.safeMessage(e)}
       newFixedLengthResponse(Response.Status.INTERNAL_ERROR,"text/plain","Unable to resolve audio")
     }
   }
@@ -75,6 +97,7 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
     var resolved=pinned ?: repo.resolveInSnapshot(song,snapshot,playback=playback,trace=trace,manualRetry=ticket?.manualRetry==true)
     val excluded=mutableSetOf<String>()
     var upstream:okhttp3.Response?=null
+    var accepted:MusicMediaDecision?=null
     try {
       for(attempt in 0 until policy.maxAttempts){
         repo.ensureResolutionCurrent(snapshot);currentCoroutineContext().ensureActive()
@@ -86,44 +109,68 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
         var failedStatus:Int?=null
         var failure:IOException?=null
         try {
-          val candidate=trace.measure(MusicPlaybackStage.CONNECT) { connect(builder.build(),config.timeoutSeconds,repo.sourcePlaybackClient(resolved,client)) }
+          val inspected=trace.measure(MusicPlaybackStage.CONNECT) {
+            inspectMusicMedia(repo.sourcePlaybackClient(resolved,client).newCall(builder.build()),config.timeoutSeconds,
+              session.headers["range"],session.method==Method.HEAD,song.duration)
+          }
+          val candidate=inspected.response
+          val decision=inspected.decision
           upstream=candidate
           trace.connected(candidate.code)
-          val errorDocument=candidate.isSuccessful&&musicAudioResponseIsError(candidate.header("Content-Type"))
-          val startOfAudio=candidate.code==200 || candidate.header("Content-Range").orEmpty().startsWith("bytes 0-")
-          val shortAudio=candidate.isSuccessful&&!errorDocument&&session.method!=Method.HEAD&&startOfAudio&&withContext(Dispatchers.IO){
-            val peek=candidate.body.source().peek()
-            peek.request(MusicAudioContentCheck.PREFIX_BYTES.toLong())
-            MusicAudioContentCheck.reject(peek.readByteArray(minOf(peek.buffer.size,MusicAudioContentCheck.PREFIX_BYTES.toLong())),song.duration)
-          }
-          if((candidate.isSuccessful&&!errorDocument&&!shortAudio)||candidate.code==416){
+          if(decision.outcome==MusicMediaOutcome.RANGE_UNSATISFIABLE){
             repo.ensureResolutionCurrent(snapshot);currentCoroutineContext().ensureActive()
-            if(ticket!=null && session.method==Method.GET && candidate.isSuccessful)repo.playbackRequests.connected(ticket)
-            if(candidate.isSuccessful){
-              repo.playbackLinkConnected(resolved)
-              if(session.method==Method.GET)trace.candidate(musicCandidateRoute(resolved.source),MusicCandidateOutcome.USED)
-            }
-            if(pinned==null&&ticket!=null&&resolved.clipStartSeconds!=null&&resolved.clipEndSeconds!=null){
+            if(ticket!=null)repo.playbackRequests.ensureCurrent(ticket)
+            val contentRange=candidate.header("Content-Range")!!
+            candidate.close();upstream=null
+            trace.record(MusicPlaybackStage.REQUEST,MusicPlaybackOutcome.RANGE_UNSATISFIABLE)
+            return rangeResponse(contentRange)
+          }
+          if(decision.outcome==MusicMediaOutcome.AUDIO||decision.outcome==MusicMediaOutcome.HEAD){
+            currentCoroutineContext().ensureActive()
+            if(!repo.ifPlaybackContextCurrent(snapshot,ticket){
+              if(decision.verifiedAudio){
+                if(ticket!=null)repo.playbackRequests.connected(ticket)
+                repo.playbackLinkConnected(resolved)
+                trace.candidate(musicCandidateRoute(resolved.source),MusicCandidateOutcome.USED)
+              }
+            })throw CancellationException("音乐播放请求已失效")
+            if(decision.canBuildEdl&&pinned==null&&ticket!=null&&resolved.clipStartSeconds!=null&&resolved.clipEndSeconds!=null){
               synchronized(clips){clips[ticket.id]=resolved to snapshot}
               val raw="http://127.0.0.1:$listeningPort${session.uri}?segment=1"
               val edl=MusicAlternativeMatch.edl(raw,resolved.clipStartSeconds!!,resolved.clipEndSeconds!!)
               candidate.close();upstream=null
+              trace.record(MusicPlaybackStage.REQUEST,MusicPlaybackOutcome.OK)
               return newFixedLengthResponse(Response.Status.OK,"text/x-edl",edl).also{it.addHeader("Cache-Control","no-store")}
             }
+            accepted=decision
             break
           }
-          failedStatus=if(candidate.isSuccessful)null else candidate.code
-          failure=if(shortAudio)MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源返回短片段或授权提示音，已拒绝播放")
-            else if(candidate.isSuccessful)MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源返回了错误页面，未提供音频")
-            else musicHttpFailure(candidate.code,candidate.header("Retry-After")) ?: MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音频请求失败（HTTP $failedStatus）")
+          // Malformed 416/206 and empty successful responses are unavailable media, not a
+          // verified range response. Existing retry policy still bounds the same-song fallback.
+          failedStatus=decision.retryStatus
+          failure=when(decision.rejection){
+            MusicMediaRejection.SHORT_AUDIO->MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源返回短片段或授权提示音，已拒绝播放")
+            MusicMediaRejection.INVALID_RANGE->MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源返回无效的字节范围")
+            MusicMediaRejection.NO_AUDIO->MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源未提供音频内容")
+            MusicMediaRejection.ERROR_DOCUMENT->MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源返回了错误页面，未提供音频")
+            else->musicHttpFailure(candidate.code,candidate.header("Retry-After")) ?: MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音频请求失败（HTTP $failedStatus）")
+          }
           candidate.close();upstream=null
         } catch(e:CancellationException){throw e}
-          catch(e:IOException){failure=if(e is MusicResolutionException)e else MusicResolutionException(if(musicResolutionTimedOut(e))MusicFailureKind.TIMEOUT else MusicFailureKind.NETWORK,"音频网络请求失败",cause=e)}
+          catch(e:IOException){
+            runCatching{upstream?.close()};upstream=null
+            failure=if(e is MusicResolutionException)e else MusicResolutionException(if(musicResolutionTimedOut(e))MusicFailureKind.TIMEOUT else MusicFailureKind.NETWORK,"音频网络请求失败",cause=e)
+          }
+        currentCoroutineContext().ensureActive()
+        repo.ensureResolutionCurrent(snapshot)
+        if(ticket!=null)repo.playbackRequests.ensureCurrent(ticket)
         val kind=musicFailure(failure)
         trace.candidate(musicCandidateRoute(resolved.source),MusicCandidateOutcome.REJECTED,kind)
         recordMusicCandidateConnectionFailure(resolved,kind)
         val retry=policy.afterFailure(resolved.source,failedStatus,attempt+1)
-        repo.playbackLinkFailed(song,resolved,markSource=retry!=MusicConnectionRetry.REFRESH,error=failure)
+        if(!repo.ifPlaybackContextCurrent(snapshot,ticket){
+          repo.playbackLinkFailed(song,resolved,markSource=retry!=MusicConnectionRetry.REFRESH,error=failure)
+        })throw CancellationException("音乐播放请求已失效")
         if(retry==MusicConnectionRetry.STOP)throw failure
         if(retry==MusicConnectionRetry.NEXT_SOURCE)excluded+=resolved.source
         if(fallback&&!musicSourceUsesBuiltinTransport(resolved.source))excluded+="primary.exhausted"
@@ -131,37 +178,47 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
         resolved=repo.resolveInSnapshot(song,snapshot,force=true,exclude=excluded,playback=playback,trace=trace,manualRetry=ticket?.manualRetry==true)
       }
       val remote=upstream ?: error("音频链接不可用，换源次数已用完")
+      val decision=accepted ?: error("音频响应未通过检查")
       val body=remote.body;val mime=body.contentType()?.toString() ?: "audio/mpeg";val length=body.contentLength()
       val incoming=object:FilterInputStream(body.byteStream()) {override fun close(){try{super.close()}finally{remote.close()}}}
-      val range=remote.header("Content-Range").orEmpty()
-      val whole=remote.code==200||(remote.code==206&&Regex("bytes 0-([0-9]+)/([0-9]+)").matchEntire(range)?.let{it.groupValues[1].toLong()+1==it.groupValues[2].toLong()}==true)
-      val alternative=resolved.source=="bilibili"||resolved.source.startsWith("mv.")
-      val stream=if(whole&&session.method==Method.GET&&!alternative)repo.audioCache.capture(song.identity,incoming,length) else incoming
+      val scope=snapshot.audioCacheScope
+      val stream=if(decision.verifiedAudio&&decision.whole&&scope!=null&&scope.allowsCapture(song,resolved))
+        repo.audioCache.capture(scope,song.identity,incoming,decision.declaredLength?:length){publish->repo.ifPlaybackContextCurrent(snapshot,ticket,publish)}
+      else incoming
       val status=Response.Status.lookup(remote.code) ?: Response.Status.OK
       val response=if(length>=0)newFixedLengthResponse(status,mime,stream,length) else newChunkedResponse(status,mime,stream)
       for(name in listOf("Content-Range","Accept-Ranges","Content-Length","Last-Modified","ETag"))remote.header(name)?.let{response.addHeader(name,it)}
       response.addHeader("Cache-Control","no-store")
-      trace.record(MusicPlaybackStage.REQUEST,MusicPlaybackOutcome.OK)
+      trace.record(MusicPlaybackStage.REQUEST,if(decision.verifiedAudio)MusicPlaybackOutcome.OK else MusicPlaybackOutcome.HEAD_RESPONSE)
       upstream=null // Ownership transfers to the streaming response; startup cancellation cannot cut it off.
       return response
     } finally { upstream?.close() }
   }
-  private suspend fun connect(request:Request,timeoutSeconds:Int,http:OkHttpClient):okhttp3.Response {
-    return connectMusicMedia(http.newCall(request),timeoutSeconds)
-  }
-  private fun localResponse(session:IHTTPSession,file:java.io.File):Response{
-    val size=file.length();val range=session.headers["range"]
-    val match=range?.let{Regex("bytes=(\\d*)-(\\d*)").matchEntire(it)}
-    var start=0L;var end=size-1
-    if(match!=null){
-      val first=match.groupValues[1];val last=match.groupValues[2]
-      if(first.isBlank()){val suffix=last.toLongOrNull()?:0;start=(size-suffix).coerceAtLeast(0)}else{start=first.toLongOrNull()?:size;end=last.toLongOrNull()?.coerceAtMost(size-1)?:size-1}
-      if(start>=size||end<start)return newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE,"text/plain","").also{it.addHeader("Content-Range","bytes */$size")}
+  private fun rangeResponse(contentRange:String):Response =
+    newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE,"text/plain","").also{
+      it.addHeader("Content-Range",contentRange);it.addHeader("Accept-Ranges","bytes");it.addHeader("Cache-Control","no-store")
     }
-    val input=if(session.method==Method.HEAD)java.io.ByteArrayInputStream(ByteArray(0)) else file.inputStream().apply{var remaining=start;while(remaining>0){val n=skip(remaining);if(n<=0)break;remaining-=n}}
-    return newFixedLengthResponse(if(match==null)Response.Status.OK else Response.Status.PARTIAL_CONTENT,"audio/mpeg",input,end-start+1).also{
-      it.addHeader("Accept-Ranges","bytes");if(match!=null)it.addHeader("Content-Range","bytes $start-$end/$size")
+  private fun localResponse(session:IHTTPSession,file:java.io.File):Pair<Response,MusicMediaOutcome>?{
+    if(!file.isFile)return null
+    val size=file.length()
+    if(size<=0)return null
+    val ranges=musicByteRanges(session.headers["range"])
+    if(ranges?.all{it.unsatisfiable(size)}==true)return rangeResponse("bytes */$size") to MusicMediaOutcome.RANGE_UNSATISFIABLE
+    val single=ranges?.singleOrNull()
+    val bounds=single?.bounds(size)
+    val start=bounds?.first?:0L;val end=bounds?.second?:size-1
+    val head=session.method==Method.HEAD
+    val input=if(head)java.io.ByteArrayInputStream(ByteArray(0)) else file.inputStream().apply{
+      try{
+        var remaining=start
+        while(remaining>0){val n=skip(remaining);if(n<=0)throw IOException("本地音频范围不可读");remaining-=n}
+      }catch(e:IOException){close();throw e}
     }
+    val response=newFixedLengthResponse(if(bounds==null)Response.Status.OK else Response.Status.PARTIAL_CONTENT,"audio/mpeg",input,end-start+1).also{
+      it.addHeader("Accept-Ranges","bytes");it.addHeader("Cache-Control","no-store")
+      if(bounds!=null)it.addHeader("Content-Range","bytes $start-$end/$size")
+    }
+    return response to if(head)MusicMediaOutcome.HEAD else MusicMediaOutcome.AUDIO
   }
   companion object{
     @Volatile private var instance:MusicGateway?=null

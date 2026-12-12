@@ -7,7 +7,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import java.util.concurrent.atomic.AtomicLong
 
 enum class MusicPlaybackStage { REQUEST, RESOLVE_QUEUE, RESOLVE, ACCOUNT, SOURCE, SEARCH, JS_QUEUE, JS_RUN, JS_PREPARE, JS_RESULT, HTTP_DNS, HTTP_CONNECT, HTTP_TLS, HTTP_HEADERS, HTTP_BODY, CONNECT }
-enum class MusicPlaybackOutcome { START, OK, ERROR, TIMEOUT, CANCELLED, CACHE_HIT, LOCAL_HIT, RETRY, COOLDOWN }
+enum class MusicPlaybackOutcome { START, OK, ERROR, TIMEOUT, CANCELLED, CACHE_HIT, LOCAL_HIT, RETRY, COOLDOWN, RANGE_UNSATISFIABLE, HEAD_RESPONSE }
 
 private class MusicTraceState {
   val request = next.incrementAndGet()

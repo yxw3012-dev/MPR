@@ -28,6 +28,10 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
   @Synchronized fun ensureCurrent(ticket: Ticket) {
     if (selected !== ticket) throw CancellationException("已切换歌曲")
   }
+  @Synchronized fun ifCurrent(ticket: Ticket, block: () -> Unit): Boolean {
+    if(selected !== ticket)return false
+    block();return true
+  }
   @Synchronized fun remaining(ticket: Ticket, budget: Long): Long {
     ensureCurrent(ticket)
     // A reopened failed URL shares its original deadline. Seeking an already connected song

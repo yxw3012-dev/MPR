@@ -283,7 +283,23 @@ class OnlineMusicRepository(val context: Context) {
     val cover=s("img","pic","cover","picUrl","pic_url","artwork","albumPic").let{if(it.startsWith("//"))"https:$it" else it}
     return OnlineSong(platform,id,s("name","title"),s("singer","artist"),s("albumName","album"),cover,secs,raw)
   }
-  internal fun resolutionSnapshot() = resolutionState.snapshot({ options.value }, { sources.value }, { platformAccountRevision.value })
+  /** Opaque persistent epoch, unrelated to credentials. Rotate before publishing account changes. */
+  private fun audioCacheEpoch():String? =
+    prefs.getString("audio_cache_scope_v2",null)?.takeIf{it.isNotBlank()}
+      ?: UUID.randomUUID().toString().takeIf{prefs.edit().putString("audio_cache_scope_v2",it).commit()}
+  private fun rotateAudioCacheEpoch() {
+    check(prefs.edit().putString("audio_cache_scope_v2",UUID.randomUUID().toString()).commit()){"无法更新音乐缓存范围"}
+  }
+  internal fun resolutionSnapshot() = resolutionState.snapshot({ options.value }, { sources.value }, { platformAccountRevision.value }) {
+    audioCacheEpoch()?.let{MusicAudioCacheScope(it,mutableConfiguration.value.revision,options.value.quality,options.value.lockedSource.isNotBlank())}
+  }
+  internal fun ifPlaybackContextCurrent(snapshot:MusicResolutionSnapshot,ticket:MusicPlaybackRequests.Ticket?,publish:()->Unit):Boolean {
+    var accepted=false
+    resolutionState.ifCurrent(snapshot.revision) {
+      if(ticket==null){publish();accepted=true} else accepted=playbackRequests.ifCurrent(ticket,publish)
+    }
+    return accepted
+  }
   internal suspend fun <T> usingResolution(snapshot: MusicResolutionSnapshot, block: suspend () -> T): T = resolutionState.using(snapshot, block)
   internal suspend fun <T> usingPlaybackAlternatives(song:OnlineSong,snapshot:MusicResolutionSnapshot,playback:Boolean,trace:MusicPlaybackTrace?=null,block:suspend()->T):T {
     if(!musicAlternativesAllowed(song,playback,snapshot.options.lockedSource)){
@@ -528,8 +544,9 @@ class OnlineMusicRepository(val context: Context) {
     platformLists.invalidatePlatform(platform)
     lock.withLock {
       val updated=if(account==null)accounts.value-platform else accounts.value+(platform to account)
-      save("accounts",updated)
       resolutionState.change {
+        rotateAudioCacheEpoch()
+        save("accounts",updated)
         check(prefs.edit().putString("cookie.$platform",cookie).putString("account.$platform",label).commit())
         accountLabels.value=accountLabels.value+(platform to label)
         accounts.value=updated
@@ -543,11 +560,13 @@ class OnlineMusicRepository(val context: Context) {
     lock.withLock {
       if (cookie(platform) != startedCookie) throw CancellationException("账号已切换")
       val previous = accounts.value[platform]
-      val identityChanged = !previous?.uid.isNullOrBlank() && previous.uid != account.uid
-      val validityChanged = previous?.verified != null && previous.verified != account.verified
+      val identityChanged = previous?.uid != account.uid
+      val validityChanged = previous?.verified != account.verified
       if (identityChanged) platformLists.invalidatePlatform(platform)
-      val updated=accounts.value+(platform to account);save("accounts",updated)
+      val updated=accounts.value+(platform to account)
       val publish={
+        if(identityChanged || validityChanged)rotateAudioCacheEpoch()
+        save("accounts",updated)
         accounts.value=updated
         if (identityChanged || validityChanged) platformAccountRevision.update { it + 1 }
         if(account.verified){val label="已验证 · ${account.nickname.ifBlank{musicPlatforms[platform].orEmpty()}}";check(prefs.edit().putString("account.$platform",label).commit());accountLabels.value=accountLabels.value+(platform to label)}
@@ -576,8 +595,10 @@ class OnlineMusicRepository(val context: Context) {
   suspend fun logout(platform:String)=withContext(Dispatchers.IO){
     platformLists.invalidatePlatform(platform)
     lock.withLock {
-      val updated=accounts.value-platform;save("accounts",updated)
+      val updated=accounts.value-platform
       resolutionState.change {
+        rotateAudioCacheEpoch()
+        save("accounts",updated)
         check(prefs.edit().remove("cookie.$platform").remove("account.$platform").commit())
         accountLabels.value=accountLabels.value+(platform to "")
         accounts.value=updated
@@ -593,10 +614,14 @@ class OnlineMusicRepository(val context: Context) {
     val list=(raw["list"] as? JsonArray).orEmpty().mapNotNull{normalize("wy",it as? JsonObject ?: return@mapNotNull null)}
     return MusicPage(list,(raw["allPage"]?.jsonPrimitive?.intOrNull ?: page)>page)
   }
-  fun localAudio(identity:String):File?{
-    val downloaded=org.koin.core.context.GlobalContext.get().get<app.infinity.mpvz.domain.download.AppDownloadManager>().downloads.value
-      .firstOrNull{it.entity.isAudio&&it.isPlayable&&(it.entity.sourceUrl==identity||it.entity.url==identity)}?.file
-    return downloaded ?: audioCache.find(identity,songs.value.firstOrNull{it.identity==identity}?.duration ?: 0)
+  internal fun downloadedAudio(identity:String):File?=
+    org.koin.core.context.GlobalContext.get().get<app.infinity.mpvz.domain.download.AppDownloadManager>().downloads.value
+      .firstOrNull{it.entity.isAudio&&it.isPlayable&&(it.entity.sourceUrl==identity||it.entity.url==identity)}?.file?.takeIf{it.isFile&&it.length()>0}
+  fun localAudio(identity:String):File?=localAudio(identity,resolutionSnapshot())
+  internal fun localAudio(identity:String,snapshot:MusicResolutionSnapshot):File?{
+    return musicLocalAudio({downloadedAudio(identity)}){
+      snapshot.audioCacheScope?.let{audioCache.find(it,identity,songs.value.firstOrNull{song->song.identity==identity}?.duration ?: 0)}
+    }
   }
   suspend fun clearCaches()=withContext(Dispatchers.IO){synchronized(pageCache){pageCache.clear()};audioCache.clear();MusicArtworkStore.clear(context);platformLists.clear();resolutionState.change { platformAccountRevision.update { it + 1 } }}
   companion object{
@@ -616,7 +641,11 @@ object OnlineMusic {
     return MusicGateway.get(context).url(uri,manualRetry=true)
   }
   fun gateway(context:Context,uri:String,forDownload:Boolean=false):String=if(uri.startsWith("lxmusic://")) {
-    val local=if(forDownload)null else get(context).localAudio(uri)
-    if(local!=null) { if(!forDownload)get(context).playbackRequests.select(uri);android.net.Uri.fromFile(local).toString() } else MusicGateway.get(context).url(uri,forDownload=forDownload)
+    // Explicit user downloads remain direct offline files. Automatic cache hits, however,
+    // must retain their gateway ticket/configuration until response publication.
+    val repo=get(context)
+    val downloaded=if(forDownload)null else repo.downloadedAudio(uri)
+    if(downloaded!=null){repo.playbackRequests.select(uri);android.net.Uri.fromFile(downloaded).toString()}
+    else MusicGateway.get(context).url(uri,forDownload=forDownload)
   } else uri
 }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.*
 /** Immutable inputs for one startup, shared by initial resolution and connection retries. */
 internal data class MusicResolutionSnapshot(
   val revision: Long, val options: MusicOptions, val sources: List<MusicSource>, val accountRevision: Long,
+  val audioCacheScope: MusicAudioCacheScope? = null,
 ) {
   fun failureKey(song: OnlineSong) = MusicPlaybackFailureKey(song.key, options, sources, accountRevision,revision)
 }
@@ -21,8 +22,9 @@ internal class MusicResolutionState(
   private var revision = 0L
   private val jobs = mutableSetOf<Job>()
   private val links = linkedMapOf<MusicLinkKey, Entry>()
-  @Synchronized fun snapshot(options: () -> MusicOptions, sources: () -> List<MusicSource>, account: () -> Long) =
-    MusicResolutionSnapshot(revision, options(), sources().toList(), account())
+  @Synchronized fun snapshot(options: () -> MusicOptions, sources: () -> List<MusicSource>, account: () -> Long,
+    audioCacheScope: () -> MusicAudioCacheScope? = { null }) =
+    MusicResolutionSnapshot(revision, options(), sources().toList(), account(), audioCacheScope())
 
   /** Publish all related state together; an old operation cannot commit after this point. */
   fun change(publish: () -> Unit = {}) {
