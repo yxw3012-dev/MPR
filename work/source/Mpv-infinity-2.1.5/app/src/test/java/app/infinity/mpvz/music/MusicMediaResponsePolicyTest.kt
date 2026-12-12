@@ -46,6 +46,7 @@ class MusicMediaResponsePolicyTest {
     val checked=inspectMusicMedia(call(response),5,request,false,180)
     checked.response.use {
       assertEquals(MusicMediaOutcome.RANGE_UNSATISFIABLE,checked.decision.outcome)
+      assertEquals(MusicPlaybackOutcome.RANGE_UNSATISFIABLE,checked.decision.traceOutcome)
       assertEquals("bytes */100",it.header("Content-Range"))
       assertFalse(checked.decision.verifiedAudio);assertFalse(checked.decision.canBuildEdl)
       assertEquals(0,checked.decision.prefixLimit)
@@ -60,6 +61,7 @@ class MusicMediaResponsePolicyTest {
       val checked=inspectMusicMedia(call(response(416,range,reported)),5,range,false,180)
       checked.response.use{
         assertEquals(MusicMediaOutcome.REJECTED,checked.decision.outcome)
+        assertEquals(MusicPlaybackOutcome.ERROR,checked.decision.traceOutcome)
         assertEquals(MusicMediaRejection.INVALID_RANGE,checked.decision.rejection)
         assertFalse(checked.decision.canBuildEdl)
         assertEquals(MusicConnectionRetry.NEXT_SOURCE,MusicConnectionPolicy(true,4,"",false).afterFailure("fixture",checked.decision.retryStatus,1))
@@ -73,6 +75,7 @@ class MusicMediaResponsePolicyTest {
     val checked=inspectMusicMedia(call(response(416,range,"bytes */8")),5,range,false,180)
     checked.response.use{
       assertEquals(MusicMediaOutcome.REJECTED,checked.decision.outcome)
+        assertEquals(MusicPlaybackOutcome.ERROR,checked.decision.traceOutcome)
       assertFalse(checked.decision.canBuildEdl)
       assertEquals(MusicConnectionRetry.STOP,MusicConnectionPolicy(true,4,"",false).afterFailure("fixture",checked.decision.retryStatus,1))
     }
@@ -109,6 +112,7 @@ class MusicMediaResponsePolicyTest {
       val checked=inspectMusicMedia(call(r),5,r.request.header("Range"),false,180)
       checked.response.use{
         assertEquals(MusicMediaOutcome.REJECTED,checked.decision.outcome)
+        assertEquals(MusicPlaybackOutcome.ERROR,checked.decision.traceOutcome)
         assertFalse(checked.decision.canBuildEdl)
       }
     }
@@ -118,6 +122,7 @@ class MusicMediaResponsePolicyTest {
     val result=inspectMusicMedia(call(head),5,null,true,180)
     result.response.use{
       assertEquals(MusicMediaOutcome.HEAD,result.decision.outcome)
+      assertEquals(MusicPlaybackOutcome.HEAD_RESPONSE,result.decision.traceOutcome)
       assertFalse(result.decision.verifiedAudio);assertFalse(result.decision.canBuildEdl)
     }
   }

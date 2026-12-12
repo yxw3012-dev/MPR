@@ -109,14 +109,26 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
         var failedStatus:Int?=null
         var failure:IOException?=null
         try {
-          val inspected=trace.measure(MusicPlaybackStage.CONNECT) {
+          val connectStarted=System.nanoTime()
+          trace.record(MusicPlaybackStage.CONNECT,MusicPlaybackOutcome.START,0)
+          val inspected=try {
             inspectMusicMedia(repo.sourcePlaybackClient(resolved,client).newCall(builder.build()),config.timeoutSeconds,
               session.headers["range"],session.method==Method.HEAD,song.duration)
+          }catch(e:Exception){
+            val outcome=when {
+              e is TimeoutCancellationException->MusicPlaybackOutcome.TIMEOUT
+              e is CancellationException->MusicPlaybackOutcome.CANCELLED
+              musicFailure(e)==MusicFailureKind.TIMEOUT->MusicPlaybackOutcome.TIMEOUT
+              else->MusicPlaybackOutcome.ERROR
+            }
+            trace.record(MusicPlaybackStage.CONNECT,outcome,System.nanoTime()-connectStarted)
+            throw e
           }
           val candidate=inspected.response
           val decision=inspected.decision
           upstream=candidate
           trace.connected(candidate.code)
+          trace.record(MusicPlaybackStage.CONNECT,decision.traceOutcome,System.nanoTime()-connectStarted)
           if(decision.outcome==MusicMediaOutcome.RANGE_UNSATISFIABLE){
             repo.ensureResolutionCurrent(snapshot);currentCoroutineContext().ensureActive()
             if(ticket!=null)repo.playbackRequests.ensureCurrent(ticket)
@@ -189,7 +201,7 @@ class MusicGateway private constructor(context:Context):NanoHTTPD("127.0.0.1",0)
       val response=if(length>=0)newFixedLengthResponse(status,mime,stream,length) else newChunkedResponse(status,mime,stream)
       for(name in listOf("Content-Range","Accept-Ranges","Content-Length","Last-Modified","ETag"))remote.header(name)?.let{response.addHeader(name,it)}
       response.addHeader("Cache-Control","no-store")
-      trace.record(MusicPlaybackStage.REQUEST,if(decision.verifiedAudio)MusicPlaybackOutcome.OK else MusicPlaybackOutcome.HEAD_RESPONSE)
+      trace.record(MusicPlaybackStage.REQUEST,decision.traceOutcome)
       upstream=null // Ownership transfers to the streaming response; startup cancellation cannot cut it off.
       return response
     } finally { upstream?.close() }

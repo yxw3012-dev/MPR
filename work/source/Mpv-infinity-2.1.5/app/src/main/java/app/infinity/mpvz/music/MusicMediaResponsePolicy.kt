@@ -59,6 +59,12 @@ internal data class MusicMediaDecision(
 ) {
   val verifiedAudio get()=outcome==MusicMediaOutcome.AUDIO
   val canBuildEdl get()=verifiedAudio
+  val traceOutcome get()=when(outcome){
+    MusicMediaOutcome.AUDIO->MusicPlaybackOutcome.OK
+    MusicMediaOutcome.HEAD->MusicPlaybackOutcome.HEAD_RESPONSE
+    MusicMediaOutcome.RANGE_UNSATISFIABLE->MusicPlaybackOutcome.RANGE_UNSATISFIABLE
+    MusicMediaOutcome.REJECTED->MusicPlaybackOutcome.ERROR
+  }
   val prefixLimit get()=if(!verifiedAudio)0 else if(startOfAudio)MusicAudioContentCheck.PREFIX_BYTES else 1
 }
 private fun rejected(reason:MusicMediaRejection,status:Int?=null)=MusicMediaDecision(MusicMediaOutcome.REJECTED,reason,status)
