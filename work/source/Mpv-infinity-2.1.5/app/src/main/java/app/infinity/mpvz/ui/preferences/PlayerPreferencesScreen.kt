@@ -112,7 +112,7 @@ object PlayerPreferencesScreen : Screen {
     }
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(id = R.string.pref_player),
@@ -149,9 +149,9 @@ object PlayerPreferencesScreen : Screen {
           // ── General ───────────────────────────────────────────────────────
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.pref_section_general),
+              title = stringResource(R.string.pref_section_general), englishTitle = "GENERAL",
               modifier = Modifier.settingsSearchTarget(R.string.pref_player),
-             index = 2)
+             index = 1)
           }
           item {
             PreferenceCard {
@@ -511,7 +511,7 @@ object PlayerPreferencesScreen : Screen {
           }
 
           // ── Seeking ───────────────────────────────────────────────────────
-          item { PreferenceSectionHeader(title = stringResource(R.string.pref_player_seeking_title), index = 3) }
+          item { PreferenceSectionHeader(title = stringResource(R.string.pref_player_seeking_title), englishTitle = "SEEKING", index = 2) }
           item {
             PreferenceCard {
               val showDoubleTapOvals by preferences.showDoubleTapOvals.collectAsState()
@@ -783,7 +783,7 @@ object PlayerPreferencesScreen : Screen {
           }
 
           // ── Display & Controls ────────────────────────────────────────────
-          item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_display_controls), index = 4) }
+          item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_display_controls), englishTitle = "DISPLAY & CONTROLS", index = 3) }
           item {
             PreferenceCard {
               val showControlsDrawer by preferences.showControlsDrawer.collectAsState()
@@ -885,7 +885,7 @@ object PlayerPreferencesScreen : Screen {
           }
 
           // ── Screenshots ─────────────────────────────────────────────────
-          item { PreferenceSectionHeader(title = stringResource(R.string.pref_screenshots_section), index = 5) }
+          item { PreferenceSectionHeader(title = stringResource(R.string.pref_screenshots_section), englishTitle = "SCREENSHOTS", index = 4) }
           item {
             PreferenceCard {
               val screenshotFormat by preferences.screenshotFormat.collectAsState()
@@ -1027,7 +1027,7 @@ object PlayerPreferencesScreen : Screen {
           }
 
           // ── Overlays ─────────────────────────────────────────────────────
-          item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_overlays), index = 6) }
+          item { PreferenceSectionHeader(title = stringResource(R.string.pref_section_overlays), englishTitle = "GESTURE & ACTION OVERLAYS", index = 5) }
           item {
             PreferenceCard {
               val showVolumeGestureOverlay by preferences.showVolumeGestureOverlay.collectAsState()

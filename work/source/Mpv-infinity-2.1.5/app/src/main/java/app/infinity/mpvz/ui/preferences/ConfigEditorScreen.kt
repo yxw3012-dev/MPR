@@ -179,7 +179,7 @@ data class ConfigEditorScreen(
       modifier = Modifier.fillMaxSize(),
     ) {
       // Fixed TopAppBar
-      TopAppBar(
+      MprSettingsTopBar(
         title = {
           Column {
             Text(

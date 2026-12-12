@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.SwitchDefaults
+import app.infinity.mpvz.BuildConfig
+import com.mediaspace.prototype.MprDesign
+import com.mediaspace.prototype.mprVisibleAccent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +46,7 @@ fun SwitchPreference(
       modifier
         .fillMaxWidth()
         .clickable(enabled = enabled) { onValueChange(!value) }
-        .padding(horizontal = 16.dp, vertical = 12.dp),
+        .padding(horizontal = MprDesign.s16, vertical = if(BuildConfig.MEDIA_SPACE_INTEGRATION) MprDesign.s16 else 12.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     if (icon != null) {
@@ -75,6 +79,7 @@ fun SwitchPreference(
       onCheckedChange = onValueChange,
       enabled = enabled,
       modifier = switchModifier,
+      colors = if(BuildConfig.MEDIA_SPACE_INTEGRATION) SwitchDefaults.colors(checkedTrackColor=mprVisibleAccent(), checkedThumbColor=androidx.compose.ui.graphics.Color.White) else SwitchDefaults.colors(),
     )
   }
 }

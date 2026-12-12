@@ -255,8 +255,8 @@ androidComponents {
 
       val channelVersionCode =
         if (variant.buildType == "preview") previewVersionCode else (output.versionCode.orNull ?: stableVersionCode)
-      output.versionCode.set(if (variant.buildType == "mediaSpace") 26000188 else channelVersionCode * 10 + (abiCodes[abi] ?: 0))
-      if (variant.buildType == "mediaSpace") output.versionName.set("1.60-music-failure")
+      output.versionCode.set(if (variant.buildType == "mediaSpace") 26000189 else channelVersionCode * 10 + (abiCodes[abi] ?: 0))
+      if (variant.buildType == "mediaSpace") output.versionName.set("1.61-settings-music")
     }
   }
 }

@@ -48,7 +48,7 @@ class ConnectedReadingRepository(private val activity:ComponentActivity):Reading
   override fun cancelImport(){vm.cancelImport()}
   override fun open(id:Int){state.value.books.getOrNull(id)?.takeIf{it.present}?.let{activity.startActivity(Intent(activity,ReadingActivity::class.java).putExtra("book",it.key))}}
   override fun refresh(){vm.refreshBooks()}
-  override fun settings(){activity.startActivity(Intent(activity,app.infinity.mpvz.MainActivity::class.java).putExtra("mediaspace_settings",true))}
+  override fun settings(){activity.startActivity(Intent(activity,app.infinity.mpvz.MainActivity::class.java).putExtra("mediaspace_settings",true).putExtra(com.mediaspace.prototype.MPR_SETTINGS_ORIGIN_EXTRA,com.mediaspace.prototype.MprModule.READING.name))}
   override fun clearError(){vm.message.value=null;mutable.update{it.copy(error=null)}}
 }
 

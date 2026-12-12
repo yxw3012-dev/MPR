@@ -103,26 +103,24 @@ import kotlin.math.roundToInt
       MusicPageMotion(MusicScene(screen,trail=trail),canBack=screen!="home"&&!search&&!menu&&dialog==null&&selectedBooks==null,onBack={back()}) { shown ->
         val shownSelection = selectedBooks.takeIf { shown.name == screen && !search }
         when {
-          shown.name=="home"->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(top=24.dp,bottom=32.dp)) {
+          shown.name=="home"->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)) {
             MediaHomeTitle("READ.","YOUR WORDS, YOUR SPACE.","01 / READING SPACE")
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / CURRENT READ");Spacer(Modifier.height(MprDesign.s16))
             if (state.books.isEmpty()) {
               SheetActionButton("导入第一本书", Modifier.fillMaxWidth(), primary = true, onClick = ::chooseLocalBooks)
               Spacer(Modifier.height(8.dp))
               MusicLabel("支持 PDF、EPUB 和 TXT", size = 12, line = 18, color = MusicVisual.secondary)
             } else {
-              MusicEyebrow("02 / CURRENT READ")
-              Spacer(Modifier.height(16.dp))
               ReadingBookStack(state, shownSelection, ::selectBook, ::startSelection)
             }
-            Spacer(Modifier.height(24.dp))
-            MusicEyebrow(if (state.books.isEmpty()) "02 / YOUR LIBRARY" else "03 / YOUR LIBRARY")
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-              MediaHomeEntry("我的书架", "按分类找书", Modifier.weight(1f)) { open("books") }
-              MediaHomeEntry("阅读进度", "在读与已读完", Modifier.weight(1f)) { open("progress") }
+            Spacer(Modifier.height(MprDesign.s32))
+            MusicEyebrow("03 / YOUR LIBRARY")
+            Spacer(Modifier.height(MprDesign.s16))
+            Row(horizontalArrangement = Arrangement.spacedBy(MprDesign.s24)) {
+              MediaHomeEntry("我的书架", "按分类找书", MprGlyph.BOOK, Modifier.weight(1f)) { open("books") }
+              MediaHomeEntry("阅读进度", "在读与已读完", MprGlyph.HISTORY, Modifier.weight(1f)) { open("progress") }
             }
-            MusicRule()
+            MediaHomeFullEntry("添加书籍",MprGlyph.PLUS){chooseLocalBooks()}
           }
           shown.name.startsWith("reader:")->if(backend==null)BookReader(shown.name.substringAfter(':').toIntOrNull()?:state.current,state){back()}else Spacer(Modifier.fillMaxSize())
           else->{

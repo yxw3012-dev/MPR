@@ -96,7 +96,7 @@ object DecoderPreferencesScreen : Screen {
     var anime4kExpanded by remember { mutableStateOf(false) }
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(R.string.pref_decoder),
@@ -132,9 +132,9 @@ object DecoderPreferencesScreen : Screen {
         ) {
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.pref_decoder),
+              title = stringResource(R.string.pref_decoder), englishTitle = "DECODER",
               modifier = Modifier.settingsSearchTarget(R.string.pref_decoder),
-             index = 2)
+             index = 1)
           }
 
           item {

@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 
 /** Black/grey straight seek bar; no continuously running animation. */
 @Composable internal fun MusicSeekBar(value:Float,onValueChange:(Float)->Unit,modifier:Modifier=Modifier) {
+  val accent=mprVisibleAccent()
   val update by rememberUpdatedState(onValueChange)
   var dragging by remember{mutableStateOf(false)}
   var pressed by remember{mutableStateOf(false)}
@@ -46,8 +47,8 @@ import androidx.compose.ui.unit.dp
       drawCircle(Color(0xFF777777),1.dp.toPx(),Offset(end,center))
     }
     if(activeEnd>start) {
-      drawLine(Color.Black,Offset(start,center),Offset(activeEnd,center),stroke,StrokeCap.Round)
+      drawLine(accent,Offset(start,center),Offset(activeEnd,center),stroke,StrokeCap.Round)
     }
-    drawLine(Color.Black,Offset(thumb,center-10.dp.toPx()),Offset(thumb,center+10.dp.toPx()),(4f+emphasis).dp.toPx(),StrokeCap.Round)
+    drawLine(accent,Offset(thumb,center-10.dp.toPx()),Offset(thumb,center+10.dp.toPx()),(4f+emphasis).dp.toPx(),StrokeCap.Round)
   }
 }

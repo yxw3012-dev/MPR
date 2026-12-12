@@ -81,13 +81,13 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
   Column(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().imePadding(),horizontalAlignment=Alignment.CenterHorizontally){
     Box(Modifier.widthIn(max=440.dp).fillMaxWidth().weight(1f)){
       MusicPageMotion(MusicScene(screen,trail=trail),canBack=screen!="home"&&!search&&!menu&&dialog==null&&viewer==null&&!selecting,onBack={back()}){shown->
-        if(shown.name=="home")Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(top=24.dp,bottom=32.dp)){
-          MediaHomeTitle("FRAMES.","YOUR MOMENTS, YOUR SPACE.","01 / VISUAL SPACE");Spacer(Modifier.height(16.dp));MusicEyebrow("02 / RECENT PHOTOS");Spacer(Modifier.height(16.dp))
+        if(shown.name=="home")Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)){
+          MediaHomeTitle("FRAMES.","YOUR MOMENTS, YOUR SPACE.","01 / VISUAL SPACE");Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / RECENT PHOTOS");Spacer(Modifier.height(MprDesign.s16))
           val photos=datedPhotos(state.items.filter{!catalog[it].video},catalog).map{it.id}
           RecentPhotoMosaic(photos.take(60),active&&!search&&!menu&&dialog==null&&viewer==null&&!selecting,onLongPress=::holdMedia,catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=selected){preview(it,photos)}
-          Spacer(Modifier.height(32.dp));MusicEyebrow("03 / PHOTO LIBRARY");Spacer(Modifier.height(8.dp))
-          Row(horizontalArrangement=Arrangement.spacedBy(24.dp)){MediaHomeEntry("所有照片","整理那些值得留下的片段",Modifier.weight(1f)){open("photos")};MediaHomeEntry("视频片段","让画面继续流动",Modifier.weight(1f)){open("clips")}}
-          MusicRule();Row(Modifier.fillMaxWidth().height(56.dp).quietClick{open("albums")},verticalAlignment=Alignment.CenterVertically){MusicLabel("浏览完整相册",size=13,line=24)};MusicRule()
+          Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("03 / PHOTO LIBRARY");Spacer(Modifier.height(MprDesign.s16))
+          Row(horizontalArrangement=Arrangement.spacedBy(MprDesign.s24)){MediaHomeEntry("所有照片","整理那些值得留下的片段",MprGlyph.PHOTOS,Modifier.weight(1f)){open("photos")};MediaHomeEntry("视频片段","让画面继续流动",MprGlyph.VIDEO,Modifier.weight(1f)){open("clips")}}
+          MediaHomeFullEntry("浏览完整相册",MprGlyph.ALBUM){open("albums")}
         }else{
           val shownAlbum=state.albums.firstOrNull{it.id==shown.name.substringAfter(':',"").toIntOrNull()}
           val inAlbum=shown.name.startsWith("album:")

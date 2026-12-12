@@ -22,10 +22,10 @@ import androidx.compose.ui.unit.dp
     Row(Modifier.fillMaxHeight()) {
       labels.forEachIndexed { index,label ->
         Box(Modifier.width(width).fillMaxHeight().semantics{selected=selectedIndex==index;role=Role.Tab}.quietClick{onSelect(index)},contentAlignment=Alignment.Center) {
-          MusicLabel(label,size=14,line=20,color=if(selectedIndex==index)MusicVisual.ink else MusicVisual.secondary)
+          MusicLabel(label,size=14,line=20,color=if(selectedIndex==index)mprReadableAccent() else MusicVisual.secondary)
         }
       }
     }
-    Box(Modifier.align(Alignment.BottomStart).offset(x=left).width(32.dp).height(2.dp).background(MusicVisual.ink))
+    Box(Modifier.align(Alignment.BottomStart).offset(x=left).width(32.dp).height(2.dp).background(mprVisibleAccent()))
   }
 }

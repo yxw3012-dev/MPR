@@ -12,6 +12,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +21,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Original useAnimations composition, controlled by the existing global playback state. */
-@Composable internal fun PlayPauseGlyph(playing:Boolean,modifier:Modifier) {
+@Composable internal fun PlayPauseGlyph(playing:Boolean,modifier:Modifier,tint:Color=Color.White) {
   val resources=LocalContext.current.resources
   val composition=remember(resources){PlayPauseComposition.get(resources)}
   // Source frame 0 is pause; source frame 8 is play. Mount at the correct endpoint.
@@ -35,6 +37,7 @@ import kotlin.math.roundToInt
     style=Paint.Style.STROKE;color=android.graphics.Color.WHITE;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND
   }}
   Canvas(modifier) {
+    paint.color=tint.toArgb()
     val frame=composition.firstFrame+progress.value*(composition.lastFrame-composition.firstFrame)
     val canvas=drawContext.canvas.nativeCanvas
     // Keep the existing 24-unit glyph slot, framing the source's centered 32-unit artboard.

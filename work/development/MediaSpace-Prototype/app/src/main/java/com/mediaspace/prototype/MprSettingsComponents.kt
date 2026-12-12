@@ -42,33 +42,28 @@ fun MprSettingsSearchPage(query:String,onQuery:(String)->Unit,onBack:()->Unit,co
 }
 
 @Composable
-fun MprSettingsHeading() {
+fun MprSettingsHeading(version: String = "") {
   val title = "SETTINGS."
-  val maxSize = 48
+  val maxSize = if(version.isBlank())48 else 56
   val letterSpacing = (-0.06).em
   val measurer = rememberTextMeasurer()
-  BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
-    val fullSize = measurer.measure(
-      title,
-      TextStyle(
-        fontFamily = MusicVisual.latin,
-        fontWeight = FontWeight(850),
-        fontSize = maxSize.sp,
-        letterSpacing = letterSpacing,
-      ),
-      softWrap = false,
-    ).size.width
-    val size = (maxSize * (constraints.maxWidth.toFloat() / fullSize.coerceAtLeast(1)).coerceAtMost(1f))
-      .toInt().coerceAtLeast(16)
-    MusicLabel(
-      title,
-      Modifier.semantics { heading() }.musicEntrance(startDelay = 100, fromLeft = true, stiffness = 320f),
-      size = size,
-      line = size + 8,
-      weight = 850,
-      color = MusicVisual.heading,
-      spacing = letterSpacing,
-      editorial = true,
-    )
+  Column(Modifier.fillMaxWidth().padding(horizontal = MprDesign.s24)) {
+    if(version.isNotBlank()) {
+      Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.End) {
+        MusicLabel(version,size=11,line=16,color=MusicVisual.caption,editorial=true)
+      }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val fullSize=measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(850),
+        fontSize=maxSize.sp,letterSpacing=letterSpacing),softWrap=false).size.width
+      val size=(maxSize*(constraints.maxWidth.toFloat()/fullSize.coerceAtLeast(1)).coerceAtMost(1f)).toInt().coerceAtLeast(16)
+      MusicLabel(title,Modifier.semantics{heading()},size=size,line=size+8,weight=850,
+        color=MusicVisual.heading,spacing=letterSpacing,editorial=true,accentPeriod=true)
+    }
+    if(version.isNotBlank()) {
+      Spacer(Modifier.height(MprDesign.s8))
+      MusicLabel("MAKE IT YOURS.",size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,
+        color=MusicVisual.caption,spacing=1.2.sp,editorial=true)
+    }
   }
 }

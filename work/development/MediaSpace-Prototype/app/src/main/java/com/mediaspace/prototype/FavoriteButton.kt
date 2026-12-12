@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -207,6 +208,7 @@ private data class FavoriteArtwork(val full:FavoriteSvg,val compact:FavoriteSvg,
     style=Paint.Style.STROKE;color=artwork.full.stroke;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND
   }}
   val fill=remember(artwork){Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.FILL;color=requireNotNull(artwork.filled.fill)}}
+  val accent=mprVisibleAccent().toArgb()
   Canvas(modifier) {
     // Interpolate original SVG coordinates so the 1.5dp stroke does not thin while shrinking.
     PathParser.interpolatePathDataNodes(nodes,artwork.full.nodes,artwork.compact.nodes,pose.compact)
@@ -219,9 +221,11 @@ private data class FavoriteArtwork(val full:FavoriteSvg,val compact:FavoriteSvg,
     path.transform(transform)
     val fillAmount=pose.fill.coerceIn(0f,1f)
     if(fillAmount>0f) {
+      fill.color=accent
       fill.alpha=(fillAmount*255f).toInt()
       drawContext.canvas.nativeCanvas.drawPath(path,fill)
     }
+    stroke.color=if(fillAmount>0f)accent else artwork.full.stroke
     stroke.strokeWidth=artwork.full.strokeWidth*unit
     drawContext.canvas.nativeCanvas.drawPath(path,stroke)
   }

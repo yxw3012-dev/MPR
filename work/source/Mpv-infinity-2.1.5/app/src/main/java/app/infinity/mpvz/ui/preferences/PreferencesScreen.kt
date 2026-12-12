@@ -66,6 +66,10 @@ import app.infinity.mpvz.ui.icons.Icons
 import app.infinity.mpvz.ui.utils.LocalBackStack
 import app.infinity.mpvz.ui.utils.LocalShowSettingsBackArrow
 import kotlinx.serialization.Serializable
+import app.infinity.mpvz.BuildConfig
+import com.mediaspace.prototype.*
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.unit.sp
 
 internal data class SettingsDestination(
   val title: String,
@@ -147,17 +151,19 @@ object PreferencesScreen : Screen {
       topBar = {
         Row(
           modifier = Modifier.fillMaxWidth().statusBarsPadding()
-            .padding(start = 8.dp, top = 4.dp, end = 24.dp, bottom = 8.dp),
+            .padding(start = MprDesign.s8, top = MprDesign.s4, end = MprDesign.s24, bottom = MprDesign.s8),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
             Icon(Icons.RoundedFilled.ArrowBack, stringResource(R.string.back))
           }
-          com.mediaspace.prototype.MprSettingsSearchEntry(
-            label = stringResource(R.string.settings_search_hint),
-            modifier = Modifier.weight(1f),
-          ) { backstack.add(SettingsSearchScreen) }
+          if (!BuildConfig.MEDIA_SPACE_INTEGRATION) {
+            com.mediaspace.prototype.MprSettingsSearchEntry(
+              label = stringResource(R.string.settings_search_hint),
+              modifier = Modifier.weight(1f),
+            ) { backstack.add(SettingsSearchScreen) }
+          }
         }
       },
     ) { padding ->
@@ -166,11 +172,11 @@ object PreferencesScreen : Screen {
           Modifier
             .fillMaxSize()
             .padding(padding),
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        contentPadding = PaddingValues(bottom = MprDesign.s32),
+        verticalArrangement = Arrangement.spacedBy(if(BuildConfig.MEDIA_SPACE_INTEGRATION) MprDesign.s32 else 4.dp),
       ) {
         item {
-          com.mediaspace.prototype.MprSettingsHeading()
+          com.mediaspace.prototype.MprSettingsHeading(if(BuildConfig.MEDIA_SPACE_INTEGRATION) BuildConfig.VERSION_NAME else "")
         }
 
         itemsIndexed(sections, key = { _, section -> section.title }) { index, section ->
@@ -192,6 +198,20 @@ object PreferencesScreen : Screen {
       SettingsDestination(title, summary, icon, screen)
     fun section(title: String, vararg entries: SettingsDestination) =
       SettingsSection(title, colorScheme.onSurfaceVariant, entries.toList())
+    if (BuildConfig.MEDIA_SPACE_INTEGRATION) return listOf(
+      section("MODULES", *moduleSettingsDestinations().toTypedArray()),
+      section("APPEARANCE",
+        entry("点缀色", "选择全局点缀色或自定义颜色", Icons.RoundedFilled.Palette, AccentPreferencesScreen),
+        entry(stringResource(R.string.pref_appearance_title), stringResource(R.string.pref_appearance_summary), Icons.RoundedFilled.Palette, AppearancePreferencesScreen)),
+      section("SYSTEM",
+        entry(stringResource(settingsAudioTitle), stringResource(settingsAudioSummary), Icons.RoundedFilled.VolumeUp, AudioPreferencesScreen),
+        entry("存储与安全", "播放器资源目录与存储设置", Icons.RoundedFilled.Folder, SettingsCategoryScreen(SettingsCategory.LIBRARY)),
+        entry("网络", "网络播放、P2P 与 yt-dlp", Icons.RoundedFilled.CloudDone, AdvancedSettingsScreen(AdvancedSettingsSection.NETWORK)),
+        entry("数据与缓存", "视频记录与播放器缓存", Icons.RoundedFilled.Memory, SettingsCategoryScreen(SettingsCategory.DATA)),
+        entry(stringResource(R.string.pref_about_title), "版本、原项目、修改说明与开源许可", Icons.RoundedFilled.Info, AboutScreen)),
+      section("ADVANCED",
+        entry("高级", "播放高级、诊断、实验与系统高级", Icons.RoundedFilled.Tune, SettingsCategoryScreen(SettingsCategory.ADVANCED))),
+    )
     return listOfNotNull(
       section("原生页面与播放器外观",
         entry(stringResource(R.string.pref_appearance_title), stringResource(R.string.pref_appearance_summary),
@@ -281,6 +301,15 @@ private fun SettingsSectionBlock(
   selectedScreen: Screen?,
   onItemClick: (SettingsDestination) -> Unit,
 ) {
+  if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
+    Column(Modifier.fillMaxWidth().padding(horizontal=MprDesign.s24)) {
+      MprSectionLabel("%02d / %s".format(index,section.title),Modifier.semantics{heading()})
+      Spacer(Modifier.height(MprDesign.s16))
+      if(section.title=="MODULES") MprModuleStrip(section.items,onItemClick)
+      else SettingsDestinationGroup(section,selectedScreen,onItemClick)
+    }
+    return
+  }
   Column(
     modifier =
       Modifier
@@ -320,6 +349,16 @@ internal fun SettingsDestinationGroup(
   modifier: Modifier = Modifier,
   compact: Boolean = false,
 ) {
+  if(BuildConfig.MEDIA_SPACE_INTEGRATION) {
+    Column(modifier.fillMaxWidth()) {
+      HorizontalDivider(thickness=MprDesign.ruleWidth,color=MprDesign.divider)
+      section.items.forEach { item ->
+        MprSettingsRow(item,selectedScreen==item.screen){onItemClick(item)}
+        HorizontalDivider(thickness=MprDesign.ruleWidth,color=MprDesign.divider)
+      }
+    }
+    return
+  }
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = RoundedCornerShape(12.dp),
@@ -415,5 +454,56 @@ private fun SettingsDestinationRow(
       modifier = Modifier.size(24.dp),
       tint = MaterialTheme.colorScheme.outline,
     )
+  }
+}
+
+@Composable
+private fun MprModuleStrip(items: List<SettingsDestination>, onItemClick:(SettingsDestination)->Unit) {
+  val origin=LocalMprSettingsOrigin.current
+  val modules=listOf(MprModule.MUSIC,MprModule.PHOTOS,MprModule.READING)
+  val glyphs=listOf(MprGlyph.MUSIC,MprGlyph.PHOTOS,MprGlyph.BOOK)
+  val english=listOf("MUSIC","PHOTOS","READING")
+  Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
+    items.forEachIndexed { index,item ->
+      val current=origin==modules[index]
+      val color=if(current) mprReadableAccent() else MprDesign.auxiliary
+      Column(Modifier.weight(1f).clickable { onItemClick(item) }.semantics { selected=current },
+        horizontalAlignment=Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(MprDesign.s16))
+        MprLineIcon(glyphs[index],Modifier.size(28.dp),if(current) mprVisibleAccent() else MprDesign.ink)
+        Spacer(Modifier.height(MprDesign.s8))
+        Text(item.title,style=MaterialTheme.typography.titleMedium,color=MprDesign.ink)
+        Text(english[index],fontSize=10.sp,letterSpacing=1.2.sp,color=color,maxLines=1)
+        Spacer(Modifier.height(MprDesign.s16))
+        Box(Modifier.fillMaxWidth().height(if(current) 2.dp else MprDesign.ruleWidth).background(if(current)mprVisibleAccent() else MprDesign.divider))
+      }
+    }
+  }
+}
+
+private fun mprSettingsGlyph(item: SettingsDestination): MprGlyph = when {
+  item.screen==AccentPreferencesScreen || item.screen==AppearancePreferencesScreen -> MprGlyph.PALETTE
+  item.screen==AudioPreferencesScreen -> MprGlyph.VOLUME
+  item.screen==AboutScreen -> MprGlyph.INFO
+  item.title.contains("账号") || item.title.contains("网络") || item.title.contains("音源") -> MprGlyph.CLOUD
+  item.title.contains("播放") || item.title.contains("视频") || item.title.contains("字幕") -> MprGlyph.VIDEO
+  item.title.contains("下载") -> MprGlyph.DOWNLOAD
+  item.title.contains("存储") || item.title.contains("缓存") || item.title.contains("备份") || item.title.contains("目录") -> MprGlyph.FOLDER
+  item.title.contains("私密") || item.title.contains("安全") -> MprGlyph.LOCK
+  item.title.contains("日志") || item.title.contains("诊断") || item.title.contains("能力") -> MprGlyph.INFO
+  else -> MprGlyph.TUNE
+}
+
+@Composable
+private fun MprSettingsRow(item:SettingsDestination,isSelected:Boolean,onClick:()->Unit) {
+  Row(Modifier.fillMaxWidth().heightIn(min=MprDesign.s48).clickable(onClick=onClick)
+    .padding(vertical=MprDesign.s16),verticalAlignment=Alignment.CenterVertically,
+    horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
+    MprLineIcon(mprSettingsGlyph(item),Modifier.size(24.dp),if(isSelected)mprVisibleAccent() else MprDesign.ink)
+    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)) {
+      Text(item.title,style=MaterialTheme.typography.titleMedium,color=MprDesign.ink)
+      if(item.summary.isNotBlank())Text(item.summary,style=MaterialTheme.typography.bodySmall,color=MprDesign.auxiliary)
+    }
+    Icon(Icons.RoundedFilled.ChevronRight,contentDescription=null,modifier=Modifier.size(20.dp),tint=MprDesign.secondary)
   }
 }

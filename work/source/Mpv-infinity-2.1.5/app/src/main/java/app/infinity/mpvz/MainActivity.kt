@@ -191,7 +191,10 @@ class MainActivity : AppCompatActivity() {
       PermissionUtils.handleMediaAccessResult(result.resultCode)
     }
 
+  private var mprSettingsOrigin by mutableStateOf<com.mediaspace.prototype.MprModule?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
+    mprSettingsOrigin = com.mediaspace.prototype.MprModule.fromSource(intent.getStringExtra(com.mediaspace.prototype.MPR_SETTINGS_ORIGIN_EXTRA))
     super.onCreate(savedInstanceState)
     openDownloadsFromIntent = intent.getBooleanExtra(EXTRA_OPEN_DOWNLOADS, false)
 
@@ -323,7 +326,9 @@ class MainActivity : AppCompatActivity() {
         MpvInfinityTheme(transitionState = themeTransitionState, showCustomThemeBackdrop = !BuildConfig.MEDIA_SPACE_INTEGRATION) {
           Surface(modifier = Modifier.fillMaxSize()) {
             if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
-              app.infinity.mpvz.ui.theme.MprSettingsTheme { Navigator() }
+              app.infinity.mpvz.ui.theme.MprSettingsTheme {
+                androidx.compose.runtime.CompositionLocalProvider(com.mediaspace.prototype.LocalMprSettingsOrigin provides mprSettingsOrigin) { Navigator() }
+              }
             } else { Navigator() }
           }
           if (showRendererBuildNotice) {
@@ -475,6 +480,7 @@ class MainActivity : AppCompatActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    mprSettingsOrigin = com.mediaspace.prototype.MprModule.fromSource(intent.getStringExtra(com.mediaspace.prototype.MPR_SETTINGS_ORIGIN_EXTRA))
     if (intent.getBooleanExtra(EXTRA_OPEN_DOWNLOADS, false)) {
       openDownloadsFromIntent = true
     }

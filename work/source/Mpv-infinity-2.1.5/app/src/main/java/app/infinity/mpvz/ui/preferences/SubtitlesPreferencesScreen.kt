@@ -158,7 +158,7 @@ object SubtitlesPreferencesScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(R.string.pref_subtitles),
@@ -302,9 +302,9 @@ object SubtitlesPreferencesScreen : Screen {
           // === GENERAL SECTION ===
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.general),
+              title = stringResource(R.string.general), englishTitle = "GENERAL",
               modifier = Modifier.settingsSearchTarget(R.string.pref_subtitles),
-             index = 2)
+             index = 1)
           }
 
           item {
@@ -413,7 +413,7 @@ object SubtitlesPreferencesScreen : Screen {
 
           // === FONT SECTION ===
           item {
-            PreferenceSectionHeader(title = stringResource(R.string.pref_section_subtitle_fonts), index = 3)
+            PreferenceSectionHeader(title = stringResource(R.string.pref_section_subtitle_fonts), englishTitle = "FONTS", index = 2)
           }
 
           item {
@@ -545,9 +545,9 @@ object SubtitlesPreferencesScreen : Screen {
           // === ONLINE SUBTITLE SECTION ===
           item {
             PreferenceSectionHeader(
-              title = stringResource(R.string.pref_section_subtitle_search),
+              title = stringResource(R.string.pref_section_subtitle_search), englishTitle = "SUBTITLE SEARCH",
               modifier = Modifier.settingsSearchTarget(R.string.pref_subtitle_search_title),
-             index = 4)
+             index = 3)
           }
 
           item {

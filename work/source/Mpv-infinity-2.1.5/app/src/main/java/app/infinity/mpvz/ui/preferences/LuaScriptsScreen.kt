@@ -163,7 +163,7 @@ object LuaScriptsScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text =

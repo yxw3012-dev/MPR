@@ -83,7 +83,7 @@ object MpvConfOwnershipScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text = stringResource(R.string.pref_mpv_conf_overrides_title),

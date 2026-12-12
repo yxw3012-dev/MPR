@@ -19,6 +19,8 @@ import app.infinity.mpvz.ui.theme.MpvInfinityTheme
 import app.infinity.mpvz.ui.player.MediaPlaybackService
 import app.infinity.mpvz.ui.player.PlayerActivity
 import com.mediaspace.prototype.MediaSpaceConnectedApp
+import com.mediaspace.prototype.MPR_SETTINGS_ORIGIN_EXTRA
+import com.mediaspace.prototype.MprModule
 
 class MediaSpaceActivity : AppCompatActivity() {
   private var readingBackend:ConnectedReadingRepository?=null
@@ -70,7 +72,7 @@ class MediaSpaceActivity : AppCompatActivity() {
       catch(_:RuntimeException){playerLaunchPending=false;android.widget.Toast.makeText(this,"视频打开失败，请检查文件访问权限",android.widget.Toast.LENGTH_SHORT).show()}
     }}
     gallery.privateLauncher={startActivity(Intent(this,GalleryPrivateActivity::class.java))}
-    gallery.settingsLauncher={startActivity(Intent(this,app.infinity.mpvz.MainActivity::class.java).putExtra("mediaspace_settings",true))}
+    gallery.settingsLauncher={startActivity(Intent(this,app.infinity.mpvz.MainActivity::class.java).putExtra("mediaspace_settings",true).putExtra(MPR_SETTINGS_ORIGIN_EXTRA,MprModule.PHOTOS.name))}
     val online=checkNotNull(onlineBinding)
     if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))backend.onFrontendResumed()
     
@@ -78,7 +80,7 @@ class MediaSpaceActivity : AppCompatActivity() {
       var playlistShown by rememberSaveable { mutableStateOf(false) }
       Box(Modifier.fillMaxSize()) {
       MediaSpaceConnectedApp(backend,gallery=gallery,reading=reading,entranceReady=homepageEntranceReady,
-        onSettings={startActivity(Intent(this@MediaSpaceActivity,app.infinity.mpvz.MainActivity::class.java).putExtra("mediaspace_settings",true))},
+        onSettings={startActivity(Intent(this@MediaSpaceActivity,app.infinity.mpvz.MainActivity::class.java).putExtra("mediaspace_settings",true).putExtra(MPR_SETTINGS_ORIGIN_EXTRA,MprModule.MUSIC.name))},
         onFullPlayer={backend.prepareFullPlayer{track->
           if(playerLaunchPending||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@prepareFullPlayer
           playerLaunchPending=true

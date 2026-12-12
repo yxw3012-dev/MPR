@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** The original music demo remains available in the P84 target; this host never starts its timers. */
 @Composable fun MediaSpaceConnectedApp(backend: LocalAudioBackend, onSettings: () -> Unit, onFullPlayer: () -> Unit,online:OnlineBackend?=null,onPlaylist:()->Unit=onFullPlayer,gallery:GalleryBackend?=null,reading:ReadingBackend?=null,entranceReady:Boolean=true) {
+  ProvideMprDesign {
   MaterialTheme(colorScheme=lightColorScheme(primary=Color.Black,surface=Color.White)) {
     CompositionLocalProvider(LocalReadingBackend provides reading, LocalAppEntranceReady provides entranceReady){
     ConnectedGalleryRoot(gallery) {
@@ -36,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
     else MediaStateHost { MediaSpace { RealMusicModule(backend,onSettings,onFullPlayer,null,onPlaylist) } }
     }
     }
+  }
   }
 }
 private fun LocalAudioTrack.presentation(duration:Long=durationMs)=Song(title,artist,musicTime(duration/1000),R.drawable.ms_cover_empty,artworkPath,id)
@@ -114,23 +116,16 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
     Column(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().imePadding(),horizontalAlignment=Alignment.CenterHorizontally) {
       Box(Modifier.widthIn(max=440.dp).fillMaxWidth().weight(1f)) {
         if(shown.name=="home") {
-          Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(top=24.dp,bottom=32.dp)) {
-            MusicEyebrow("01 / SOUND SPACE");Spacer(Modifier.height(16.dp))
-            Box(Modifier.fillMaxWidth().height(80.dp).musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
-              MusicLabel("MUSIC.",size=80,line=80,weight=850,color=MusicVisual.heading,spacing=(-.095).em,opticalStart=true)
-            }
-            Spacer(Modifier.height(8.dp));Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){MusicHomeTagline()}
-            Spacer(Modifier.height(32.dp));MusicEyebrow("02 / NOW PLAYING");Spacer(Modifier.height(16.dp))
+          Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)) {
+            MediaHomeTitle("MUSIC.","YOUR SOUND, YOUR SPACE.","01 / SOUND SPACE")
+            Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / NOW PLAYING");Spacer(Modifier.height(MprDesign.s16))
             RealNowPlaying(state,backend){if(current!=null)onFullPlayer()}
-            Spacer(Modifier.height(32.dp));MusicEyebrow("03 / YOUR LIBRARY");Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement=Arrangement.spacedBy(24.dp)) {
-              Entry("音乐收藏","你喜欢的所有声音",R.drawable.ms_library_heart,Modifier.weight(1f)){navigate("liked")}
-              Entry("最近聆听","拾起暂停的旋律",R.drawable.ms_history,Modifier.weight(1f)){navigate("recent")}
+            Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("03 / YOUR LIBRARY");Spacer(Modifier.height(MprDesign.s16))
+            Row(horizontalArrangement=Arrangement.spacedBy(MprDesign.s24)) {
+              MediaHomeEntry("音乐收藏","你喜欢的所有声音",MprGlyph.HEART,Modifier.weight(1f)){navigate("liked")}
+              MediaHomeEntry("最近聆听","拾起暂停的旋律",MprGlyph.HISTORY,Modifier.weight(1f)){navigate("recent")}
             }
-            MusicRule(color=MusicVisual.entryDivider)
-            Row(Modifier.fillMaxWidth().height(64.dp).quietClick{if(online!=null){onlineEntry=null;navigate("online")}else notice="在线平台将在后续阶段接入"}.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-              MusicAsset(R.drawable.ms_online,Modifier.size(20.dp));Spacer(Modifier.width(12.dp));MusicLabel("在线音乐",size=13,line=20,weight=700,color=MusicVisual.heading)
-            };MusicRule(color=MusicVisual.entryDivider)
+            MediaHomeFullEntry("在线音乐",MprGlyph.CLOUD){if(online!=null){onlineEntry=null;navigate("online")}else notice="在线平台将在后续阶段接入"}
           }
           if(menu)Box(Modifier.fillMaxSize().quietClick{menu=false})
           MusicSearchMotion(search,query,{query=it},{menu=false;search=true},{search=false;query=""},{},

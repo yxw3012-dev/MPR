@@ -72,14 +72,14 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
   BoxWithConstraints(Modifier.fillMaxWidth()) {val available=with(density){(maxWidth-64.dp).toPx()};MusicPageHeading(word,subtitle,(64f*(available/width.coerceAtLeast(1)).coerceAtMost(1f)).toInt().coerceAtLeast(34),eyebrow=if(reading)"01 / READING SPACE" else "01 / VISUAL SPACE")}
 }
 @Composable internal fun MediaHomeTitle(word:String,tagline:String,eyebrow:String) {
-  MusicEyebrow(eyebrow);Spacer(Modifier.height(24.dp))
-  BoxWithConstraints(Modifier.fillMaxWidth().height(80.dp).musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
+  MusicEyebrow(eyebrow);Spacer(Modifier.height(MprDesign.s16))
+  BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=MprDesign.headingLine.dp).musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
     val measurer=rememberTextMeasurer();val density=androidx.compose.ui.platform.LocalDensity.current
-    val measured=measurer.measure(word,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(850),fontSize=80.sp,letterSpacing=(-.095).em),softWrap=false).size.width
-    val size=(80f*(with(density){maxWidth.toPx()}/measured.coerceAtLeast(1)).coerceAtMost(1f)).toInt()
-    MusicLabel(word,size=size,line=80,weight=850,color=MusicVisual.heading,spacing=(-.095).em,opticalStart=true)
+    val measured=listOf("MUSIC.","FRAMES.","READ.").maxOf { title -> measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(MprDesign.headingWeight),fontSize=MprDesign.headingSize.sp,letterSpacing=(-.095).em),softWrap=false).size.width }
+    val size=(MprDesign.headingSize.toFloat()*(with(density){maxWidth.toPx()}/measured.coerceAtLeast(1)).coerceAtMost(1f)).toInt()
+    MusicLabel(word,size=size,line=MprDesign.headingLine,weight=MprDesign.headingWeight,color=MusicVisual.heading,spacing=(-.095).em,opticalStart=true,accentPeriod=true)
   }
-  Spacer(Modifier.height(8.dp));Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){MusicLabel(tagline,size=11,line=16,weight=500,color=MusicVisual.subtitle,spacing=1.2.sp,editorial=true)}
+  Spacer(Modifier.height(MprDesign.s8));Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){MusicLabel(tagline,size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,color=MusicVisual.subtitle,spacing=1.2.sp,editorial=true)}
 }
 @Composable internal fun MediaTopBar(onBack:()->Unit,onSearch:()->Unit,onMenu:()->Unit,showMenu:Boolean=true) {
   Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp,end=8.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -88,8 +88,26 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
     if(showMenu)MusicAction(R.drawable.ms_menu,"菜单",Modifier.height(40.dp),visual=48.dp,onClick=onMenu)
   }
 }
-@Composable internal fun MediaHomeEntry(title:String,caption:String,modifier:Modifier=Modifier,onClick:()->Unit) {
-  Column(modifier.quietClick(onClick)) {MusicRule();Spacer(Modifier.height(12.dp));MusicLabel(title,size=13,line=20);Spacer(Modifier.height(4.dp));MusicLabel(caption,size=11,line=16,color=MusicVisual.caption);Spacer(Modifier.height(16.dp))}
+@Composable internal fun MediaHomeEntry(title:String,caption:String,glyph:MprGlyph,modifier:Modifier=Modifier,onClick:()->Unit) {
+  Column(modifier) {
+    MusicRule()
+    Row(Modifier.fillMaxWidth().quietClick(onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.Top,
+      horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)){
+      MprLineIcon(glyph,Modifier.size(20.dp))
+      Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)){
+        MusicLabel(title,size=13,line=20,weight=700,color=MusicVisual.heading,maxLines=2)
+        MusicLabel(caption,size=11,line=16,color=MusicVisual.caption,maxLines=2)
+      }
+    }
+  }
+}
+@Composable internal fun MediaHomeFullEntry(title:String,glyph:MprGlyph,onClick:()->Unit) {
+  MusicRule()
+  Row(Modifier.fillMaxWidth().quietClick(onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.CenterVertically,
+    horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)){
+    MprLineIcon(glyph,Modifier.size(20.dp));MusicLabel(title,size=13,line=20,weight=700,color=MusicVisual.heading)
+  }
+  MusicRule()
 }
 @Composable internal fun MediaImage(asset:Int,modifier:Modifier,label:String?=null,fit:Boolean=false) {
   if(asset>=0)Image(painterResource(asset),label,modifier,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)

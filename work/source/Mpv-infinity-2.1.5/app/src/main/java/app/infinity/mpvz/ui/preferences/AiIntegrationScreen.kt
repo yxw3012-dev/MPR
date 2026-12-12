@@ -219,7 +219,7 @@ object AiIntegrationScreen : Screen {
 
     Scaffold(
       topBar = {
-        TopAppBar(
+        MprSettingsTopBar(
           title = {
             Text(
               text =
@@ -255,11 +255,12 @@ object AiIntegrationScreen : Screen {
               .padding(padding)
               .then(settingsHighlight),
         ) {
-          item {
-            PreferenceSectionHeader(
-              title = stringResource(R.string.pref_ai_features_section),
+          var mprHeaderIndex = 0
+          val mprSection1 = ++mprHeaderIndex
+          item { PreferenceSectionHeader(
+              title = stringResource(R.string.pref_ai_features_section), englishTitle = "AI FEATURES",
               modifier = Modifier.settingsSearchTarget(R.string.pref_section_ai_title),
-             index = 2)
+             index = mprSection1)
           }
 
           item {
@@ -284,7 +285,8 @@ object AiIntegrationScreen : Screen {
           }
 
           if (enabled) {
-            item { PreferenceSectionHeader(title = stringResource(R.string.pref_ai_provider_section), index = 3) }
+            val mprSection2 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_ai_provider_section), englishTitle = "PROVIDER", index = mprSection2) }
 
             item {
               PreferenceCard {
@@ -368,11 +370,11 @@ val apiKeyInfo =
                 }
 
               if (apiKeyInfo != null) {
-                item {
-                  PreferenceSectionHeader(
-                    title = stringResource(R.string.pref_api_config_section),
+                val mprSection3 = ++mprHeaderIndex
+                item { PreferenceSectionHeader(
+                    title = stringResource(R.string.pref_api_config_section), englishTitle = "API CONFIGURATION",
                     modifier = Modifier.settingsSearchTarget(R.string.search_api_key_config_title),
-                   index = 4)
+                   index = mprSection3)
                 }
 
                 item {
@@ -503,11 +505,11 @@ val apiKeyInfo =
                   }
                 }
 
-                item {
-                  PreferenceSectionHeader(
-                    title = stringResource(R.string.pref_model_section),
+                val mprSection4 = ++mprHeaderIndex
+                item { PreferenceSectionHeader(
+                    title = stringResource(R.string.pref_model_section), englishTitle = "MODEL",
                     modifier = Modifier.settingsSearchTarget(R.string.search_ai_model_selection_title),
-                   index = 5)
+                   index = mprSection4)
                 }
 
                 item {
@@ -748,7 +750,8 @@ val apiKeyInfo =
                 }
               }
 
-            item { PreferenceSectionHeader(title = stringResource(R.string.pref_ai_features_subsection), index = 6) }
+            val mprSection5 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(title = stringResource(R.string.pref_ai_features_subsection), englishTitle = "FEATURES", index = mprSection5) }
 
             item {
               PreferenceCard {
@@ -796,11 +799,11 @@ val apiKeyInfo =
               }
             }
 
-            item {
-              PreferenceSectionHeader(
-                title = stringResource(R.string.pref_stt_section),
+            val mprSection6 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(
+                title = stringResource(R.string.pref_stt_section), englishTitle = "SPEECH-TO-TEXT [EXTREME EXPERIMENTAL]",
                 modifier = Modifier.settingsSearchTarget(R.string.search_stt_title),
-               index = 7)
+               index = mprSection6)
             }
 
               item {
@@ -956,11 +959,11 @@ val apiKeyInfo =
                 }
               }
 
-              item {
-                PreferenceSectionHeader(
-                  title = stringResource(R.string.pref_translation_section),
+              val mprSection7 = ++mprHeaderIndex
+              item { PreferenceSectionHeader(
+                  title = stringResource(R.string.pref_translation_section), englishTitle = "SUBTITLE TRANSLATION",
                   modifier = Modifier.settingsSearchTarget(R.string.pref_translation_section),
-                 index = 8)
+                 index = mprSection7)
               }
 
               item {
@@ -1061,11 +1064,11 @@ val apiKeyInfo =
                 }
               }
 
-            item {
-              PreferenceSectionHeader(
-                title = stringResource(R.string.pref_custom_prompt_section),
+            val mprSection8 = ++mprHeaderIndex
+            item { PreferenceSectionHeader(
+                title = stringResource(R.string.pref_custom_prompt_section), englishTitle = "CUSTOM PROMPT",
                 modifier = Modifier.settingsSearchTarget(R.string.search_custom_ai_prompts_title),
-               index = 9)
+               index = mprSection8)
             }
 
             item {
