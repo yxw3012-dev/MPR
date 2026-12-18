@@ -25,6 +25,9 @@ interface DownloadItemDao {
   @Query("SELECT * FROM download_items")
   suspend fun getAll(): List<DownloadItemEntity>
 
+  @Query("SELECT * FROM download_items WHERE isAudio = 1 AND (sourceUrl = :identity OR (sourceUrl IS NULL AND url = :identity)) ORDER BY id DESC")
+  suspend fun findAudioByIdentity(identity: String): List<DownloadItemEntity>
+
   @Query("SELECT * FROM download_items WHERE id = :id LIMIT 1")
   suspend fun findById(id: Long): DownloadItemEntity?
 

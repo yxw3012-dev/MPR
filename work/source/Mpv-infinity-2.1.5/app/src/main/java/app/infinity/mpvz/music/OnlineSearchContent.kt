@@ -68,6 +68,8 @@ import org.koin.core.context.GlobalContext
 @Composable fun OnlineSearchContent(vm:OnlineMusicViewModel,query:String,onHistory:(String)->Unit){
   val songs by vm.results.collectAsState();val loading by vm.loading.collectAsState();val busy by vm.working.collectAsState()
   val more by vm.hasMore.collectAsState();val favorites by vm.favoritePaths.collectAsState();val status by vm.repo.status.collectAsState();val history by vm.repo.history.collectAsState()
+  val favoriteAccounts by vm.repo.accounts.collectAsState()
+  val actionProgress by vm.actionProgress.collectAsState()
   val pending by vm.searchPending.collectAsState();val error by vm.searchError.collectAsState();val platform by vm.platform.collectAsState()
   val isLoading=loading||pending
   val visibleSongs=if(error!=null&&!isLoading)emptyList()else songs.filter{platform=="all"||it.platform==platform}
@@ -76,7 +78,7 @@ import org.koin.core.context.GlobalContext
   parts?.let{list->AlertDialog(onDismissRequest={vm.biliParts.value=null},title={Text("选择视频分集")},text={LazyColumn{items(list,key={it.key}){part->ListItem(headlineContent={Text(part.title,maxLines=2)},modifier=Modifier.clickable{vm.chooseBiliPart(part)})}}},confirmButton={TextButton(onClick={vm.biliParts.value=null}){Text("取消")}})}
   Column(Modifier.fillMaxSize()){
     Box(Modifier.fillMaxWidth().height(3.dp)){if(isLoading)LinearProgressIndicator(Modifier.fillMaxWidth())}
-    if(busy)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp);Text("正在处理…",Modifier.weight(1f).padding(start=12.dp));TextButton(onClick=vm::cancelAction){Text("取消")}}
+    if(busy)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp);Text(actionProgress.ifBlank { "正在处理…" },Modifier.weight(1f).padding(start=12.dp));TextButton(onClick=vm::cancelAction){Text("取消")}}
     if(status.isNotBlank())Text(status,Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=3,overflow=TextOverflow.Ellipsis)
     LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(bottom=bottom+24.dp)){
       if(query.isBlank()){
@@ -90,7 +92,7 @@ import org.koin.core.context.GlobalContext
           TextButton(onClick={vm.search(query)}){Text("重试")}
         }}
         else if(!isLoading&&visibleSongs.isEmpty())item(key="search-empty"){SearchEmptyState(true)}
-        items(visibleSongs,key={it.key}){song->OnlineSongRow(song,song.identity in favorites,!busy&&!isLoading,{vm.play(song)},{vm.favorite(song)},{vm.download(song)},searchStyle=true)}
+        items(visibleSongs,key={it.key}){song->OnlineSongRow(song,vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favorites,!busy&&!isLoading,{vm.play(song)},{vm.favorite(song)},{vm.download(song)},searchStyle=true)}
         if(more&&error==null)item{TextButton(enabled=!isLoading,onClick={vm.search(query,true)},modifier=Modifier.fillMaxWidth()){Text(if(isLoading)"加载中…" else "加载更多")}}
       }
     }

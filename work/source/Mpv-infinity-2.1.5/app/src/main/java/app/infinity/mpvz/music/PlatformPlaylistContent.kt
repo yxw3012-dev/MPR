@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
   val observed by (store?.state ?: empty).collectAsState()
   val state = if (accessError != null) observed.copy(loading = false, error = accessError) else observed
   val busy by vm.working.collectAsState(); val favorites by vm.favoritePaths.collectAsState(); val message by vm.message.collectAsState()
+  val favoriteAccounts by vm.repo.accounts.collectAsState()
   val actionProgress by vm.actionProgress.collectAsState()
   val collectionPage = section in setOf("my", "sub", "albums", "artists", "new", "recommend")
   val metadata = remember { LibraryMetadata.get(vm.repo.context) }; val layoutRevision by metadata.revision.collectAsState()
@@ -138,7 +139,7 @@ import kotlinx.coroutines.launch
         modifier = Modifier.weight(1f), contentPadding = PaddingValues(start = if (displayGrid) 16.dp else 0.dp, end = if (displayGrid) 16.dp else 0.dp, top = 12.dp, bottom = 32.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(if (displayGrid) 14.dp else 0.dp)) {
         items(songs, key = { "song:" + it.key }) { song ->
-          PlatformPlaylistSong(song, displayGrid, song.identity in favorites, selection.isSelected(song.key), selecting, !busy,
+          PlatformPlaylistSong(song, displayGrid, vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favorites, selection.isSelected(song.key), selecting, !busy,
             onClick = { if (selecting) toggle(song) else vm.play(song, songs) },
             onSelect = { if (!selection.isSelected(song.key)) toggle(song) }, onPlay = { vm.play(song, songs) },
             onFavorite = { vm.favorite(song) }, onDownload = { vm.download(song) })

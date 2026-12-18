@@ -17,12 +17,16 @@ import android.widget.Toast
 import app.infinity.mpvz.R
 import app.infinity.mpvz.database.dao.DownloadItemDao
 import app.infinity.mpvz.database.entities.DownloadItemEntity
+import app.infinity.mpvz.music.MusicDownloadOwnership
+import app.infinity.mpvz.music.OnlineMusic
+import app.infinity.mpvz.music.OnlineMusicRepository
 import app.infinity.mpvz.network.SharedHttpClient
 import app.infinity.mpvz.network.awaitResponse
 import app.infinity.mpvz.repository.subtitle.readBoundedSubtitleResponse
 import app.infinity.mpvz.utils.media.PlaybackSubtitleTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -112,31 +117,7 @@ class AppDownloadManager(
   ) {
     scope.launch {
       runCatching {
-        if (!directory.exists()) directory.mkdirs()
-        check(directory.isDirectory && directory.canWrite()) {
-          context.getString(R.string.downloads_location_invalid)
-        }
-        dao.insert(
-          DownloadItemEntity(
-            url = url,
-            dirPath = directory.absolutePath,
-            fileName = fileName,
-            // Auth headers ride along for the worker, encoded as simple lines.
-            stagingPath = encodeHeaders(headers),
-            status = AppDownloadStatus.QUEUED.name,
-            source = meta.source,
-            title = meta.title,
-            posterUrl = meta.posterUrl,
-            sourceUrl = meta.sourceUrl,
-            jellyfinServerId = meta.jellyfinServerId,
-            jellyfinItemId = meta.jellyfinItemId,
-            jellyfinSeriesName = meta.jellyfinSeriesName,
-            seasonNumber = meta.seasonNumber,
-            episodeNumber = meta.episodeNumber,
-            isAudio = meta.isAudio,
-          ),
-        )
-        DirectDownloadService.start(context)
+        enqueueVideoConfirmed(url, directory, fileName, meta, headers)
       }.onFailure { error ->
         Log.e(TAG, "Failed to enqueue download for $url", error)
         mainHandler.post {
@@ -148,6 +129,69 @@ class AppDownloadManager(
             ).show()
         }
       }
+    }
+  }
+
+  /** Complete only after directory validation, row insertion, and a successful service start request. */
+  suspend fun enqueueVideoConfirmed(
+    url: String,
+    directory: File,
+    fileName: String,
+    meta: DownloadMetadata,
+    headers: Map<String, String> = emptyMap(),
+    validate: () -> Unit = {},
+  ): Long = withContext(Dispatchers.IO) {
+    validate()
+    if (!directory.exists()) directory.mkdirs()
+    check(directory.isDirectory && directory.canWrite()) { context.getString(R.string.downloads_location_invalid) }
+    val entity = DownloadItemEntity(
+      url = url,
+      dirPath = directory.absolutePath,
+      fileName = fileName,
+      stagingPath = encodeHeaders(headers),
+      status = AppDownloadStatus.QUEUED.name,
+      source = meta.source,
+      title = meta.title,
+      posterUrl = meta.posterUrl,
+      sourceUrl = meta.sourceUrl,
+      jellyfinServerId = meta.jellyfinServerId,
+      jellyfinItemId = meta.jellyfinItemId,
+      jellyfinSeriesName = meta.jellyfinSeriesName,
+      seasonNumber = meta.seasonNumber,
+      episodeNumber = meta.episodeNumber,
+      isAudio = meta.isAudio,
+    )
+    validate()
+    val id = dao.insert(entity)
+    startQueued(entity.copy(id = id), validate)
+    id
+  }
+
+  suspend fun audioDownloads(identity: String): List<AppDownload> =
+    dao.findAudioByIdentity(identity).map(::AppDownload)
+
+  suspend fun retryAudioConfirmed(id: Long, validate: () -> Unit): Boolean = withContext(Dispatchers.IO) {
+    validate()
+    val previous = dao.findById(id)?.takeIf { it.isAudio && it.status == AppDownloadStatus.FAILED.name }
+      ?: return@withContext false
+    val queued = previous.copy(status = AppDownloadStatus.QUEUED.name, failureReason = null)
+    dao.update(queued)
+    startQueued(queued, validate)
+    true
+  }
+
+  private suspend fun startQueued(entity: DownloadItemEntity, validate: () -> Unit) {
+    try {
+      validate()
+      DirectDownloadService.start(context)
+    } catch (error: Exception) {
+      withContext(NonCancellable) {
+        dao.update(entity.copy(
+          status = AppDownloadStatus.FAILED.name,
+          failureReason = OnlineMusicRepository.safeMessage(error),
+        ))
+      }
+      throw error
     }
   }
 
@@ -210,6 +254,15 @@ class AppDownloadManager(
 
     val result =
       runCatching {
+        val scopedRepo = if (entity.isAudio && MusicDownloadOwnership.isScoped(entity.source)) OnlineMusic.get(context) else null
+        val accountRevision = scopedRepo?.platformAccountRevision?.value
+        fun requireDownloadAccount() {
+          if (scopedRepo != null) check(scopedRepo.platformAccountRevision.value == accountRevision &&
+            MusicDownloadOwnership.matchesCurrentAccount(scopedRepo, entity.source, entity.sourceUrl ?: entity.url)) {
+            "音乐账号已切换，请切回原账号后重试下载"
+          }
+        }
+        requireDownloadAccount()
         if (!directory.exists()) directory.mkdirs()
         var resumeFrom = if (partFile.isFile) partFile.length() else 0L
 
@@ -221,6 +274,7 @@ class AppDownloadManager(
         }
 
         httpClient.newCall(requestBuilder.build()).awaitResponse().use { response ->
+          requireDownloadAccount()
           var rangedTotal: Long? = null
           if (resumeFrom > 0 && response.code == 206) {
             val contentRange = response.header("Content-Range").orEmpty()
@@ -303,6 +357,7 @@ class AppDownloadManager(
           check(totalBytes <= 0L || completedBytes == totalBytes) {
             "Downloaded size mismatch: $completedBytes/$totalBytes bytes"
           }
+          requireDownloadAccount()
           check(partFile.renameTo(finalFile)) { "Could not finalize file in download folder" }
           totalBytes.takeIf { it > 0 } ?: finalFile.length()
         }

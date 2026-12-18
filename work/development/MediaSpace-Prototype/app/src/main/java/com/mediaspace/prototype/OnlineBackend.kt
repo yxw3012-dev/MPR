@@ -12,7 +12,10 @@ data class OnlineDownloadData(val id:Long,val trackId:String,val status:String,v
 data class OnlineSnapshot(val tracks:Map<String,OnlineTrackData> = emptyMap(),val entities:Map<String,OnlineEntityData> = emptyMap(),
   val pages:Map<String,OnlinePageData> = emptyMap(),val accounts:List<OnlineAccountData> = List(3){OnlineAccountData()},
   val sources:List<OnlineSourceData> = emptyList(),val fixedSource:String?=null,val favorites:Set<String> = emptySet(),
-  val savedEntities:Set<String> = emptySet(),val downloads:List<OnlineDownloadData> = emptyList(),val searchHistory:List<String> = emptyList(),val heartbeat:Set<Int> = emptySet(),val accountRevision:Long=0,val error:String?=null)
+  val savedEntities:Set<String> = emptySet(),val downloads:List<OnlineDownloadData> = emptyList(),val searchHistory:List<String> = emptyList(),val heartbeat:Set<Int> = emptySet(),val accountRevision:Long=0,val error:String?=null,
+  val activeTrackScopes:Set<String> = emptySet()){
+  fun allowsTrackScope(id:String)=activeTrackScopes.any(id::startsWith)
+}
 fun onlinePageKey(platform:Int,section:String,id:String="")="$platform|$section|$id"
 interface OnlineBackend {
   val state:StateFlow<OnlineSnapshot>

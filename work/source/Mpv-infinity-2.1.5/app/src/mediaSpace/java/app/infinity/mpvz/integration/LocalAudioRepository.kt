@@ -71,12 +71,13 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   private var connectedToSession=false
   var artworkRecovery:(suspend (String)->String?)?=null
   override suspend fun recoverArtwork(path:String):String?=artworkRecovery?.invoke(path)
-  private var favoritePaths=emptySet<String>()
+  internal var isOnlineTrackInScope:(String)->Boolean={false}
+  private fun availableToCurrentAccount(id:String)=!id.startsWith("online:")||isOnlineTrackInScope(id)
   private fun LocalAudioTrack.favoriteKey()=LocalAudioPolicy.favoriteKey(id,uri)
   private fun LocalAudioTrack.playbackArtworkUri()=artworkPath?.let{Uri.fromFile(File(it)).toString()}
   fun stageOnlineTracks(tracks:List<LocalAudioTrack>){
     val merged=(state.value.tracks.associateBy{it.id}+tracks.associateBy{it.id}).values.toList()
-    mutableState.update{it.copy(tracks=merged,favorites=merged.filter{track->track.favoriteKey() in favoritePaths}.map{track->track.id}.toSet())};save()
+    mutableState.update{it.copy(tracks=merged)};save()
     PlaybackSession.updateQueueArtwork(tracks.mapNotNull{track->track.playbackArtworkUri()?.let{track.id to it}}.toMap())
   }
   fun registerDownloaded(id:Long,file:File,title:String,artist:String,duration:Long,artwork:String?,album:String?){
@@ -149,10 +150,14 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
         else withContext(Dispatchers.Main){fail("无法保存本地音乐状态，请检查设备存储空间")}
       }
     }
-    scope.launch{playlists.observeAudioFavoritePaths().collect{paths->
-      favoritePaths=paths.toSet()
-      mutableState.update{old->old.copy(favorites=old.tracks.filter{it.favoriteKey() in favoritePaths}.map{it.id}.toSet())}
-    }}
+    scope.launch {
+      combine(playlists.observeAudioFavoritePaths(),state.map{it.tracks}.distinctUntilChanged()){paths,_->paths.toSet()}.collect{keys->
+        mutableState.update{old->
+          val ids=LocalAudioPolicy.favoriteTrackIds(old.tracks,keys)
+          if(old.favorites==ids)old else old.copy(favorites=ids)
+        }
+      }
+    }
     scope.launch{combine(PlaybackSession.state,PlaybackSession.queue,PlaybackSession.propBoolean["pause"]){s,q,p->Triple(s,q,p)}.collect{(session,queue,paused)->
       if(!connectedToSession&&PlaybackSession.isInitialized&&queue.currentItem?.stableId in state.value.tracks.map{it.id})connectedToSession=true
       if(connectedToSession){
@@ -310,7 +315,10 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     active.setPlaylistInfo(!item.stableId.contains(":mv:"))
     check(!requestAudioFocus||active.takeAudioOwnership()){ "暂时无法获取音频焦点，请稍后重试" }
   }
-  override fun play(id:String,queue:List<String>)=startPlayback(id,queue,0)
+  override fun play(id:String,queue:List<String>){
+    if(!availableToCurrentAccount(id)){fail("账号已切换，请重新打开当前列表");return}
+    startPlayback(id,queue.filter(::availableToCurrentAccount),0)
+  }
   private class MusicQueueExhausted: IllegalStateException()
   private fun startPlayback(id:String,queue:List<String>,resumePosition:Long,initiallyPaused:Boolean=false){
     PlaybackSession.cancelMusicFailureRecovery()
@@ -436,9 +444,14 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     if(!connectedToSession){val ids=state.value.queue;val index=ids.indexOf(state.value.currentId);ids.getOrNull((index+delta).coerceIn(0,(ids.size-1).coerceAtLeast(0)))?.let{play(it,ids)};return}
     if(delta<0)PlaybackSession.playPrevious() else PlaybackSession.playNext()
   }
-  override fun toggleFavorite(id:String){scope.launch{mutations.withLock{state.value.tracks.firstOrNull{it.id==id}?.let{track->
-    try{withContext(Dispatchers.IO){playlists.toggleFavorite(track.favoriteKey(),track.title,isAudio=true)}}catch(_:Exception){fail("收藏更新失败，请重试")}
-  }}}}
+  override fun toggleFavorite(id:String){scope.launch{mutations.withLock{
+    if(!availableToCurrentAccount(id)){fail("账号已切换，请重新打开当前列表");return@withLock}
+    val track=state.value.tracks.firstOrNull{it.id==id}
+    if(track==null){fail("歌曲信息暂未加载，请重新打开后再收藏");return@withLock}
+    try{withContext(Dispatchers.IO){playlists.toggleFavorite(track.favoriteKey(),track.title,isAudio=true)}}
+    catch(e:CancellationException){throw e}
+    catch(_:Exception){fail("收藏更新失败，请重试")}
+  }}}
   private fun applyMode(mode:LocalAudioMode){PlaybackSession.setRepeatMode(when(mode){LocalAudioMode.SINGLE->RepeatMode.ONE;LocalAudioMode.REPEAT_ALL->RepeatMode.ALL;else->RepeatMode.OFF});PlaybackSession.setShuffleEnabled(mode==LocalAudioMode.SHUFFLE)}
   override fun setMode(mode:LocalAudioMode){mutableState.update{it.copy(mode=mode)};if(connectedToSession)applyMode(mode);save()}
   override fun moveQueueItem(from:Int,to:Int){if(connectedToSession)PlaybackSession.moveQueueItem(from,to) else {

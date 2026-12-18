@@ -614,9 +614,20 @@ class OnlineMusicRepository(val context: Context) {
     val list=(raw["list"] as? JsonArray).orEmpty().mapNotNull{normalize("wy",it as? JsonObject ?: return@mapNotNull null)}
     return MusicPage(list,(raw["allPage"]?.jsonPrimitive?.intOrNull ?: page)>page)
   }
-  internal fun downloadedAudio(identity:String):File?=
-    org.koin.core.context.GlobalContext.get().get<app.infinity.mpvz.domain.download.AppDownloadManager>().downloads.value
-      .firstOrNull{it.entity.isAudio&&it.isPlayable&&(it.entity.sourceUrl==identity||it.entity.url==identity)}?.file?.takeIf{it.isFile&&it.length()>0}
+  internal fun downloadedAudio(identity:String):File? {
+    val scoped=app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION
+    val legacy=if(scoped)MusicDownloadOwnership.legacyTrackId(context,identity) else null
+    return org.koin.core.context.GlobalContext.get().get<app.infinity.mpvz.domain.download.AppDownloadManager>().downloads.value
+      .firstOrNull{download->
+        val row=download.entity
+        if(!row.isAudio||!download.isPlayable||(row.sourceUrl!=identity&&row.url!=identity))false
+        else if(MusicDownloadOwnership.isScoped(row.source))MusicDownloadOwnership.matchesCurrentAccount(this,row.source,identity)
+        else if(!scoped)true
+        else MusicDownloadOwnership.trackId(row.source,legacy)?.let{id->
+          MusicDownloadOwnership.matchesCurrentAccount(this,MusicDownloadOwnership.source(id),identity)
+        }==true
+      }?.file?.takeIf{it.isFile&&it.length()>0}
+  }
   fun localAudio(identity:String):File?=localAudio(identity,resolutionSnapshot())
   internal fun localAudio(identity:String,snapshot:MusicResolutionSnapshot):File?{
     return musicLocalAudio({downloadedAudio(identity)}){

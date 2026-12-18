@@ -1,12 +1,10 @@
 package app.infinity.mpvz.integration
 
-import java.security.MessageDigest
+import app.infinity.mpvz.music.MusicTrackScope
 
 internal object OnlineScopePolicy {
-  fun owner(uid:String?):String=MessageDigest.getInstance("SHA-256")
-    .digest((uid?.takeIf{it.isNotBlank()}?.let{"uid:$it"}?:"public").toByteArray(Charsets.UTF_8))
-    .joinToString(""){"%02x".format(it)}
-  fun prefix(platform:String,uid:String?)="online:$platform:${owner(uid)}:"
+  fun owner(uid:String?):String=MusicTrackScope.owner(uid)
+  fun prefix(platform:String,uid:String?)=MusicTrackScope.prefix(platform,uid)
   fun current(id:String,platform:String,uid:String?)=id.startsWith(prefix(platform,uid))
 }
 

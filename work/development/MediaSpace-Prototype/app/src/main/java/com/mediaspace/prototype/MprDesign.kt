@@ -120,7 +120,7 @@ object MprAccentStore {
 @Composable fun mprAccentForeground(): Color = Color(MprDesign.foreground(LocalMprAccent.current.toArgb()))
 
 /** All editorial entry glyphs use the same 24-unit canvas and rounded 1.6-unit stroke. */
-enum class MprGlyph { MUSIC, PHOTOS, BOOK, HEART, HISTORY, VIDEO, ALBUM, CLOUD, TUNE, PALETTE, VOLUME, FOLDER, LOCK, INFO, DOWNLOAD, PLUS }
+enum class MprGlyph { MUSIC, PHOTOS, BOOK, HEART, HISTORY, MUSIC_HISTORY, VIDEO, ALBUM, CLOUD, TUNE, PALETTE, VOLUME, FOLDER, LOCK, INFO, DOWNLOAD, PLUS }
 @Composable fun MprLineIcon(glyph: MprGlyph, modifier: Modifier = Modifier.size(24.dp), tint: Color = MprDesign.ink) {
   Canvas(modifier) {
     scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
@@ -139,6 +139,11 @@ enum class MprGlyph { MUSIC, PHOTOS, BOOK, HEART, HISTORY, VIDEO, ALBUM, CLOUD, 
         MprGlyph.BOOK -> { path(12f to 6f,7f to 4f,3f to 5f,3f to 19f,7f to 18f,12f to 20f,17f to 18f,21f to 19f,21f to 5f,17f to 4f,12f to 6f);line(12f,6f,12f,20f) }
         MprGlyph.HEART -> { val p=Path().apply{moveTo(12f,20f);cubicTo(9f,17f,2f,12f,3f,7f);cubicTo(4f,2f,10f,3f,12f,7f);cubicTo(14f,3f,20f,2f,21f,7f);cubicTo(22f,12f,15f,17f,12f,20f)};drawPath(p,tint,style=stroke) }
         MprGlyph.HISTORY -> { circle(12f,12f,8f);path(12f to 7f,12f to 12f,16f to 14f);path(3f to 5f,3f to 11f,9f to 11f) }
+        MprGlyph.MUSIC_HISTORY -> {
+          drawArc(tint, startAngle=210f, sweepAngle=310f, useCenter=false, topLeft=Offset(3.5f,3.5f), size=Size(17f,17f), style=stroke)
+          path(4.64f to 4.25f,4.64f to 7.75f,8.14f to 7.75f)
+          path(12f to 7.2f,12f to 12f,15.8f to 12f)
+        }
         MprGlyph.VIDEO -> { box(3f,5f,18f,14f);path(10f to 9f,15f to 12f,10f to 15f,close=true) }
         MprGlyph.ALBUM -> { box(5f,6f,16f,15f);path(3f to 17f,3f to 3f,18f to 3f);path(7f to 18f,12f to 12f,17f to 18f) }
         MprGlyph.CLOUD -> { val p=Path().apply{moveTo(6f,18f);cubicTo(0f,18f,1f,10f,6f,10f);cubicTo(7f,3f,17f,3f,18f,10f);cubicTo(24f,10f,24f,18f,18f,18f);close()};drawPath(p,tint,style=stroke) }

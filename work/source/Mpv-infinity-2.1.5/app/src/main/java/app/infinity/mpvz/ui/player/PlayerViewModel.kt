@@ -6262,9 +6262,12 @@ class PlayerViewModel : ViewModel(),
     if(_repeatMode.value==RepeatMode.ALL || _shuffleEnabled.value&&_repeatMode.value==RepeatMode.ONE)
       applyAudioPlaybackMode(app.infinity.mpvz.music.AudioPlaybackMode.from(_repeatMode.value,_shuffleEnabled.value))
   }
-  fun cycleAudioPlaybackMode(){
+  fun cycleAudioPlaybackMode(){showToast(cycleAudioPlaybackModeForControl())}
+
+  internal fun cycleAudioPlaybackModeForControl():String{
     val next=app.infinity.mpvz.music.AudioPlaybackMode.from(_repeatMode.value,_shuffleEnabled.value).next()
-    applyAudioPlaybackMode(next);showToast(next.label)
+    applyAudioPlaybackMode(next)
+    return next.label
   }
 
   fun cycleRepeatMode() {

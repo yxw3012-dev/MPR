@@ -105,7 +105,10 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   fun rowsFor(route:String):List<LocalAudioTrack> {
     val ids=when(route){"liked"->state.tracks.filter{it.id in state.favorites}.map{it.id};"recent"->state.history;"songlist"->musicPlaylists.firstOrNull{it.id==selectedPlaylist}?.trackIds.orEmpty();else->state.imports}
     if(route=="liked"&&favoriteTab !in listOf(0,4))return emptyList()
-    val tracks=ids.filter{!it.startsWith("online:")||connected?.snapshot?.tracks?.containsKey(it)==true}.mapNotNull(tracksById::get).filter{query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)}
+    val onlineSnapshot=connected?.snapshot
+    val tracks=ids.filter{id->
+      !id.startsWith("online:") || (if(route=="liked") onlineSnapshot?.allowsTrackScope(id)==true else onlineSnapshot?.tracks?.containsKey(id)==true)
+    }.mapNotNull(tracksById::get).filter{query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)}
     val visible=if(route=="liked")tracks.filter{it.id.contains(":mv:")==(favoriteTab==4)}else tracks
     return when(sort){1->visible.sortedBy{it.title.lowercase()};2->visible.sortedBy{it.artist.lowercase()};else->visible}
   }
@@ -123,7 +126,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("03 / YOUR LIBRARY");Spacer(Modifier.height(MprDesign.s16))
             Row(horizontalArrangement=Arrangement.spacedBy(MprDesign.s24)) {
               MediaHomeEntry("音乐收藏","你喜欢的所有声音",MprGlyph.HEART,Modifier.weight(1f)){navigate("liked")}
-              MediaHomeEntry("最近聆听","拾起暂停的旋律",MprGlyph.HISTORY,Modifier.weight(1f)){navigate("recent")}
+              MediaHomeEntry("最近聆听","拾起暂停的旋律",MprGlyph.MUSIC_HISTORY,Modifier.weight(1f)){navigate("recent")}
             }
             MediaHomeFullEntry("在线音乐",MprGlyph.CLOUD){if(online!=null){onlineEntry=null;navigate("online")}else notice="在线平台将在后续阶段接入"}
           }

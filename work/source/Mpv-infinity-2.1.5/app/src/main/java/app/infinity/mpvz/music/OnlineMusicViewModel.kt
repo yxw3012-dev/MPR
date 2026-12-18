@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.infinity.mpvz.BuildConfig
 import app.infinity.mpvz.database.repository.PlaylistRepository
 import app.infinity.mpvz.ui.player.*
 import kotlinx.coroutines.*
@@ -57,22 +58,43 @@ class OnlineMusicViewModel(application:Application):AndroidViewModel(application
       catch(e:CancellationException){throw e}catch(e:Exception){message.value=OnlineMusicRepository.safeMessage(e)}finally{if(generation==requestGeneration)loading.value=false}}
   }
   fun cancelAction(){action?.cancel()}
-  fun favorite(song:OnlineSong){viewModelScope.launch {try{repo.rememberSong(song);favorites.toggleFavorite(song.identity,song.title,isAudio=true)}catch(e:Exception){message.value=OnlineMusicRepository.safeMessage(e)}}}
-  fun addFavorites(items:List<OnlineSong>)=perform{
-    val chosen=items.distinctBy{it.key};var added=0;var existing=0;var failed=0
-    withContext(Dispatchers.IO){
-      repo.rememberSongs(chosen)
-      val playlist=favorites.getOrCreateFavoritesPlaylist(true)
-      val paths=favorites.getPlaylistItems(playlist.id).mapTo(HashSet()){it.filePath}
-      val pending=chosen.filter{it.identity !in paths};existing=chosen.size-pending.size
-      for(batch in pending.chunked(100)){
-        ensureActive();actionProgress.value="正在加入我喜欢 ${added+existing}/${chosen.size}"
-        try{favorites.addItemsToPlaylist(playlist.id,batch.map{it.identity to it.title});added+=batch.size}
-        catch(e:CancellationException){throw e}catch(_:Exception){failed+=batch.size}
-        yield()
-      }
+  internal fun favoriteKey(song:OnlineSong,uid:String?=repo.accounts.value[song.platform]?.uid):String =
+    if(BuildConfig.MEDIA_SPACE_INTEGRATION) MusicTrackScope.trackId(song.platform,uid,song.kind,song.id) else song.identity
+
+  fun favorite(song:OnlineSong){
+    val key=favoriteKey(song)
+    viewModelScope.launch{
+      try{
+        repo.rememberSong(song)
+        check(key==favoriteKey(song)){"账号已变化，请重新打开列表"}
+        val added=withContext(Dispatchers.IO){favorites.toggleFavorite(key,song.title,isAudio=true)}
+        message.value=if(added)"已加入我喜欢" else "已取消喜欢"
+      }catch(e:CancellationException){throw e}
+      catch(e:Exception){message.value=OnlineMusicRepository.safeMessage(e)}
     }
-    "已加入 $added 首，已收藏 $existing 首"+if(failed>0)"，失败 $failed 首" else ""
+  }
+  fun addFavorites(items:List<OnlineSong>){
+    val captured=repo.accounts.value
+    val chosen=items.distinctBy{it.key}.map{song->song to favoriteKey(song,captured[song.platform]?.uid)}
+    perform{
+      var added=0;var existing=0;var failed=0
+      withContext(Dispatchers.IO){
+        repo.rememberSongs(chosen.map{it.first})
+        check(chosen.all{(song,key)->favoriteKey(song)==key}){"账号已变化，请重新打开列表"}
+        val playlist=favorites.getOrCreateFavoritesPlaylist(true)
+        val paths=favorites.getPlaylistItems(playlist.id).mapTo(HashSet()){it.filePath}
+        val pending=chosen.filter{it.second !in paths};existing=chosen.size-pending.size
+        for(batch in pending.chunked(100)){
+          ensureActive()
+          check(batch.all{(song,key)->favoriteKey(song)==key}){"账号已变化，请重新打开列表"}
+          actionProgress.value="正在加入我喜欢 ${added+existing}/${chosen.size}"
+          try{favorites.addItemsToPlaylist(playlist.id,batch.map{(song,key)->key to song.title});added+=batch.size}
+          catch(e:CancellationException){throw e}catch(_:Exception){failed+=batch.size}
+          yield()
+        }
+      }
+      "已加入 $added 首，已收藏 $existing 首"+if(failed>0)"，失败 $failed 首" else ""
+    }
   }
   fun play(song:OnlineSong,list:List<OnlineSong> = results.value){
     if(song.platform=="bili"&&!song.id.contains(':')){chooseBili(song,false);return}
@@ -83,7 +105,8 @@ class OnlineMusicViewModel(application:Application):AndroidViewModel(application
     repo.stagePlaybackSongs(queue)
     // The existing gateway resolves the selected song after the player opens.
     // It shares the short-lived URL cache and deduplicates simultaneous HEAD/GET work.
-    val items=queue.map{PlaybackItem.fromUri(uri=it.identity,title=it.title,artist=it.artist,mimeType="audio/*",artworkUri=it.cover.takeIf{v->v.startsWith("http")},durationSeconds=it.duration.takeIf{v->v>0})}
+    val captured=repo.accounts.value
+    val items=queue.map{PlaybackItem.fromUri(uri=it.identity,stableId=if(BuildConfig.MEDIA_SPACE_INTEGRATION)favoriteKey(it,captured[it.platform]?.uid)else null,title=it.title,artist=it.artist,mimeType="audio/*",artworkUri=it.cover.takeIf{v->v.startsWith("http")},durationSeconds=it.duration.takeIf{v->v>0})}
     val index=queue.indexOfFirst{it.key==song.key}.coerceAtLeast(0)
     val token=PreparedPlaybackLaunchStore.stage(items=items,currentIndex=index,isExplicitQueue=true)
     val app=getApplication<Application>()
@@ -93,5 +116,15 @@ class OnlineMusicViewModel(application:Application):AndroidViewModel(application
       putExtra("playlist_index",index);putExtra("launch_source","music_library");putExtra("media_library_audio",true);putExtra("is_audio",true);putExtra("title",song.title)
     });"已交给播放器"
   }
-  fun download(song:OnlineSong){if(song.platform=="bili"&&!song.id.contains(':')){chooseBili(song,true);return};perform{MusicUserActions.download(getApplication(),song)}}
+  fun download(song: OnlineSong) {
+    if (song.platform == "bili" && !song.id.contains(':')) {
+      chooseBili(song, true)
+      return
+    }
+    val trackId = MusicTrackScope.trackId(song.platform, repo.accounts.value[song.platform]?.uid, song.kind, song.id)
+    perform {
+      actionProgress.value = "正在准备下载…"
+      MusicUserActions.download(getApplication(), song, expectedTrackId = trackId)
+    }
+  }
 }

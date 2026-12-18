@@ -71,6 +71,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -95,6 +96,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -135,7 +137,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -144,6 +149,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
@@ -618,6 +629,26 @@ fun AudioPlayerControls(
   val playbackState by PlaybackSession.state.collectAsStateWithLifecycle()
   val queueState by PlaybackSession.queue.collectAsStateWithLifecycle()
   val currentItem = playbackState.currentItem ?: queueState.currentItem
+  val currentTrackForFeedback by rememberUpdatedState(currentItem?.stableId)
+  var playerNotice by remember { mutableStateOf<PlayerControlNotice?>(null) }
+  var noticeSerial by remember { mutableLongStateOf(0L) }
+  var preparingDownload by remember { mutableStateOf(false) }
+  fun showPlayerNotice(anchor:PlayerControlAnchor,text:String,pending:Boolean=false,trackBound:Boolean=false,expectedTrack:String?=currentTrackForFeedback) {
+    if(trackBound&&expectedTrack!=currentTrackForFeedback)return
+    playerNotice=PlayerControlNotice(anchor,text,++noticeSerial,pending,trackBound,expectedTrack)
+  }
+  fun playerNoticeFor(anchor:PlayerControlAnchor):String? =
+    playerNotice?.takeIf{it.anchor==anchor&&(!it.trackBound||it.trackId==currentItem?.stableId)}?.text
+  LaunchedEffect(playerNotice?.serial) {
+    val shown=playerNotice?:return@LaunchedEffect
+    if(!shown.pending){
+      kotlinx.coroutines.delay(3000L)
+      if(playerNotice?.serial==shown.serial)playerNotice=null
+    }
+  }
+  LaunchedEffect(currentItem?.stableId) {
+    if(playerNotice?.let{it.trackBound&&it.trackId!=currentItem?.stableId}==true)playerNotice=null
+  }
   val activeBook by AudiobookPlayback.book.collectAsStateWithLifecycle()
   val audiobookChapters by AudiobookPlayback.chapters.collectAsStateWithLifecycle()
   val audiobook = activeBook?.takeIf { it.book.id == currentItem?.audiobook?.bookId }
@@ -1118,13 +1149,14 @@ fun AudioPlayerControls(
                 Modifier.combinedClickable(
                   interactionSource = remember { MutableInteractionSource() },
                   indication = null,
-                  onClick = { viewModel.toggleAudioVisualizer(); viewModel.showToast(if(showVisualizer) "已关闭可视化" else "已开启可视化") },
+                  onClick = { viewModel.toggleAudioVisualizer(); showPlayerNotice(PlayerControlAnchor.Cover,"已开启可视化") },
                   onLongClick = { onOpenSheet(Sheets.VisualizerStyle) },
                 )
               },
             ),
         contentAlignment = Alignment.Center,
       ) {
+        playerNoticeFor(PlayerControlAnchor.Cover)?.let { PlayerControlBubble(it) }
         val containerWidthPx = constraints.maxWidth.toFloat()
         val currentOffset = animatableOffsetX.value
 
@@ -1520,9 +1552,16 @@ fun AudioPlayerControls(
                 val newFavState = !isCurrentTrackFavorite
 
                 coroutineScope.launch {
-                  // Toggle local Room favorite state
-                  val saved = playlistRepository.toggleFavorite(filePath = path, fileName = displayTitle, isAudio = true)
-                  viewModel.showToast(if(saved) "已加入我喜欢" else "已取消喜欢")
+                  val track = currentItem?.stableId
+                  val saved = try {
+                    playlistRepository.toggleFavorite(filePath = path, fileName = displayTitle, isAudio = true)
+                  } catch(e:kotlinx.coroutines.CancellationException) {
+                    throw e
+                  } catch(_:Exception) {
+                    showPlayerNotice(PlayerControlAnchor.Favorite,"收藏更新失败，请重试",trackBound=true,expectedTrack=track)
+                    return@launch
+                  }
+                  showPlayerNotice(PlayerControlAnchor.Favorite,if(saved) "已加入我喜欢" else "已取消喜欢",trackBound=true,expectedTrack=track)
                   // Toggle Jellyfin server favorite status via API if playing from Jellyfin
                   if (server != null && !itemId.isNullOrBlank()) {
                     jellyfinFavoriteOverride = newFavState
@@ -1533,6 +1572,7 @@ fun AudioPlayerControls(
                 }
               },
               modifier = Modifier.size(40.dp),
+              feedback = playerNoticeFor(PlayerControlAnchor.Favorite),
             ) {
               Icon(
                 imageVector = if (isCurrentTrackFavorite) Icons.RoundedFilled.Favorite else Icons.RoundedFilled.FavoriteBorder,
@@ -1719,13 +1759,37 @@ fun AudioPlayerControls(
       }
     }
 
+    val downloadCurrentSong: () -> Unit = download@{
+      if(preparingDownload)return@download
+      val item=currentItem
+      val track=item?.stableId
+      preparingDownload=true
+      showPlayerNotice(PlayerControlAnchor.Download,"正在准备下载…",pending=true,trackBound=true,expectedTrack=track)
+      coroutineScope.launch {
+        try {
+          val result=app.infinity.mpvz.music.MusicUserActions.downloadCurrent(context,item?.originalUri,track)
+          if(playerNotice?.anchor==PlayerControlAnchor.Download)showPlayerNotice(PlayerControlAnchor.Download,result,trackBound=true,expectedTrack=track)
+        } catch(e:kotlinx.coroutines.CancellationException) {
+          if(playerNotice?.anchor==PlayerControlAnchor.Download&&playerNotice?.trackId==track)playerNotice=null
+          throw e
+        } catch(e:Exception) {
+          if(playerNotice?.anchor==PlayerControlAnchor.Download)showPlayerNotice(
+            PlayerControlAnchor.Download,app.infinity.mpvz.music.OnlineMusicRepository.safeMessage(e),trackBound=true,expectedTrack=track,
+          )
+        } finally {
+          preparingDownload=false
+        }
+      }
+    }
+
     val bottomActionRow = @Composable {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         ReactiveIconButton(
-          onClick = { onOpenSheet(Sheets.Equalizer);viewModel.showToast("均衡器") },
+          onClick = { onOpenSheet(Sheets.Equalizer);showPlayerNotice(PlayerControlAnchor.Equalizer,"均衡器") },
+          feedback = playerNoticeFor(PlayerControlAnchor.Equalizer),
           enabled = !audioFiltersConfigOwned,
           modifier =
             Modifier
@@ -1750,7 +1814,10 @@ fun AudioPlayerControls(
           ) {
             AudioActionStrip {
               if (isAudiobook) audiobookModeButtons() else {
-                ReactiveIconButton(onClick = viewModel::cycleAudioPlaybackMode, modifier = Modifier.size(40.dp)) {
+                ReactiveIconButton(
+                  onClick = { showPlayerNotice(PlayerControlAnchor.Mode,viewModel.cycleAudioPlaybackModeForControl()) },
+                  modifier = Modifier.size(40.dp), feedback = playerNoticeFor(PlayerControlAnchor.Mode),
+                ) {
                   Icon(imageVector = when {
                     shuffleEnabled -> Icons.RoundedFilled.Shuffle
                     repeatMode == RepeatMode.ONE -> Icons.RoundedFilled.RepeatOne
@@ -1764,7 +1831,8 @@ fun AudioPlayerControls(
 
               }
               ReactiveIconButton(
-                onClick = { viewModel.toggleAudioVisualizer(); viewModel.showToast(if(showVisualizer) "已关闭可视化" else "已开启可视化") },
+                onClick = { viewModel.toggleAudioVisualizer(); showPlayerNotice(PlayerControlAnchor.Visualizer,if(showVisualizer) "已关闭可视化" else "已开启可视化") },
+                feedback = playerNoticeFor(PlayerControlAnchor.Visualizer),
                 onLongClick = { onOpenSheet(Sheets.VisualizerStyle) },
                 modifier = Modifier.size(40.dp),
               ) {
@@ -1774,14 +1842,8 @@ fun AudioPlayerControls(
                   tint = if (showVisualizer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
-              ReactiveIconButton(onClick = {
-                val song = currentItem?.originalUri?.let { app.infinity.mpvz.music.OnlineMusic.get(context).find(it) }
-                if(song==null) viewModel.showToast("这是本地歌曲，无需下载") else coroutineScope.launch {
-                  try { viewModel.showToast(app.infinity.mpvz.music.MusicUserActions.download(context,song)) }
-                  catch(e:kotlinx.coroutines.CancellationException){throw e}
-                  catch(e:Exception){viewModel.showToast(app.infinity.mpvz.music.OnlineMusicRepository.safeMessage(e))}
-                }
-              }, modifier=Modifier.size(40.dp)) {
+              ReactiveIconButton(onClick=downloadCurrentSong,modifier=Modifier.size(40.dp),
+                feedback=playerNoticeFor(PlayerControlAnchor.Download)) {
                 Icon(Icons.RoundedFilled.Download, contentDescription="下载歌曲", tint=MaterialTheme.colorScheme.onSurfaceVariant)
               }
               ReactiveIconButton(
@@ -1792,9 +1854,10 @@ fun AudioPlayerControls(
                   } else {
                     audioPreferences.audioBackgroundPlayback.set(!backgroundPlaybackEnabled)
                   }
-                  viewModel.showToast(if(backgroundPlaybackEnabled) "已关闭后台播放" else "已开启后台播放")
+                  showPlayerNotice(PlayerControlAnchor.Background,if(backgroundPlaybackEnabled) "已关闭后台播放" else "已开启后台播放")
                 },
                 modifier = Modifier.size(40.dp),
+                feedback = playerNoticeFor(PlayerControlAnchor.Background),
               ) {
                 Icon(
                   imageVector = Icons.RoundedFilled.Headset,
@@ -1812,7 +1875,10 @@ fun AudioPlayerControls(
           ) {
             AudioActionStrip {
               if (isAudiobook) audiobookModeButtons() else {
-                ReactiveIconButton(onClick = viewModel::cycleAudioPlaybackMode, modifier = Modifier.size(40.dp)) {
+                ReactiveIconButton(
+                  onClick = { showPlayerNotice(PlayerControlAnchor.Mode,viewModel.cycleAudioPlaybackModeForControl()) },
+                  modifier = Modifier.size(40.dp), feedback = playerNoticeFor(PlayerControlAnchor.Mode),
+                ) {
                   Icon(imageVector = when {
                     shuffleEnabled -> Icons.RoundedFilled.Shuffle
                     repeatMode == RepeatMode.ONE -> Icons.RoundedFilled.RepeatOne
@@ -1826,7 +1892,8 @@ fun AudioPlayerControls(
 
               }
               ReactiveIconButton(
-                onClick = { viewModel.toggleAudioVisualizer(); viewModel.showToast(if(showVisualizer) "已关闭可视化" else "已开启可视化") },
+                onClick = { viewModel.toggleAudioVisualizer(); showPlayerNotice(PlayerControlAnchor.Visualizer,if(showVisualizer) "已关闭可视化" else "已开启可视化") },
+                feedback = playerNoticeFor(PlayerControlAnchor.Visualizer),
                 onLongClick = { onOpenSheet(Sheets.VisualizerStyle) },
                 modifier = Modifier.size(40.dp),
               ) {
@@ -1837,7 +1904,8 @@ fun AudioPlayerControls(
                 )
               }
               ReactiveIconButton(
-                onClick = { showInPlaceLyrics = !showInPlaceLyrics; viewModel.showToast(if(showInPlaceLyrics) "已显示歌词" else "已隐藏歌词") },
+                onClick = { showInPlaceLyrics = !showInPlaceLyrics; showPlayerNotice(PlayerControlAnchor.Lyrics,if(showInPlaceLyrics) "已显示歌词" else "已隐藏歌词") },
+                feedback = playerNoticeFor(PlayerControlAnchor.Lyrics),
                 modifier = Modifier.size(40.dp),
               ) {
                 Icon(
@@ -1846,14 +1914,8 @@ fun AudioPlayerControls(
                   tint = if (showInPlaceLyrics) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
-              ReactiveIconButton(onClick = {
-                val song = currentItem?.originalUri?.let { app.infinity.mpvz.music.OnlineMusic.get(context).find(it) }
-                if(song==null) viewModel.showToast("这是本地歌曲，无需下载") else coroutineScope.launch {
-                  try { viewModel.showToast(app.infinity.mpvz.music.MusicUserActions.download(context,song)) }
-                  catch(e:kotlinx.coroutines.CancellationException){throw e}
-                  catch(e:Exception){viewModel.showToast(app.infinity.mpvz.music.OnlineMusicRepository.safeMessage(e))}
-                }
-              }, modifier=Modifier.size(40.dp)) {
+              ReactiveIconButton(onClick=downloadCurrentSong,modifier=Modifier.size(40.dp),
+                feedback=playerNoticeFor(PlayerControlAnchor.Download)) {
                 Icon(Icons.RoundedFilled.Download, contentDescription="下载歌曲", tint=MaterialTheme.colorScheme.onSurfaceVariant)
               }
               ReactiveIconButton(
@@ -1864,9 +1926,10 @@ fun AudioPlayerControls(
                   } else {
                     audioPreferences.audioBackgroundPlayback.set(!backgroundPlaybackEnabled)
                   }
-                  viewModel.showToast(if(backgroundPlaybackEnabled) "已关闭后台播放" else "已开启后台播放")
+                  showPlayerNotice(PlayerControlAnchor.Background,if(backgroundPlaybackEnabled) "已关闭后台播放" else "已开启后台播放")
                 },
                 modifier = Modifier.size(40.dp),
+                feedback = playerNoticeFor(PlayerControlAnchor.Background),
               ) {
                 Icon(
                   imageVector = Icons.RoundedFilled.Headset,
@@ -1878,7 +1941,8 @@ fun AudioPlayerControls(
           }
           Spacer(modifier = Modifier.width(12.dp))
           ReactiveIconButton(
-            onClick = { onOpenSheet(if (isAudiobook) Sheets.Chapters else Sheets.Playlist);viewModel.showToast("当前播放列表") },
+            onClick = { onOpenSheet(if(isAudiobook) Sheets.Chapters else Sheets.Playlist);showPlayerNotice(PlayerControlAnchor.Queue,if(isAudiobook) "章节" else "当前播放列表") },
+            feedback = playerNoticeFor(PlayerControlAnchor.Queue),
             modifier =
               Modifier
                 .clip(
@@ -2439,6 +2503,61 @@ private fun formatSec(totalSeconds: Long): String {
   }
 }
 
+private enum class PlayerControlAnchor { Cover, Favorite, Equalizer, Mode, Visualizer, Lyrics, Download, Background, Queue }
+
+private data class PlayerControlNotice(
+  val anchor:PlayerControlAnchor,
+  val text:String,
+  val serial:Long,
+  val pending:Boolean,
+  val trackBound:Boolean,
+  val trackId:String?,
+)
+
+internal fun playerControlBubblePosition(anchor:IntRect,window:IntSize,content:IntSize,margin:Int,gap:Int):IntOffset {
+  val maxX=(window.width-content.width).coerceAtLeast(0)
+  val maxY=(window.height-content.height).coerceAtLeast(0)
+  val xInset=margin.coerceAtMost(maxX/2)
+  val yInset=margin.coerceAtMost(maxY/2)
+  val x=(anchor.left+(anchor.width-content.width)/2).coerceIn(xInset,maxX-xInset)
+  val above=anchor.top-content.height-gap
+  val y=(if(above>=yInset)above else anchor.bottom+gap).coerceIn(yInset,maxY-yInset)
+  return IntOffset(x,y)
+}
+
+@Composable
+private fun PlayerControlBubble(text:String){
+  val density=LocalDensity.current
+  val margin=with(density){8.dp.roundToPx()}
+  val gap=with(density){6.dp.roundToPx()}
+  val position=remember(margin,gap){
+    object:PopupPositionProvider{
+      override fun calculatePosition(anchorBounds:IntRect,windowSize:IntSize,layoutDirection:LayoutDirection,popupContentSize:IntSize):IntOffset =
+        playerControlBubblePosition(anchorBounds,windowSize,popupContentSize,margin,gap)
+    }
+  }
+  Popup(
+    popupPositionProvider=position,
+    properties=PopupProperties(focusable=false,dismissOnBackPress=false,dismissOnClickOutside=false),
+  ){
+    val appearance=remember{Animatable(0f)}
+    LaunchedEffect(Unit){appearance.animateTo(1f,tween(150))}
+    Surface(
+      shape=RoundedCornerShape(12.dp),
+      color=MaterialTheme.colorScheme.inverseSurface,
+      contentColor=MaterialTheme.colorScheme.inverseOnSurface,
+      shadowElevation=3.dp,
+      modifier=Modifier.widthIn(max=240.dp).graphicsLayer{
+        alpha=appearance.value
+        translationY=(1f-appearance.value)*4.dp.toPx()
+      }.semantics{liveRegion=LiveRegionMode.Polite},
+    ){
+      Text(text=text,style=MaterialTheme.typography.labelMedium,maxLines=3,overflow=TextOverflow.Ellipsis,
+        modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp))
+    }
+  }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReactiveIconButton(
@@ -2446,6 +2565,7 @@ private fun ReactiveIconButton(
   modifier: Modifier = Modifier,
   onLongClick: (() -> Unit)? = null,
   enabled: Boolean = true,
+  feedback: String? = null,
   content: @Composable () -> Unit,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
@@ -2484,6 +2604,7 @@ private fun ReactiveIconButton(
       contentAlignment = Alignment.Center,
     ) {
       content()
+      feedback?.let { PlayerControlBubble(it) }
     }
   } else {
     IconButton(
@@ -2500,6 +2621,7 @@ private fun ReactiveIconButton(
         },
     ) {
       content()
+      feedback?.let { PlayerControlBubble(it) }
     }
   }
 }

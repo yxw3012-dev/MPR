@@ -1,9 +1,17 @@
 package app.infinity.mpvz.integration
 
+import com.mediaspace.prototype.LocalAudioTrack
 import org.junit.Assert.*
 import org.junit.Test
 
 class LocalAudioPolicyTest {
+  @Test fun favoriteProjectionIncludesTracksThatArriveAfterTheSavedFavorite(){
+    val track=LocalAudioTrack("local:download:1","file:///storage/Music/a%20b.mp3","A","",0L)
+    val keys=setOf("/storage/Music/a b.mp3")
+    assertTrue(LocalAudioPolicy.favoriteTrackIds(emptyList(),keys).isEmpty())
+    assertEquals(setOf(track.id),LocalAudioPolicy.favoriteTrackIds(listOf(track),keys))
+    assertTrue(LocalAudioPolicy.favoriteTrackIds(listOf(track),emptySet()).isEmpty())
+  }
   @Test fun fullPlayerCanAttachWhileAudioIsStillLoading(){
     assertTrue(LocalAudioPolicy.canAttachFullPlayer(true,true,"LOADING","song","song",true))
     assertTrue(LocalAudioPolicy.canAttachFullPlayer(true,true,"READY","song",null,false))

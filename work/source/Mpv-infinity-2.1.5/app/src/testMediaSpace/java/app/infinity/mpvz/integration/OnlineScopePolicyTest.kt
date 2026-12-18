@@ -1,9 +1,21 @@
 package app.infinity.mpvz.integration
 
+import app.infinity.mpvz.music.MusicTrackScope
+import com.mediaspace.prototype.OnlineSnapshot
 import org.junit.Assert.*
 import org.junit.Test
 
 class OnlineScopePolicyTest {
+  @Test fun savedFavoriteDoesNotNeedTransientTracksButStillNeedsItsOwnAccount(){
+    val a=OnlineScopePolicy.prefix("wy","A")
+    val b=OnlineScopePolicy.prefix("wy","B")
+    val restored=OnlineSnapshot(activeTrackScopes=setOf(a))
+    assertTrue(restored.tracks.isEmpty())
+    assertEquals(a+"song:7",MusicTrackScope.trackId("wy","A","song","7"))
+    assertTrue(restored.allowsTrackScope(a+"song:7"))
+    assertFalse(restored.allowsTrackScope(b+"song:7"))
+    assertFalse(OnlineSnapshot().allowsTrackScope(a+"song:7"))
+  }
   @Test fun repeatedChecksReuseOwnerWithoutHashingTheUidAgain(){
     var calls=0;val cache=OnlineOwnerCache{uid->calls++;OnlineScopePolicy.owner(uid)}
     val owner=cache.owner(0,"100");repeat(1000){assertEquals(owner,cache.owner(0,"100"))};assertEquals(1,calls)

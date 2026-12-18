@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import app.infinity.mpvz.database.repository.PlaylistRepository
+import app.infinity.mpvz.domain.download.AppDownload
 import app.infinity.mpvz.domain.download.AppDownloadManager
 import app.infinity.mpvz.music.*
 import com.mediaspace.prototype.*
@@ -57,6 +58,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private val activeOwners=platforms.indices.associateWith{owner(it)}.toMutableMap()
   private val downloadOwners=mutableMapOf<String,String>()
   private val recordedDownloads=mutableSetOf<Long>()
+  private fun AppDownload.musicOwner()=MusicDownloadOwnership.trackId(entity.source,downloadOwners[entity.sourceUrl?:entity.url])
   private val pendingDownloads=mutableMapOf<Long,OnlineDownloadData>()
   private val pendingJobs=mutableMapOf<Long,Job>()
   private val artworkJobs=mutableMapOf<String,Job>()
@@ -95,6 +97,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     prefs.edit().putString("state",json.toString()).apply()
   }
   init {
+    audio.isOnlineTrackInScope=::visible
     audio.artworkRecovery={path->
       val track=audio.state.value.tracks.firstOrNull{it.artworkPath==path&&visible(it.id)}
       val song=track?.let{rawSongs[it.id]?:repo.find(it.uri)}
@@ -143,10 +146,10 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         audio.dropOnlineContext(oldPrefix)
         artworkJobs.keys.filter{it.startsWith(oldPrefix)}.forEach{id->artworkJobs.remove(id)?.cancel()}
         pendingDownloads.values.filter{it.trackId.startsWith(oldPrefix)}.map{it.id}.forEach{id->pendingJobs.remove(id)?.cancel();pendingDownloads.remove(id)}
-        downloads.downloads.value.filter{it.isActive&&downloadOwners[it.entity.sourceUrl?:it.entity.url]?.startsWith(oldPrefix)==true}.forEach{downloads.pause(it.id)}
+        downloads.downloads.value.filter{it.isActive&&it.musicOwner()?.startsWith(oldPrefix)==true}.forEach{downloads.pause(it.id)}
       }}
       if(contextChanged){pageJobs.values.forEach{it.cancel()};pageJobs.clear();stores.clear();searchJob?.cancel();searchGeneration++}
-      mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,
+      mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,activeTrackScopes=platforms.indices.map(::prefix).toSet(),
         accounts=platforms.take(3).map{p->accounts[p]?.let{OnlineAccountData(it.nickname,true,it.verified,MusicArtworkStore.cached(app,it.avatar)?.absolutePath)}?:OnlineAccountData()})}
       platforms.take(3).forEachIndexed{p,key->accounts[key]?.takeIf{it.avatar.isNotBlank()}?.let{account->
         val capturedOwner=owner(p)
@@ -165,16 +168,33 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     scope.launch{combine(repo.sources,repo.options){sources,options->sources to options}.collect{(sources,options)->
       mutable.update{it.copy(sources=sources.map{s->OnlineSourceData(s.id,s.name,s.version,s.digest,s.origin,s.enabled,runCatching{s.requireAuthorization()}.isSuccess,s.authorization?.permissions?.publicInternet==true,s.authorization?.permissions?.insecureHttp==true,s.status)},fixedSource=options.lockedSource.takeIf{it.isNotBlank()})}
     }}
-    scope.launch{playlists.observeAudioFavoritePaths().collect{paths->favoritePaths=paths.toSet();mutable.update{s->s.copy(favorites=s.tracks.keys.filter{it in favoritePaths}.toSet())}}}
-    scope.launch{downloads.downloads.collect{records->
-      val rows=records.filter{it.entity.isAudio&&downloadOwners[it.entity.sourceUrl?:it.entity.url]?.let(::visible)==true}
-      physicalDownloads=rows.map{d->OnlineDownloadData(d.id,downloadOwners[d.entity.sourceUrl?:d.entity.url]!!,d.status.name,d.entity.progress/100f,d.entity.failureReason)};publishDownloads()
-      rows.filter{it.isPlayable&&it.id !in recordedDownloads}.forEach{d->
-        val id=downloadOwners[d.entity.sourceUrl?:d.entity.url]!!;val song=rawSongs[id]
-        audio.registerDownloaded(d.id,d.file,song?.title?:d.displayTitle,song?.artist.orEmpty(),(song?.duration?:0)*1000L,mutable.value.tracks[id]?.artwork,song?.album)
-        recordedDownloads.add(d.id);persist()
+    scope.launch {
+      combine(playlists.observeAudioFavoritePaths(),repo.songs,repo.accounts){paths,songs,_->paths.toSet() to songs}.collect{(keys,songs)->
+        favoritePaths=keys
+        mutable.update{s->s.copy(favorites=s.tracks.keys.filter{it in keys}.toSet())}
+        // A favorite made in the native music screen can predate this screen's catalog.
+        // Rebuild only exact, currently scoped keys; never give a legacy bare URI to a signed-in account.
+        val known=audio.state.value.tracks.mapTo(HashSet()){it.id}
+        val missing=songs.filter{it.platform in platforms}.filter{song->val id=trackId(song);id in keys&&id !in known}
+        if(missing.isNotEmpty()) stage(missing,fetchArtwork=false)
       }
-    }}
+    }
+    scope.launch {
+      // Observe account changes too: restored rows need a new projection even if Room did not emit.
+      combine(downloads.downloads,repo.accounts){records,_->records}.collect{records->
+        val rows=records.mapNotNull{d->d.musicOwner()?.takeIf{d.entity.isAudio&&visible(it)}?.let{d to it}}
+        physicalDownloads=rows.map{(d,id)->OnlineDownloadData(d.id,id,d.status.name,d.entity.progress/100f,d.entity.failureReason)}
+        publishDownloads()
+        // The catalog entry and import history are saved together. Removing only the history
+        // deliberately leaves the catalog entry; do not re-add it on the next Room emission.
+        val registered=audio.state.value.tracks.mapTo(HashSet()){it.id}
+        rows.filter{(d,_)->d.isPlayable&&"local:download:${d.id}" !in registered}.forEach{(d,id)->
+          val song=rawSongs[id]?:repo.find(d.entity.sourceUrl?:d.entity.url)
+          audio.registerDownloaded(d.id,d.file,song?.title?:d.displayTitle,song?.artist.orEmpty(),(song?.duration?:0)*1000L,mutable.value.tracks[id]?.artwork,song?.album)
+          recordedDownloads.add(d.id);persist()
+        }
+      }
+    }
   }
   private suspend fun stage(songs:List<OnlineSong>,fetchArtwork:Boolean=true):List<String> {
     if(songs.isEmpty())return emptyList()
@@ -338,7 +358,10 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     mutable.update{it.copy(heartbeat=if(enabled)it.heartbeat+platform else it.heartbeat-platform)}
   }}
   override fun play(id:String,queue:List<String>){if(!visible(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};audio.play(id,queue.filter(::visible))}
-  override fun favorite(id:String){if(visible(id))audio.toggleFavorite(id)}
+  override fun favorite(id:String){
+    if(!visible(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return}
+    audio.toggleFavorite(id)
+  }
   override fun saveEntity(id:String){perform{
     require(visible(id)){"账号已变化，请重新打开列表"}
     require(id !in cloudEntities){"当前平台接口未提供云端取消收藏，未修改平台数据"}
@@ -372,18 +395,15 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     pendingJobs[ticket]=scope.launch{
       try {
         require(visible(id));val song=rawSongs[id]?:error("歌曲信息失效，请重新打开列表");require(song.kind!="mv"){"MV暂不支持添加到音乐下载"}
-        val previous=downloadOwners[song.identity]
-        require(previous==null||previous==id){"其他账号已有这首歌曲的下载记录，请先处理原任务"}
-        downloadOwners[song.identity]=id;persist();val message=MusicUserActions.download(app,song)
-        downloads.downloads.value.firstOrNull{it.entity.sourceUrl==song.identity&&it.isPlayable}?.let{record->audio.registerDownloaded(record.id,record.file,song.title,song.artist,song.duration*1000L,state.value.tracks[id]?.artwork,song.album)}
+        val message=MusicUserActions.download(app,song,expectedTrackId=id)
         pendingDownloads.remove(ticket);Toast.makeText(app,message,Toast.LENGTH_SHORT).show()
       }catch(e:CancellationException){pendingDownloads.remove(ticket);throw e}catch(e:Exception){pendingDownloads[ticket]=OnlineDownloadData(ticket,id,"FAILED",0f,safe(e));fail(e)}
       finally{pendingJobs.remove(ticket);publishDownloads()}
     }
   }}
   override fun transfer(id:Long,action:String){
-    if(id<0){val row=pendingDownloads[id]?:return;if(action=="retry"||action=="resume")download(listOf(row.trackId)) else{pendingJobs.remove(id)?.cancel();pendingDownloads.remove(id);publishDownloads()};return}
-    val record=downloads.downloads.value.firstOrNull{it.id==id}?:return
+    if(id<0){val row=pendingDownloads[id]?.takeIf{visible(it.trackId)}?:return;if(action=="retry"||action=="resume")download(listOf(row.trackId)) else{pendingJobs.remove(id)?.cancel();pendingDownloads.remove(id);publishDownloads()};return}
+    val record=downloads.downloads.value.firstOrNull{it.id==id&&it.entity.isAudio&&it.musicOwner()?.let(::visible)==true}?:return
     when(action){"pause"->downloads.pause(id);"resume"->downloads.resume(id);"retry"->downloads.retry(id);"remove"->downloads.remove(record,deleteFile=false);"cancel"->downloads.cancel(id)}
   }
   override fun login(platform:Int,web:Boolean,onResult:(Boolean)->Unit){loginLauncher?.invoke(platform,web,onResult)?:onResult(false)}
