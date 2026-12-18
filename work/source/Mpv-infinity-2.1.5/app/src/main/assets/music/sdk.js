@@ -19,7 +19,8 @@ module.exports.default = {
   // cancelFn: null,
   musicSearch(str, page, limit) {
     const musicSearchRequestObj = httpFetch(
-      `http://search.kuwo.cn/r.s?client=kt&all=${encodeURIComponent(str)}&pn=${page - 1}&rn=${limit}&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1`
+      `https://www.kuwo.cn/search/searchMusicBykeyWord?client=kt&all=${encodeURIComponent(str)}&pn=${page - 1}&rn=${limit}&vipver=1&show_copyright_off=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1`,
+      { accountCookie: false }
     )
     return musicSearchRequestObj.promise
   },
@@ -41,7 +42,8 @@ module.exports.default = {
       const types = []
       const _types = {}
 
-      const infoArr = typeof info.N_MINFO === 'string' ? info.N_MINFO.split(';') : []
+      const qualityInfo = info.N_MINFO ?? info.MINFO
+      const infoArr = typeof qualityInfo === 'string' ? qualityInfo.split(';') : []
       for (let info of infoArr) {
         info = info.match(this.regExps.mInfo)
         if (info) {
@@ -105,6 +107,8 @@ module.exports.default = {
     return result
   },
   async search(str, page = 1, limit = this.limit) {
+    // Keep requests small: larger pages from the web server can stall during body transfer.
+    limit = Math.min(10, Math.max(1, Number(limit) || 10))
     const { body: result, statusCode } = await this.musicSearch(str, page, limit)
     if (statusCode !== 200) throw new Error('酷我搜索请求失败（HTTP ' + statusCode + '）')
     if (!result || (!Array.isArray(result.abslist) && String(result.TOTAL) !== '0'))
@@ -1026,22 +1030,10 @@ module.exports.default = {
   allPage: 1,
 
   musicSearch(str, page, limit) {
-    // const searchRequest = eapiRequest('/api/cloudsearch/pc', {
-    //   s: str,
-    //   type: 1, // 1: 单曲, 10: 专辑, 100: 歌手, 1000: 歌单, 1002: 用户, 1004: MV, 1006: 歌词, 1009: 电台, 1014: 视频
-    //   limit,
-    //   total: page == 1,
-    //   offset: limit * (page - 1),
-    // })
-    const searchRequest = eapiRequest('/api/search/song/list/page', {
-        keyword: str,
-        needCorrect: '1',
-        channel: 'typing',
-        offset: limit * (page - 1),
-        scene: 'normal',
-        total: page == 1,
-        limit,
-    })
+    const searchRequest = httpFetch(
+      `https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(str)}&type=1&limit=${limit}&offset=${limit * (page - 1)}`,
+      { accountCookie: false }
+    )
     return searchRequest.promise.then(({ body, statusCode }) => {
       if (statusCode !== 200) throw new Error('网易云搜索请求失败（HTTP ' + statusCode + '）')
       return body
@@ -1988,7 +1980,7 @@ module.exports.default = {
   //   return list
   // },
 
-  musicSearch(str, page, limit) {
+  legacyMusicSearch(str, page, limit) {
     const time = Date.now().toString()
     const signData = createSignature(time, str)
     const searchRequest = httpFetch(
@@ -2010,6 +2002,29 @@ module.exports.default = {
       return body
     })
   },
+  async webMusicSearch(str, page, limit) {
+    const request = httpFetch(
+      `https://app.u.nf.migu.cn/pc/resource/song/item/search/v1.0?text=${encodeURIComponent(str)}&pageNo=${page}&pageSize=${limit}`,
+      { accountCookie: false, timeout: 8000 }
+    )
+    let response
+    try {
+      response = await request.promise
+    } catch (error) {
+      // No extra request on cancellation, access denial or rate limiting.
+      if (/取消|abort|cancel|限流|\b(?:401|403|429)\b/i.test(String(error))) throw error
+      return null
+    }
+    const { body, statusCode } = response
+    if (statusCode === 408 || statusCode >= 500) return null
+    if (statusCode !== 200) throw new Error('咪咕搜索请求失败（HTTP ' + statusCode + '）')
+    if (Array.isArray(body)) return body
+    // A business rejection is not a transport failure and must remain visible.
+    if (body?.code != null && !['000000', '0', '200'].includes(String(body.code)))
+      throw new Error('咪咕搜索暂未返回可用结果' + (/^\d{1,6}$/.test(String(body.code)) ? '（状态 ' + body.code + '）' : ''))
+    const list = body?.songList ?? body?.data?.songList
+    return Array.isArray(list) ? list : null
+  },
   filterData(rawData) {
     // console.log(rawData)
     const list = []
@@ -2017,13 +2032,14 @@ module.exports.default = {
 
     rawData.forEach((item) => {
       (Array.isArray(item) ? item : [item]).forEach((data) => {
-        if (!data?.songId || !data.copyrightId || ids.has(data.copyrightId)) return
-        ids.add(data.copyrightId)
+        const name = data?.songName ?? data?.name
+        if (!data?.songId || !data.copyrightId || !name || ids.has(String(data.copyrightId))) return
+        ids.add(String(data.copyrightId))
 
         const types = []
         const _types = {}
-        data.audioFormats &&
-          data.audioFormats.forEach((type) => {
+        if (Array.isArray(data.audioFormats))
+          data.audioFormats.filter(Boolean).forEach((type) => {
             let size
             switch (type.formatType) {
               case 'PQ':
@@ -2058,15 +2074,18 @@ module.exports.default = {
           })
 
         let img = data.img3 || data.img2 || data.img1 || null
-        if (img && !/https?:/.test(data.img3)) img = 'http://d.musicapp.migu.cn' + img
+        if (typeof img !== 'string') img = null
+        else if (img.startsWith('//')) img = 'https:' + img
+        else if (img.startsWith('/')) img = 'https://d.musicapp.migu.cn' + img
 
         list.push({
-          singer: formatSingerName(data.singerList),
-          name: data.name,
+          singer: formatSingerName(Array.isArray(data.singerList) ? data.singerList.filter(Boolean) : []),
+          name,
           albumName: data.album,
           albumId: data.albumId,
           songmid: data.songId,
           copyrightId: data.copyrightId,
+          contentId: data.contentId,
           source: 'mg',
           interval: formatPlayTime(data.duration),
           img,
@@ -2082,32 +2101,32 @@ module.exports.default = {
     })
     return list
   },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
-    if (limit == null) limit = this.limit
-    // http://newlyric.kuwo.cn/newlyric.lrc?62355680
-    return this.musicSearch(str, page, limit).then((result) => {
-      // console.log(result)
-      if (!result || (result.code !== '000000' && result.code !== 0)) {
+  async search(str, page = 1, limit = this.limit) {
+    // The web catalog caps pages at 20. Use the same page size for the legacy fallback.
+    const pageSize = Math.min(20, Math.max(1, Number(limit) || 20))
+    let raw = await this.webMusicSearch(str, page, pageSize)
+    let totalCount = null
+    if (raw === null) {
+      const result = await this.legacyMusicSearch(str, page, pageSize)
+      if (!result || !['000000', '0'].includes(String(result.code))) {
         const status = /^\d{1,6}$/.test(String(result?.code)) ? '（状态 ' + result.code + '）' : ''
         throw new Error('咪咕搜索暂未返回可用结果' + status)
       }
-      const songResultData = result.songResultData || { resultList: [], totalCount: 0 }
-
-      const list = this.filterData(Array.isArray(songResultData.resultList) ? songResultData.resultList : [])
-
-      this.total = parseInt(songResultData.totalCount)
-      this.page = page
-      this.allPage = Math.ceil(this.total / limit)
-
-      return {
-        list,
-        allPage: this.allPage,
-        limit,
-        total: this.total,
-        source: 'mg',
+      const data = result.songResultData
+      raw = data?.resultList ?? data?.result
+      if (!Array.isArray(raw)) {
+        if (data?.totalCount === 0 || data?.totalCount === '0') raw = []
+        else throw new Error('咪咕搜索返回了无法识别的数据')
       }
-    })
+      if (data.totalCount != null && Number.isFinite(Number(data.totalCount)))
+        totalCount = Number(data.totalCount)
+    }
+    const list = this.filterData(raw)
+    if (raw.length && !list.length) throw new Error('咪咕搜索返回了无法识别的数据')
+    // The web response provides no total count, so a full page may have a successor.
+    const allPage = totalCount === null ? page + Number(raw.length >= pageSize)
+      : Math.max(page, Math.ceil(totalCount / pageSize))
+    return { list, allPage, limit: pageSize, total: totalCount ?? ((page - 1) * pageSize + list.length), source: 'mg' }
   },
 }
 

@@ -30,7 +30,7 @@ const __formatTime=s=>{s=Math.max(0,Math.floor(Number(s)||0));return Math.floor(
 function __httpFetch(url,opts={}) {
   let body=opts.body,headers={...(opts.headers||{})};
   // Cookies are supplied only to built-in SDK operations, and only to their platform domains.
-  if(__accountCookie){const host=new URL(url).hostname;const domain=__accountPlatform==='wy'?'music.163.com':__accountPlatform==='tx'?'qq.com':'kugou.com';if(host===domain||host.endsWith('.'+domain))headers['Cookie']=__accountCookie;}
+  if(opts.accountCookie!==false&&__accountCookie){const host=new URL(url).hostname;const domain=__accountPlatform==='wy'?'music.163.com':__accountPlatform==='tx'?'qq.com':'kugou.com';if(host===domain||host.endsWith('.'+domain))headers['Cookie']=__accountCookie;}
   if(opts.form){body=Object.entries(opts.form).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(typeof v==='object'?JSON.stringify(v):v)).join('&');headers['Content-Type']='application/x-www-form-urlencoded'}
   else if(body&&typeof body==='object'){body=JSON.stringify(body);headers['Content-Type']='application/json'}
   const method=String(opts.method||'GET').toUpperCase();
