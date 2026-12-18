@@ -3,12 +3,19 @@ package app.infinity.mpvz.music
 
 import android.content.Context
 import android.net.Uri
+import app.infinity.mpvz.BuildConfig
 import app.infinity.mpvz.database.repository.PlaylistRepository
 import app.infinity.mpvz.domain.download.AppDownloadManager
 import app.infinity.mpvz.domain.download.AppDownloadStatus
 import app.infinity.mpvz.domain.download.DownloadMetadata
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
 import java.io.File
@@ -17,6 +24,50 @@ import java.util.concurrent.ConcurrentHashMap
 object MusicUserActions {
   /** Decode only our old loopback route. Never infer song identity from a display title. */
   fun stableIdentity(value:String):String?=MusicIdentity.stable(value)
+
+  internal fun isOnlineFavoriteTrack(stableId: String?, originalUri: String?): Boolean =
+    stableId?.startsWith("online:") == true || originalUri?.let(::stableIdentity) != null
+
+  /** Resolve a playback track without changing any previous favorite or assigning a stale scope. */
+  internal fun favoritePath(context: Context, stableId: String?, originalUri: String?): String? {
+    val source = originalUri?.takeIf(String::isNotBlank)
+    if (!BuildConfig.MEDIA_SPACE_INTEGRATION || !isOnlineFavoriteTrack(stableId, source)) return source
+    val repo = runCatching { OnlineMusic.get(context) }.getOrNull() ?: return null
+    val scoped = stableId?.takeIf { it.startsWith("online:") }?.split(':', limit = 5)
+    val song = source?.let(::stableIdentity)?.let(repo::find)
+    if (scoped != null) {
+      if (scoped.size != 5 || scoped[1] !in musicPlatforms || scoped[1] == "all" ||
+        scoped[3] !in setOf("song", "mv") || scoped[4].isBlank()) return null
+      if (song != null && (song.platform != scoped[1] || song.kind != scoped[3] || song.id != scoped[4])) return null
+      val expected = MusicTrackScope.trackId(scoped[1], repo.accounts.value[scoped[1]]?.uid, scoped[3], scoped[4])
+      return stableId.takeIf { it == expected }
+    }
+
+    // A new explicit tap on a legacy queue can use its known catalog track, but no old
+    // unowned Room row is read as a current account favorite or migrated to an account.
+    song ?: return null
+    if (song.platform == "all" || song.platform !in musicPlatforms || song.kind !in setOf("song", "mv")) return null
+    val account = repo.accounts.value[song.platform]
+    if (!repo.accountLabels.value[song.platform].isNullOrBlank() &&
+      (account?.verified != true || account.uid.isBlank() || account.uid == "0")) return null
+    return MusicTrackScope.trackId(song.platform, account?.uid, song.kind, song.id)
+  }
+
+  internal fun observeFavoritePath(context: Context, stableId: String?, originalUri: String?): Flow<String?> = flow {
+    if (!BuildConfig.MEDIA_SPACE_INTEGRATION || !isOnlineFavoriteTrack(stableId, originalUri)) {
+      emit(originalUri?.takeIf(String::isNotBlank))
+      return@flow
+    }
+    val repo = runCatching { OnlineMusic.get(context) }.getOrNull()
+    if (repo == null) {
+      emit(null)
+    } else {
+      emitAll(combine(repo.accounts, repo.accountLabels, repo.songs) { _, _, _ ->
+        favoritePath(context, stableId, originalUri)
+      }.distinctUntilChanged())
+    }
+  }.flowOn(Dispatchers.IO)
+
   suspend fun repairOldFavorites(context:Context)=withContext(Dispatchers.IO){
     val repository=GlobalContext.get().get<PlaylistRepository>();val music=OnlineMusic.get(context)
     for(old in repository.observeAudioFavoritePaths().first()){

@@ -97,7 +97,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     prefs.edit().putString("state",json.toString()).apply()
   }
   init {
-    audio.isOnlineTrackInScope=::visible
+    audio.activeFavoriteScopes.value=platforms.indices.map(::prefix).toSet()
     audio.artworkRecovery={path->
       val track=audio.state.value.tracks.firstOrNull{it.artworkPath==path&&visible(it.id)}
       val song=track?.let{rawSongs[it.id]?:repo.find(it.uri)}
@@ -149,7 +149,9 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         downloads.downloads.value.filter{it.isActive&&it.musicOwner()?.startsWith(oldPrefix)==true}.forEach{downloads.pause(it.id)}
       }}
       if(contextChanged){pageJobs.values.forEach{it.cancel()};pageJobs.clear();stores.clear();searchJob?.cancel();searchGeneration++}
-      mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,activeTrackScopes=platforms.indices.map(::prefix).toSet(),
+      val activeScopes=platforms.indices.map(::prefix).toSet()
+      audio.activeFavoriteScopes.value=activeScopes
+      mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,activeTrackScopes=activeScopes,
         accounts=platforms.take(3).map{p->accounts[p]?.let{OnlineAccountData(it.nickname,true,it.verified,MusicArtworkStore.cached(app,it.avatar)?.absolutePath)}?:OnlineAccountData()})}
       platforms.take(3).forEachIndexed{p,key->accounts[key]?.takeIf{it.avatar.isNotBlank()}?.let{account->
         val capturedOwner=owner(p)
@@ -332,7 +334,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         val tracks=stage(result.songs);if(generation!=searchGeneration||historyScope!=historyKey())return@launch
         val entities=if(contentType=="mv")emptyList()else deriveEntities(result.songs)
         searchHistory[historyScope]=(listOf(query.trim())+searchHistory[historyScope].orEmpty().filterNot{it==query.trim()}).take(20);persist()
-        searchPage=next;mutable.update{it.copy(searchHistory=searchHistory[historyScope].orEmpty(),entities=it.entities+entities.associateBy{entity->entity.id},pages=it.pages+("search" to OnlinePageData((previous+tracks).distinct(),((if(more)it.pages["search"]?.entities.orEmpty() else emptyList())+entities.map{e->e.id}).distinct(),more=result.hasMore)),error=if(contentType=="mv")null else repo.status.value.takeIf{message->message.isNotBlank()})}
+        searchPage=next;mutable.update{it.copy(searchHistory=searchHistory[historyScope].orEmpty(),entities=it.entities+entities.associateBy{entity->entity.id},pages=it.pages+("search" to OnlinePageData((previous+tracks).distinct(),((if(more)it.pages["search"]?.entities.orEmpty() else emptyList())+entities.map{e->e.id}).distinct(),more=result.hasMore)),error=result.searchWarning)}
       }catch(e:CancellationException){throw e}catch(e:Exception){if(generation==searchGeneration)mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,error=safe(e))),error=safe(e))}}
     };searchJob?.join()
   }

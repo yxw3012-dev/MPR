@@ -16,7 +16,14 @@ data class LocalAudioSnapshot(
   val playing: Boolean = false, val mode: LocalAudioMode = LocalAudioMode.SEQUENCE,
   val importing: Boolean = false, val error: String? = null,
   val indexingAlbums: Boolean = false,
-)
+  val favoriteOrder:List<String> = emptyList(),
+){
+  fun favoriteTracks(musicVideos:Boolean):List<LocalAudioTrack> {
+    val byId=tracks.associateBy{it.id}
+    return (favoriteOrder+favorites).distinct().asSequence().filter{it in favorites}
+      .mapNotNull(byId::get).filter{it.id.contains(":mv:")==musicVideos}.distinctBy{if(it.id.startsWith("online:"))it.id else it.uri}.toList()
+  }
+}
 interface LocalAudioBackend {
   suspend fun recoverArtwork(path:String):String?=null
   fun indexLocalAlbums()
@@ -30,6 +37,7 @@ interface LocalAudioBackend {
   fun seek(fraction: Float)
   fun step(delta: Int)
   fun toggleFavorite(id: String)
+  fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit)
   fun setMode(mode: LocalAudioMode)
   fun moveQueueItem(from: Int, to: Int)
   fun removeQueueItems(ids: Set<String>)

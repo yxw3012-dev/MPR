@@ -25,4 +25,4 @@ val musicPlatforms = linkedMapOf("all" to "全部平台", "wy" to "网易云", "
 data class ResolvedMusic(val song: OnlineSong, val url: String, val source: String, val quality: String, val headers: Map<String,String> = emptyMap(),
   val contextRevision: Long = -1, val sourceDigest: String = "", val expiresAtMillis: Long? = null,
   val clipStartSeconds:Double?=null,val clipEndSeconds:Double?=null)
-data class MusicPage(val songs: List<OnlineSong>, val hasMore: Boolean)
+data class MusicPage(val songs: List<OnlineSong>, val hasMore: Boolean, val searchWarning:String?=null)

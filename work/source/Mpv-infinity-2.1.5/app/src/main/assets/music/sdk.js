@@ -31,22 +31,17 @@ module.exports.default = {
   // },
   handleResult(rawData) {
     const result = []
-    if (!rawData) return result
+    if (!Array.isArray(rawData)) return result
     // console.log(rawData)
     for (let i = 0; i < rawData.length; i++) {
       const info = rawData[i]
-      let songId = info.MUSICRID.replace('MUSIC_', '')
-      // const format = (info.FORMATS || info.formats).split('|')
-
-      if (!info.N_MINFO) {
-        console.log('N_MINFO is undefined')
-        return null
-      }
+      const songId = String(info?.MUSICRID ?? '').replace(/^MUSIC_/, '')
+      if (!songId || !info.SONGNAME) continue
 
       const types = []
       const _types = {}
 
-      let infoArr = info.N_MINFO.split(';')
+      const infoArr = typeof info.N_MINFO === 'string' ? info.N_MINFO.split(';') : []
       for (let info of infoArr) {
         info = info.match(this.regExps.mInfo)
         if (info) {
@@ -109,30 +104,14 @@ module.exports.default = {
     // console.log(result)
     return result
   },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (retryNum > 2) return Promise.reject(new Error('try max num'))
-    if (limit == null) limit = this.limit
-    // http://newlyric.kuwo.cn/newlyric.lrc?62355680
-    return this.musicSearch(str, page, limit).then(({ body: result }) => {
-      // console.log(result)
-      if (!result || (result.TOTAL !== '0' && result.SHOW === '0'))
-        return this.search(str, page, limit, ++retryNum)
-      let list = this.handleResult(result.abslist)
-
-      if (list == null) return this.search(str, page, limit, ++retryNum)
-
-      this.total = parseInt(result.TOTAL)
-      this.page = page
-      this.allPage = Math.ceil(this.total / limit)
-
-      return Promise.resolve({
-        list,
-        allPage: this.allPage,
-        total: this.total,
-        limit,
-        source: 'kw',
-      })
-    })
+  async search(str, page = 1, limit = this.limit) {
+    const { body: result, statusCode } = await this.musicSearch(str, page, limit)
+    if (statusCode !== 200) throw new Error('酷我搜索请求失败（HTTP ' + statusCode + '）')
+    if (!result || (!Array.isArray(result.abslist) && String(result.TOTAL) !== '0'))
+      throw new Error('酷我搜索返回了无法识别的数据')
+    const list = this.handleResult(result.abslist)
+    const total = Math.max(Number(result.TOTAL) || 0, (page - 1) * limit + list.length)
+    return { list, allPage: Math.ceil(total / limit), total, limit, source: 'kw' }
   },
 }
 
@@ -1063,7 +1042,10 @@ module.exports.default = {
         total: page == 1,
         limit,
     })
-    return searchRequest.promise.then(({ body }) => body)
+    return searchRequest.promise.then(({ body, statusCode }) => {
+      if (statusCode !== 200) throw new Error('网易云搜索请求失败（HTTP ' + statusCode + '）')
+      return body
+    })
   },
 
   async searchBySerpApi(str) {
@@ -1091,7 +1073,7 @@ module.exports.default = {
   },
 
   getSinger(singers) {
-    return singers.map((singer) => singer.name).join('、')
+    return Array.isArray(singers) ? singers.map(singer => singer?.name).filter(Boolean).join('、') : ''
   },
 
   // handleResult(rawList) {
@@ -1194,10 +1176,13 @@ module.exports.default = {
   //   )
   // },
   handleResult(rawList) {
-    if (!rawList) return [];
+    if (!Array.isArray(rawList)) return []
 
-    return rawList.map(item => {
-      item = item.baseInfo.simpleSongData
+    return rawList.map(resource => {
+      const item = resource?.baseInfo?.simpleSongData ?? resource?.simpleSongData ?? resource
+      if (!item || !item.name || !/^\d+$/.test(String(item.id ?? ''))) return null
+      const album = item.al ?? item.album ?? {}
+      const artists = Array.isArray(item.ar) ? item.ar : Array.isArray(item.artists) ? item.artists : []
 
       const types = [];
       const _types = {};
@@ -1231,26 +1216,26 @@ module.exports.default = {
       types.reverse();
 
       return {
-        singer: this.getSinger(item.ar),
-        artists: item.ar,
+        singer: this.getSinger(artists),
+        artists,
         name: item.name,
         fee: item.fee,
         alias: item.alia && item.alia.length ? item.alia[0] : '',
-        albumName: item.al.name,
-        albumId: item.al.id,
+        albumName: album.name || '',
+        albumId: album.id || '',
         source: 'wy',
-        interval: formatPlayTime(item.dt / 1000),
+        interval: formatPlayTime((item.dt ?? item.duration ?? 0) / 1000),
         songmid: item.id,
-        img: item.al.picUrl,
+        img: album.picUrl || '',
         lrc: null,
         types,
         _types,
         typeUrl: {},
         meta: {
           songId: item.id,
-          albumName: item.al.name,
-          albumId: item.al.id,
-          picUrl: item.al.picUrl,
+          albumName: album.name || '',
+          albumId: album.id || '',
+          picUrl: album.picUrl || '',
           qualitys: types,
           _qualitys: _types,
           fee: item.fee,
@@ -1259,41 +1244,31 @@ module.exports.default = {
           mv: item.mv,
         },
       }
-    })
+    }).filter(Boolean)
   },
 
-  search(str, page = 1, limit, retryNum = 0, options = {}) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
-    if (limit == null) limit = this.limit
-    return this.musicSearch(str, page, limit).then(async(result) => {
-      if (!result || result.code !== 200) {
-        console.log('retry search:', retryNum)
-        return this.search(str, page, limit, retryNum, options)
-      }
-      let list = this.handleResult(result.data.resources || [])
-      if (!list) return this.search(str, page, limit, retryNum, options)
-      if (page === 1 && options.enableSerpApi) {
-        const serpList = await this.searchBySerpApi(str)
-        if (serpList.length) list = uniqueListBySongId([...serpList, ...list])
-      }
-
-      this.total = Math.max(result.data.totalCount || 0, list.length)
-      this.page = page
-      this.allPage = this.total ? Math.ceil(this.total / this.limit) : 0
-
-      return {
-        list,
-        allPage: this.allPage,
-        limit: this.limit,
-        total: this.total,
-        source: 'wy',
-      }
-    }).catch(err => {
-      console.log('搜索错误，准备重试:', err.message, '次数:', retryNum);
-      return this.search(str, page, limit, retryNum, options)
-    });
+  async search(str, page = 1, limit = this.limit, _retryNum = 0, options = {}) {
+    const body = await this.musicSearch(str, page, limit)
+    const result = body?.['/api/search/song/list/page'] ?? body
+    const code = Number(result?.code)
+    if (!result || code !== 200) {
+      const status = Number.isInteger(code) && code > 0 && code < 100000 ? '（状态 ' + code + '）' : ''
+      throw new Error('网易云搜索暂未返回可用结果' + status)
+    }
+    const data = result.data ?? result.result
+    const raw = Array.isArray(data?.resources)
+      ? data.resources.map(resource => resource?.baseInfo?.simpleSongData ?? resource?.simpleSongData).filter(Boolean)
+      : data?.songs
+    const count = data?.totalCount ?? data?.songCount
+    if (!Array.isArray(raw) && count !== 0 && count !== '0') throw new Error('网易云搜索返回了无法识别的数据')
+    let list = this.handleResult(raw)
+    if (page === 1 && options.enableSerpApi) {
+      const serpList = await this.searchBySerpApi(str)
+      if (serpList.length) list = uniqueListBySongId([...serpList, ...list])
+    }
+    const total = Math.max(Number(count) || 0, (page - 1) * limit + list.length)
+    return { list, allPage: Math.ceil(total / limit), limit, total, source: 'wy' }
   },
-
 
   searchSinger(str, page = 1, limit = 20, retryNum = 0) {
     if (++retryNum > 3) return Promise.reject(new Error('try max num'))
@@ -2030,7 +2005,10 @@ module.exports.default = {
         },
       }
     )
-    return searchRequest.promise.then(({ body }) => body)
+    return searchRequest.promise.then(({ body, statusCode }) => {
+      if (statusCode !== 200) throw new Error('咪咕搜索请求失败（HTTP ' + statusCode + '）')
+      return body
+    })
   },
   filterData(rawData) {
     // console.log(rawData)
@@ -2038,8 +2016,8 @@ module.exports.default = {
     const ids = new Set()
 
     rawData.forEach((item) => {
-      item.forEach((data) => {
-        if (!data.songId || !data.copyrightId || ids.has(data.copyrightId)) return
+      (Array.isArray(item) ? item : [item]).forEach((data) => {
+        if (!data?.songId || !data.copyrightId || ids.has(data.copyrightId)) return
         ids.add(data.copyrightId)
 
         const types = []
@@ -2110,12 +2088,13 @@ module.exports.default = {
     // http://newlyric.kuwo.cn/newlyric.lrc?62355680
     return this.musicSearch(str, page, limit).then((result) => {
       // console.log(result)
-      if (!result || result.code !== '000000')
-        return Promise.reject(new Error(result ? result.info : '搜索失败'))
+      if (!result || (result.code !== '000000' && result.code !== 0)) {
+        const status = /^\d{1,6}$/.test(String(result?.code)) ? '（状态 ' + result.code + '）' : ''
+        throw new Error('咪咕搜索暂未返回可用结果' + status)
+      }
       const songResultData = result.songResultData || { resultList: [], totalCount: 0 }
 
-      let list = this.filterData(songResultData.resultList)
-      if (list == null) return this.search(str, page, limit, retryNum)
+      const list = this.filterData(Array.isArray(songResultData.resultList) ? songResultData.resultList : [])
 
       this.total = parseInt(songResultData.totalCount)
       this.page = page

@@ -22,6 +22,23 @@ internal object LocalAudioPolicy {
   fun favoriteTrackIds(tracks:List<LocalAudioTrack>, keys:Set<String>):Set<String> =
     tracks.asSequence().filter{favoriteKey(it.id,it.uri) in keys}.map{it.id}.toSet()
 
+  fun orderedFavoriteTrackIds(tracks:List<LocalAudioTrack>,keys:List<String>,scopes:Set<String>):List<String>{
+    val aliases=tracks.filter{!it.id.startsWith("online:")||scopes.any(it.id::startsWith)}
+      .groupBy{favoriteKey(it.id,it.uri)}
+    return keys.flatMap{aliases[it].orEmpty().map{track->track.id}}.distinct()
+  }
+
+  fun publicMusicUri(path:String):String? {
+    if(path.startsWith("/storage/emulated/")||path.startsWith("/sdcard/")||path.startsWith("/storage/")&&
+      path.substringAfter("/storage/").substringBefore("/").matches(Regex("[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}"))){
+      if(path.split('/').any{it==".."||it.startsWith(".")}||"/Android/data/" in path)return null
+      return java.io.File(path).toURI().toString().replaceFirst("file:/","file:///")
+    }
+    return runCatching{java.net.URI(path)}.getOrNull()?.takeIf{
+      it.scheme=="content"&&it.authority in setOf("media","com.android.providers.media.documents")
+    }?.toString()
+  }
+  fun favoriteOnlyId(path:String)="local:favorite:"+identity(path).substringAfterLast(':')
   fun identity(sourceUri:String)="local:saf:"+MessageDigest.getInstance("SHA-256")
     .digest(sourceUri.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
 

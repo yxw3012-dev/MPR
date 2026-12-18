@@ -71,8 +71,8 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   private var connectedToSession=false
   var artworkRecovery:(suspend (String)->String?)?=null
   override suspend fun recoverArtwork(path:String):String?=artworkRecovery?.invoke(path)
-  internal var isOnlineTrackInScope:(String)->Boolean={false}
-  private fun availableToCurrentAccount(id:String)=!id.startsWith("online:")||isOnlineTrackInScope(id)
+  internal val activeFavoriteScopes=MutableStateFlow<Set<String>>(emptySet())
+  private fun availableToCurrentAccount(id:String)=!id.startsWith("online:")||activeFavoriteScopes.value.any(id::startsWith)
   private fun LocalAudioTrack.favoriteKey()=LocalAudioPolicy.favoriteKey(id,uri)
   private fun LocalAudioTrack.playbackArtworkUri()=artworkPath?.let{Uri.fromFile(File(it)).toString()}
   fun stageOnlineTracks(tracks:List<LocalAudioTrack>){
@@ -151,12 +151,24 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       }
     }
     scope.launch {
-      combine(playlists.observeAudioFavoritePaths(),state.map{it.tracks}.distinctUntilChanged()){paths,_->paths.toSet()}.collect{keys->
-        mutableState.update{old->
-          val ids=LocalAudioPolicy.favoriteTrackIds(old.tracks,keys)
-          if(old.favorites==ids)old else old.copy(favorites=ids)
+      combine(playlists.observeMusicFavoriteEntries(),state.map{it.tracks}.distinctUntilChanged(),activeFavoriteScopes){entries,_,scopes->entries to scopes}
+        .collect{(entries,scopes)->
+          mutableState.update{old->
+            val known=old.tracks.mapTo(HashSet()){it.favoriteKey()}
+            // Local media originally saved from the full player can predate this library.
+            // Restore only device music/media paths, never a vault, remote URL or anonymous online key.
+            val local=entries.asSequence().filter{it.filePath !in known}.mapNotNull{entry->
+              val uri=LocalAudioPolicy.publicMusicUri(entry.filePath)?:return@mapNotNull null
+              LocalAudioTrack(LocalAudioPolicy.favoriteOnlyId(entry.filePath),uri,entry.fileName,"",0L)
+            }.distinctBy{it.id}.toList()
+            val tracked=old.tracks+local
+            val keys=entries.map{it.filePath}
+            val order=LocalAudioPolicy.orderedFavoriteTrackIds(tracked,keys,scopes)
+            val ids=order.toSet()
+            if(old.favorites==ids&&old.favoriteOrder==order&&local.isEmpty())old
+            else old.copy(tracks=tracked,favorites=ids,favoriteOrder=order)
+          }
         }
-      }
     }
     scope.launch{combine(PlaybackSession.state,PlaybackSession.queue,PlaybackSession.propBoolean["pause"]){s,q,p->Triple(s,q,p)}.collect{(session,queue,paused)->
       if(!connectedToSession&&PlaybackSession.isInitialized&&queue.currentItem?.stableId in state.value.tracks.map{it.id})connectedToSession=true
@@ -444,13 +456,21 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     if(!connectedToSession){val ids=state.value.queue;val index=ids.indexOf(state.value.currentId);ids.getOrNull((index+delta).coerceIn(0,(ids.size-1).coerceAtLeast(0)))?.let{play(it,ids)};return}
     if(delta<0)PlaybackSession.playPrevious() else PlaybackSession.playNext()
   }
-  override fun toggleFavorite(id:String){scope.launch{mutations.withLock{
-    if(!availableToCurrentAccount(id)){fail("账号已切换，请重新打开当前列表");return@withLock}
+  override fun toggleFavorite(id:String){changeFavorite(id,null,null)}
+  override fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit){changeFavorite(id,liked,onResult)}
+  private fun changeFavorite(id:String,desired:Boolean?,onResult:((Boolean)->Unit)?){scope.launch{mutations.withLock{
+    if(!availableToCurrentAccount(id)){fail("账号已切换，请重新打开当前列表");onResult?.invoke(false);return@withLock}
     val track=state.value.tracks.firstOrNull{it.id==id}
-    if(track==null){fail("歌曲信息暂未加载，请重新打开后再收藏");return@withLock}
-    try{withContext(Dispatchers.IO){playlists.toggleFavorite(track.favoriteKey(),track.title,isAudio=true)}}
-    catch(e:CancellationException){throw e}
-    catch(_:Exception){fail("收藏更新失败，请重试")}
+    if(track==null){fail("歌曲信息暂未加载，请重新打开后再收藏");onResult?.invoke(false);return@withLock}
+    try{
+      val liked=withContext(Dispatchers.IO){playlists.changeMusicFavorite(track.favoriteKey(),track.title,desired)}
+      if(availableToCurrentAccount(id))mutableState.update{old->
+        val order=if(liked)listOf(id)+old.favoriteOrder.filterNot{it==id}else old.favoriteOrder.filterNot{it==id}
+        old.copy(favorites=if(liked)old.favorites+id else old.favorites-id,favoriteOrder=order)
+      }
+      onResult?.invoke(true)
+    }catch(e:CancellationException){throw e}
+    catch(_:Exception){fail("收藏更新失败，请重试");onResult?.invoke(false)}
   }}}
   private fun applyMode(mode:LocalAudioMode){PlaybackSession.setRepeatMode(when(mode){LocalAudioMode.SINGLE->RepeatMode.ONE;LocalAudioMode.REPEAT_ALL->RepeatMode.ALL;else->RepeatMode.OFF});PlaybackSession.setShuffleEnabled(mode==LocalAudioMode.SHUFFLE)}
   override fun setMode(mode:LocalAudioMode){mutableState.update{it.copy(mode=mode)};if(connectedToSession)applyMode(mode);save()}

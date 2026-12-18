@@ -67,7 +67,7 @@ class OnlineMusicViewModel(application:Application):AndroidViewModel(application
       try{
         repo.rememberSong(song)
         check(key==favoriteKey(song)){"账号已变化，请重新打开列表"}
-        val added=withContext(Dispatchers.IO){favorites.toggleFavorite(key,song.title,isAudio=true)}
+        val added=withContext(Dispatchers.IO){if(BuildConfig.MEDIA_SPACE_INTEGRATION)favorites.changeMusicFavorite(key,song.title)else favorites.toggleFavorite(key,song.title,isAudio=true)}
         message.value=if(added)"已加入我喜欢" else "已取消喜欢"
       }catch(e:CancellationException){throw e}
       catch(e:Exception){message.value=OnlineMusicRepository.safeMessage(e)}
@@ -88,7 +88,11 @@ class OnlineMusicViewModel(application:Application):AndroidViewModel(application
           ensureActive()
           check(batch.all{(song,key)->favoriteKey(song)==key}){"账号已变化，请重新打开列表"}
           actionProgress.value="正在加入我喜欢 ${added+existing}/${chosen.size}"
-          try{favorites.addItemsToPlaylist(playlist.id,batch.map{(song,key)->key to song.title});added+=batch.size}
+          try{
+            if(BuildConfig.MEDIA_SPACE_INTEGRATION)batch.forEach{(song,key)->favorites.changeMusicFavorite(key,song.title,true)}
+            else favorites.addItemsToPlaylist(playlist.id,batch.map{(song,key)->key to song.title})
+            added+=batch.size
+          }
           catch(e:CancellationException){throw e}catch(_:Exception){failed+=batch.size}
           yield()
         }

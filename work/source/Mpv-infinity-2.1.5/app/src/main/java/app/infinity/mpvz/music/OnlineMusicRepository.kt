@@ -272,9 +272,13 @@ class OnlineMusicRepository(val context: Context) {
     }catch(e:CancellationException){throw e}catch(e:Exception){Triple(emptyList<OnlineSong>(),false,"${musicPlatforms[p]}：${safeMessage(e)}")}}}.awaitAll()
     val failures=results.mapNotNull{it.third};val list=results.flatMap{it.first}.distinctBy{it.key}
     if(list.isEmpty()&&failures.size==platforms.size)error(failures.joinToString("；"))
-    status.value=if(failures.isEmpty())"" else "部分平台暂不可用："+failures.joinToString("；")
+    val warning=failures.takeIf{it.isNotEmpty()}?.joinToString("；",prefix="部分平台暂不可用：")
+    status.value=warning.orEmpty()
     if(page==1)withContext(Dispatchers.IO){lock.withLock{val h=(listOf(q)+history.value.filterNot{it==q}).take(20);save("searches",h);history.value=h}}
-    MusicPage(list,results.any{it.second}).also{synchronized(pageCache){pageCache[cacheKey]=it}}
+    MusicPage(list,results.any{it.second},searchWarning=warning).also{result->
+      // Do not keep a transient platform failure as the cached search answer.
+      if(result.searchWarning==null)synchronized(pageCache){pageCache[cacheKey]=result}
+    }
   }
   fun normalize(platform:String,raw:JsonObject):OnlineSong?{
     fun s(vararg keys:String)=keys.firstNotNullOfOrNull{(raw[it] as? JsonPrimitive)?.contentOrNull?.takeIf{v->v.isNotBlank()&&v!="null"}}.orEmpty()

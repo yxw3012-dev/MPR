@@ -28,6 +28,37 @@ interface PlaylistDao {
     ORDER BY i.position ASC""")
   fun observeAudioFavoritePaths(): Flow<List<String>>
 
+  @Query("""SELECT i.* FROM PlaylistItemEntity i
+    INNER JOIN PlaylistEntity p ON p.id=i.playlistId
+    WHERE p.isAudio=1 AND p.name='Favorites' COLLATE NOCASE
+    ORDER BY i.addedAt DESC,i.id DESC""")
+  fun observeMusicFavoriteEntries(): Flow<List<PlaylistItemEntity>>
+
+  @Query("""SELECT i.* FROM PlaylistItemEntity i
+    INNER JOIN PlaylistEntity p ON p.id=i.playlistId
+    WHERE p.isAudio=1 AND p.name='Favorites' COLLATE NOCASE AND i.filePath=:path""")
+  suspend fun musicFavoriteEntriesByPath(path:String):List<PlaylistItemEntity>
+
+  @Transaction
+  suspend fun changeMusicFavorite(path:String,title:String,desired:Boolean?):Boolean {
+    val existing=musicFavoriteEntriesByPath(path)
+    val liked=desired?:existing.isEmpty()
+    if(!liked){
+      if(existing.isNotEmpty()) deletePlaylistItems(existing)
+      return false
+    }
+    if(existing.isNotEmpty()) return true
+    val now=System.currentTimeMillis()
+    val playlistId=getAllPlaylists().firstOrNull{
+      it.isAudio&&it.name.equals("Favorites",ignoreCase=true)
+    }?.id?:insertPlaylist(PlaylistEntity(name="Favorites",createdAt=now,updatedAt=now,isAudio=true)).toInt()
+    insertPlaylistItem(PlaylistItemEntity(
+      playlistId=playlistId,filePath=path,fileName=title,
+      position=(getMaxPosition(playlistId)?:-1)+1,addedAt=now,
+    ))
+    return true
+  }
+
   // Playlist operations
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertPlaylist(playlist: PlaylistEntity): Long

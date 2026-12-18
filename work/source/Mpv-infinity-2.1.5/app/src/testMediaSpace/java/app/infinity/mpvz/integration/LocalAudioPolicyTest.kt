@@ -12,6 +12,28 @@ class LocalAudioPolicyTest {
     assertEquals(setOf(track.id),LocalAudioPolicy.favoriteTrackIds(listOf(track),keys))
     assertTrue(LocalAudioPolicy.favoriteTrackIds(listOf(track),emptySet()).isEmpty())
   }
+  @Test fun homepageSongsUseSameScopedKeysAsThePlayersHeartAndLatestComesFirst(){
+    val owner=OnlineScopePolicy.prefix("wy","account-a")
+    val foreign=OnlineScopePolicy.prefix("wy","account-b")
+    val online=LocalAudioTrack(owner+"song:1","lxmusic://wy/1","newest","artist",0L)
+    val local=LocalAudioTrack("local:download:42","file:///storage/emulated/0/Music/example.mp3","saved","artist",0L)
+    val other=LocalAudioTrack(foreign+"song:1","lxmusic://wy/1","other","artist",0L)
+    val tracks=listOf(local,other,online)
+    val rows=LocalAudioPolicy.orderedFavoriteTrackIds(tracks,listOf(online.id,local.uri.removePrefix("file://"),other.id),setOf(owner))
+    val snapshot=com.mediaspace.prototype.LocalAudioSnapshot(tracks=tracks,favorites=rows.toSet(),favoriteOrder=rows,currentId=online.id)
+    assertTrue(snapshot.currentId in snapshot.favorites)
+    assertEquals(listOf(online,local),snapshot.favoriteTracks(false))
+    val afterUnlike=LocalAudioPolicy.orderedFavoriteTrackIds(tracks,listOf(other.id),setOf(owner))
+    assertTrue(afterUnlike.isEmpty())
+  }
+
+  @Test fun localFavoritesCannotAutoImportPrivateOrRemotePaths(){
+    assertEquals("file:///storage/emulated/0/Music/Half%20Light.mp3",LocalAudioPolicy.publicMusicUri("/storage/emulated/0/Music/Half Light.mp3"))
+    assertNull(LocalAudioPolicy.publicMusicUri("/storage/emulated/0/Android/data/app/cache/private.mp3"))
+    assertNull(LocalAudioPolicy.publicMusicUri("/data/user/0/app/files/vault/dummy.mp3"))
+    assertNull(LocalAudioPolicy.publicMusicUri("lxmusic://wy/1"))
+  }
+
   @Test fun fullPlayerCanAttachWhileAudioIsStillLoading(){
     assertTrue(LocalAudioPolicy.canAttachFullPlayer(true,true,"LOADING","song","song",true))
     assertTrue(LocalAudioPolicy.canAttachFullPlayer(true,true,"READY","song",null,false))

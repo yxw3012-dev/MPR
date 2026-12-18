@@ -51,11 +51,30 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   val queue=state.queue.mapNotNull(tracksById::get)
   val duration=timeline.durationMs.takeIf{it>0}?:current?.durationMs?:0
   val song=current?.presentation(duration)?:emptySong
+  val currentIdentity by rememberUpdatedState(current?.id)
+  var savePending by remember(current?.id){mutableStateOf(false)}
+  var notice by remember(current?.id){mutableStateOf<String?>(null)}
+  var noticeSequence by remember(current?.id){mutableIntStateOf(0)}
+  LaunchedEffect(noticeSequence){
+    if(notice!=null){kotlinx.coroutines.delay(1600L);notice=null}
+  }
   Player(song,state.playing,current?.id in state.favorites,
     if(duration>0)timeline.positionMs.toFloat()/duration else 0f,
     backend::seek,backend::togglePlayback,{direction=-1;backend.step(-1)},{direction=1;backend.step(1)},
-    {current?.let{backend.toggleFavorite(it.id)}},queue.indices.toList(),direction,0,
-    hasQueue=current!=null,resolveCoverSong={queue[it].presentation()},onOpenCover=onOpen)
+    {
+      current?.takeUnless{savePending}?.let{track->
+        val liked=track.id !in state.favorites
+        savePending=true
+        backend.setFavorite(track.id,liked){success->
+          if(currentIdentity==track.id){
+            savePending=false
+            if(success){notice=if(liked)"已加入音乐收藏" else "已取消收藏";noticeSequence++}
+          }
+        }
+      }
+    },queue.indices.toList(),direction,0,
+    hasQueue=current!=null,resolveCoverSong={queue[it].presentation()},onOpenCover=onOpen,
+    favoriteBusy=savePending,favoriteNotice=notice)
 }
 
 @Composable private fun RealMusicModule(backend:LocalAudioBackend,onSettings:()->Unit,onFullPlayer:()->Unit,online:OnlineBackend?,onPlaylist:()->Unit) {
@@ -103,13 +122,12 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   val selecting = editing || (page == "import" && importBatch.enabled.value)
   BackHandler(search||selecting||menu){when{selecting->clearSelection();search->search=false;else->menu=false}}
   fun rowsFor(route:String):List<LocalAudioTrack> {
-    val ids=when(route){"liked"->state.tracks.filter{it.id in state.favorites}.map{it.id};"recent"->state.history;"songlist"->musicPlaylists.firstOrNull{it.id==selectedPlaylist}?.trackIds.orEmpty();else->state.imports}
     if(route=="liked"&&favoriteTab !in listOf(0,4))return emptyList()
-    val onlineSnapshot=connected?.snapshot
-    val tracks=ids.filter{id->
-      !id.startsWith("online:") || (if(route=="liked") onlineSnapshot?.allowsTrackScope(id)==true else onlineSnapshot?.tracks?.containsKey(id)==true)
-    }.mapNotNull(tracksById::get).filter{query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)}
-    val visible=if(route=="liked")tracks.filter{it.id.contains(":mv:")==(favoriteTab==4)}else tracks
+    val tracks=if(route=="liked")state.favoriteTracks(favoriteTab==4) else {
+      val ids=when(route){"recent"->state.history;"songlist"->musicPlaylists.firstOrNull{it.id==selectedPlaylist}?.trackIds.orEmpty();else->state.imports}
+      ids.filter{!it.startsWith("online:")||connected?.snapshot?.tracks?.containsKey(it)==true}.mapNotNull(tracksById::get)
+    }
+    val visible=tracks.filter{query.isBlank()||it.title.contains(query,true)||it.artist.contains(query,true)}
     return when(sort){1->visible.sortedBy{it.title.lowercase()};2->visible.sortedBy{it.artist.lowercase()};else->visible}
   }
   MusicPageMotion(MusicScene(page,if(page=="songlist")"liked"else"home"),page!="home"&&!selecting&&!search,{backFromLibrary()}) { shown ->

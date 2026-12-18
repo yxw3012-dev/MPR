@@ -40,6 +40,19 @@ class PlaylistRepository(
 
   fun observeAudioFavoritePaths(): Flow<List<String>> = playlistDao.observeAudioFavoritePaths()
 
+  fun observeMusicFavoriteEntries()=playlistDao.observeMusicFavoriteEntries()
+
+  fun observeMusicFavorite(filePath:String):Flow<Boolean> {
+    val key=normalizeFavoritePath(filePath)
+    return observeAudioFavoritePaths().map{key.isNotBlank()&&key in it}
+  }
+
+  suspend fun changeMusicFavorite(filePath:String,fileName:String,desired:Boolean?=null):Boolean {
+    val key=normalizeFavoritePath(filePath)
+    require(key.isNotBlank()){"歌曲信息未就绪，请重试"}
+    return playlistDao.changeMusicFavorite(key,fileName,desired)
+  }
+
   private val remotePlaylistWriteMutex = Mutex()
 
   // Playlist operations

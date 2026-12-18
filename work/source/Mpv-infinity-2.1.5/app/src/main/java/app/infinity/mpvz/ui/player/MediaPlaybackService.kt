@@ -51,6 +51,7 @@ import app.infinity.mpvz.domain.playbackstate.repository.PlaybackStateRepository
 import app.infinity.mpvz.domain.thumbnail.EmbeddedArtworkResolver
 import app.infinity.mpvz.domain.thumbnail.scaleToThumbnailMax
 import app.infinity.mpvz.domain.torrent.TorrentStreamingEngine
+import app.infinity.mpvz.music.MusicUserActions
 import app.infinity.mpvz.preferences.AdvancedPreferences
 import app.infinity.mpvz.preferences.AudioPreferences
 import app.infinity.mpvz.preferences.BrowserPreferences
@@ -68,6 +69,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -765,43 +767,71 @@ class MediaPlaybackService :
     if (itemChanged) refreshFavoriteState(item)
   }
 
+  private fun notificationFavoriteSource(item: PlaybackItem): String =
+    item.originalUri.ifBlank { item.playableUri }
+
+  private fun usesMusicFavorite(item: PlaybackItem, isAudio: Boolean): Boolean =
+    app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION && item.audiobook == null &&
+      (isAudio || MusicUserActions.isOnlineFavoriteTrack(item.stableId, notificationFavoriteSource(item)))
+
+  private fun notificationFavoritePath(item: PlaybackItem, musicFavorite: Boolean): String? {
+    val source = notificationFavoriteSource(item)
+    return if (musicFavorite) MusicUserActions.favoritePath(this, item.stableId, source)
+    else source.takeIf(String::isNotBlank)
+  }
+
+  private suspend fun changeNotificationFavorite(
+    item: PlaybackItem,
+    path: String,
+    name: String,
+    isAudio: Boolean,
+    musicFavorite: Boolean,
+  ): Boolean =
+    if (musicFavorite) {
+      check(path == notificationFavoritePath(item, true))
+      playlistRepository.changeMusicFavorite(path, name)
+    } else {
+      playlistRepository.toggleFavorite(path, name, isAudio)
+    }
+
   private fun refreshFavoriteState(item: PlaybackItem) {
     favoriteStateJob?.cancel()
     val expectedIdentifier = item.stableId
-    val favoritePath = if(app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION&&item.stableId.startsWith("online:"))item.stableId else item.originalUri.ifBlank { item.playableUri }
     val isAudio = resolveNotificationFavoriteIsAudio(item)
-    if (favoritePath.isBlank()) {
-      if (isCurrentFavorite) {
-        isCurrentFavorite = false
+    fun publish(favorite: Boolean) {
+      if (mediaIdentifier == expectedIdentifier && isCurrentFavorite != favorite) {
+        isCurrentFavorite = favorite
         refreshTransportControls()
       }
-      return
     }
-    favoriteStateJob =
-      serviceScope.launch {
-        playlistRepository.observeIsFavorite(favoritePath, isAudio).collect { favorite ->
-          if (mediaIdentifier == expectedIdentifier) {
-            if (isCurrentFavorite != favorite) {
-              isCurrentFavorite = favorite
-              refreshTransportControls()
-            }
+    favoriteStateJob = serviceScope.launch {
+      if (usesMusicFavorite(item, isAudio)) {
+        MusicUserActions.observeFavoritePath(this@MediaPlaybackService, item.stableId, notificationFavoriteSource(item))
+          .collectLatest { path ->
+            if (path == null) publish(false)
+            else playlistRepository.observeMusicFavorite(path).collect { publish(it) }
           }
-        }
+      } else {
+        val path = notificationFavoritePath(item, false)
+        if (path == null) publish(false)
+        else playlistRepository.observeIsFavorite(path, isAudio).collect { publish(it) }
       }
+    }
   }
 
-  /** Existing Progress-with-Chapters favorite path. Keep its behavior isolated and unchanged. */
+  /** Existing Progress-with-Chapters action retains the original audio/video categorization. */
   private fun toggleCurrentItemFavorite() {
     if (favoriteActionJob?.isActive == true) return
     val item = PlaybackSession.queue.value.currentItem ?: return
-    val favoritePath = if(app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION&&item.stableId.startsWith("online:"))item.stableId else item.originalUri.ifBlank { item.playableUri }
     val favoriteName = item.title?.takeIf { it.isNotBlank() } ?: mediaTitle
     val isAudio = resolveNotificationFavoriteIsAudio(item)
+    val musicFavorite = usesMusicFavorite(item, isAudio)
+    val favoritePath = notificationFavoritePath(item, musicFavorite) ?: return
     favoriteActionJob =
       serviceScope.launch {
         runCatching {
           withContext(Dispatchers.IO) {
-            playlistRepository.toggleFavorite(favoritePath, favoriteName, isAudio)
+            changeNotificationFavorite(item, favoritePath, favoriteName, isAudio, musicFavorite)
           }
         }.onFailure { error ->
           Log.e(TAG, "Failed to toggle favorite from notification", error)
@@ -812,21 +842,23 @@ class MediaPlaybackService :
   /** Media notification favorite path: serialize taps and publish the resulting state immediately. */
   private fun toggleCurrentMediaNotificationFavorite() {
     val item = PlaybackSession.queue.value.currentItem ?: return
-    val favoritePath = if(app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION&&item.stableId.startsWith("online:"))item.stableId else item.originalUri.ifBlank { item.playableUri }
-    if (favoritePath.isBlank()) return
     val favoriteName = item.title?.takeIf { it.isNotBlank() } ?: mediaTitle
     val isAudio = resolveNotificationFavoriteIsAudio(item)
+    val musicFavorite = usesMusicFavorite(item, isAudio)
+    val favoritePath = notificationFavoritePath(item, musicFavorite) ?: return
     val expectedIdentifier = item.stableId
 
     serviceScope.launch {
       runCatching {
         withContext(Dispatchers.IO) {
           mediaFavoriteActionMutex.withLock {
-            playlistRepository.toggleFavorite(favoritePath, favoriteName, isAudio)
+            changeNotificationFavorite(item, favoritePath, favoriteName, isAudio, musicFavorite)
           }
         }
       }.onSuccess { favorite ->
-        if (mediaIdentifier == expectedIdentifier && isCurrentFavorite != favorite) {
+        if (mediaIdentifier == expectedIdentifier && notificationFavoritePath(item, musicFavorite) == favoritePath &&
+          isCurrentFavorite != favorite
+        ) {
           isCurrentFavorite = favorite
           refreshTransportControls()
         }

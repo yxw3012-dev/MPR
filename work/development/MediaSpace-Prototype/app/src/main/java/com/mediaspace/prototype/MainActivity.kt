@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -299,7 +300,8 @@ internal val demo = mutableStateListOf(
 @Composable internal fun Player(song: Song, playing: Boolean, favorite: Boolean, progress: Float,
   seek: (Float) -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit, like: () -> Unit,
   coverQueue:List<Int>,coverDirection:Int,coverSession:Int,rewinding:Boolean=false,hasQueue:Boolean=true,
-  resolveCoverSong:(Int)->Song={demo[it]},onOpenCover:(()->Unit)?=null) {
+  resolveCoverSong:(Int)->Song={demo[it]},onOpenCover:(()->Unit)?=null,
+  favoriteBusy:Boolean=false,favoriteNotice:String?=null) {
   val shownProgress by androidx.compose.animation.core.animateFloatAsState(
     targetValue=if(rewinding)0f else progress,
     animationSpec=if(rewinding)androidx.compose.animation.core.tween(260) else androidx.compose.animation.core.snap(),label="track rewind")
@@ -334,7 +336,22 @@ internal val demo = mutableStateListOf(
         Modifier.align(Alignment.TopEnd).width(coverHitWidth).height(216.dp),previous,next,resolveCoverSong,onOpenCover)
       val heartX=maxWidth-cover-24.dp
       val heartY=cover*(164.56f/184f)
-      FavoriteButton(favorite,song.name,Modifier.offset(x=heartX,y=heartY),onClick=like)
+      Box(Modifier.offset(x=heartX,y=heartY).zIndex(2f)){
+        FavoriteButton(favorite,song.identity.ifBlank{song.name},enabled=!favoriteBusy,onClick=like)
+        favoriteNotice?.let{HomeFavoriteNotice(it)}
+      }
+    }
+  }
+}
+
+@Composable private fun HomeFavoriteNotice(message:String){
+  val offset=with(androidx.compose.ui.platform.LocalDensity.current){IntOffset(0,-30.dp.roundToPx())}
+  androidx.compose.ui.window.Popup(
+    alignment=Alignment.TopCenter,offset=offset,
+    properties=androidx.compose.ui.window.PopupProperties(focusable=false,dismissOnBackPress=false,dismissOnClickOutside=false),
+  ){
+    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(10.dp),color=Color.Black,contentColor=Color.White){
+      Text(message,Modifier.padding(horizontal=10.dp,vertical=6.dp),fontSize=12.sp)
     }
   }
 }

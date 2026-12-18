@@ -160,6 +160,7 @@ import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import app.infinity.mpvz.R
+import app.infinity.mpvz.music.MusicUserActions
 import app.infinity.mpvz.domain.thumbnail.EmbeddedArtworkResolver
 import app.infinity.mpvz.presentation.components.RemoteImage
 import app.infinity.mpvz.preferences.AppearancePreferences
@@ -194,6 +195,9 @@ import app.infinity.mpvz.utils.media.fileExtension
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -600,7 +604,7 @@ private enum class CoverSwipeDirection {
   PREV,
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class)
 @Composable
 fun AudioPlayerControls(
   viewModel: PlayerViewModel,
@@ -633,18 +637,16 @@ fun AudioPlayerControls(
   var playerNotice by remember { mutableStateOf<PlayerControlNotice?>(null) }
   var noticeSerial by remember { mutableLongStateOf(0L) }
   var preparingDownload by remember { mutableStateOf(false) }
-  fun showPlayerNotice(anchor:PlayerControlAnchor,text:String,pending:Boolean=false,trackBound:Boolean=false,expectedTrack:String?=currentTrackForFeedback) {
+  fun showPlayerNotice(anchor:PlayerControlAnchor,text:String,trackBound:Boolean=false,expectedTrack:String?=currentTrackForFeedback) {
     if(trackBound&&expectedTrack!=currentTrackForFeedback)return
-    playerNotice=PlayerControlNotice(anchor,text,++noticeSerial,pending,trackBound,expectedTrack)
+    playerNotice=PlayerControlNotice(anchor,text,++noticeSerial,trackBound,expectedTrack)
   }
   fun playerNoticeFor(anchor:PlayerControlAnchor):String? =
     playerNotice?.takeIf{it.anchor==anchor&&(!it.trackBound||it.trackId==currentItem?.stableId)}?.text
   LaunchedEffect(playerNotice?.serial) {
     val shown=playerNotice?:return@LaunchedEffect
-    if(!shown.pending){
-      kotlinx.coroutines.delay(3000L)
-      if(playerNotice?.serial==shown.serial)playerNotice=null
-    }
+    kotlinx.coroutines.delay(1600L)
+    if(playerNotice?.serial==shown.serial)playerNotice=null
   }
   LaunchedEffect(currentItem?.stableId) {
     if(playerNotice?.let{it.trackBound&&it.trackId!=currentItem?.stableId}==true)playerNotice=null
@@ -925,8 +927,19 @@ fun AudioPlayerControls(
     }
   }
 
-  val isCurrentTrackFavoriteLocal by remember(favoriteMediaPath) {
-    playlistRepository.observeIsFavorite(favoriteMediaPath.orEmpty(), isAudio = true)
+  val useMusicFavorite = app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION &&
+    !isAudiobook && activeJellyfinServer == null
+  val favoriteSource = currentItem?.originalUri?.takeIf(String::isNotBlank)
+    ?: mediaPath?.takeIf(String::isNotBlank) ?: currentMediaSource
+  val favoriteStableId = currentItem?.stableId
+  val isCurrentTrackFavoriteLocal by remember(useMusicFavorite, favoriteStableId, favoriteSource, favoriteMediaPath) {
+    if (useMusicFavorite) {
+      MusicUserActions.observeFavoritePath(context, favoriteStableId, favoriteSource).flatMapLatest { path ->
+        if (path == null) flowOf(false) else playlistRepository.observeMusicFavorite(path)
+      }
+    } else {
+      playlistRepository.observeIsFavorite(favoriteMediaPath.orEmpty(), isAudio = true)
+    }
   }.collectAsState(initial = false)
 
   val isCurrentTrackFavorite = jellyfinFavoriteOverride ?: isCurrentTrackFavoriteLocal
@@ -1546,7 +1559,14 @@ fun AudioPlayerControls(
             // Favorite Button (right before Add to Playlist)
             ReactiveIconButton(
               onClick = {
-                val path = favoriteMediaPath ?: return@ReactiveIconButton
+                val path = if (useMusicFavorite) MusicUserActions.favoritePath(context, favoriteStableId, favoriteSource)
+                else favoriteMediaPath
+                if (path.isNullOrBlank()) {
+                  if (useMusicFavorite) {
+                    showPlayerNotice(PlayerControlAnchor.Favorite,"歌曲或账号已变化，请从音乐页重新打开",trackBound=true,expectedTrack=favoriteStableId)
+                  }
+                  return@ReactiveIconButton
+                }
                 val server = activeJellyfinServer
                 val itemId = jellyfinInfo?.second
                 val newFavState = !isCurrentTrackFavorite
@@ -1554,7 +1574,14 @@ fun AudioPlayerControls(
                 coroutineScope.launch {
                   val track = currentItem?.stableId
                   val saved = try {
-                    playlistRepository.toggleFavorite(filePath = path, fileName = displayTitle, isAudio = true)
+                    if (useMusicFavorite) {
+                      withContext(Dispatchers.IO) {
+                        check(path == MusicUserActions.favoritePath(context, favoriteStableId, favoriteSource))
+                        playlistRepository.changeMusicFavorite(path, displayTitle, desired = newFavState)
+                      }
+                    } else {
+                      playlistRepository.toggleFavorite(filePath = path, fileName = displayTitle, isAudio = true)
+                    }
                   } catch(e:kotlinx.coroutines.CancellationException) {
                     throw e
                   } catch(_:Exception) {
@@ -1764,16 +1791,17 @@ fun AudioPlayerControls(
       val item=currentItem
       val track=item?.stableId
       preparingDownload=true
-      showPlayerNotice(PlayerControlAnchor.Download,"正在准备下载…",pending=true,trackBound=true,expectedTrack=track)
+      showPlayerNotice(PlayerControlAnchor.Download,"正在准备下载…",trackBound=true,expectedTrack=track)
+      val downloadNotice=noticeSerial
       coroutineScope.launch {
         try {
           val result=app.infinity.mpvz.music.MusicUserActions.downloadCurrent(context,item?.originalUri,track)
-          if(playerNotice?.anchor==PlayerControlAnchor.Download)showPlayerNotice(PlayerControlAnchor.Download,result,trackBound=true,expectedTrack=track)
+          if(noticeSerial==downloadNotice)showPlayerNotice(PlayerControlAnchor.Download,result,trackBound=true,expectedTrack=track)
         } catch(e:kotlinx.coroutines.CancellationException) {
           if(playerNotice?.anchor==PlayerControlAnchor.Download&&playerNotice?.trackId==track)playerNotice=null
           throw e
         } catch(e:Exception) {
-          if(playerNotice?.anchor==PlayerControlAnchor.Download)showPlayerNotice(
+          if(noticeSerial==downloadNotice)showPlayerNotice(
             PlayerControlAnchor.Download,app.infinity.mpvz.music.OnlineMusicRepository.safeMessage(e),trackBound=true,expectedTrack=track,
           )
         } finally {
@@ -1788,8 +1816,7 @@ fun AudioPlayerControls(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         ReactiveIconButton(
-          onClick = { onOpenSheet(Sheets.Equalizer);showPlayerNotice(PlayerControlAnchor.Equalizer,"均衡器") },
-          feedback = playerNoticeFor(PlayerControlAnchor.Equalizer),
+          onClick = { onOpenSheet(Sheets.Equalizer) },
           enabled = !audioFiltersConfigOwned,
           modifier =
             Modifier
@@ -1941,8 +1968,7 @@ fun AudioPlayerControls(
           }
           Spacer(modifier = Modifier.width(12.dp))
           ReactiveIconButton(
-            onClick = { onOpenSheet(if(isAudiobook) Sheets.Chapters else Sheets.Playlist);showPlayerNotice(PlayerControlAnchor.Queue,if(isAudiobook) "章节" else "当前播放列表") },
-            feedback = playerNoticeFor(PlayerControlAnchor.Queue),
+            onClick = { onOpenSheet(if(isAudiobook) Sheets.Chapters else Sheets.Playlist) },
             modifier =
               Modifier
                 .clip(
@@ -2503,13 +2529,12 @@ private fun formatSec(totalSeconds: Long): String {
   }
 }
 
-private enum class PlayerControlAnchor { Cover, Favorite, Equalizer, Mode, Visualizer, Lyrics, Download, Background, Queue }
+private enum class PlayerControlAnchor { Cover, Favorite, Mode, Visualizer, Lyrics, Download, Background }
 
 private data class PlayerControlNotice(
   val anchor:PlayerControlAnchor,
   val text:String,
   val serial:Long,
-  val pending:Boolean,
   val trackBound:Boolean,
   val trackId:String?,
 )
@@ -2544,8 +2569,8 @@ private fun PlayerControlBubble(text:String){
     LaunchedEffect(Unit){appearance.animateTo(1f,tween(150))}
     Surface(
       shape=RoundedCornerShape(12.dp),
-      color=MaterialTheme.colorScheme.inverseSurface,
-      contentColor=MaterialTheme.colorScheme.inverseOnSurface,
+      color=Color.Black,
+      contentColor=Color.White,
       shadowElevation=3.dp,
       modifier=Modifier.widthIn(max=240.dp).graphicsLayer{
         alpha=appearance.value
