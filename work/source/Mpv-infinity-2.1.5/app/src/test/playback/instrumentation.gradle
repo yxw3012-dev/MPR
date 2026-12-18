@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Opt in to the active integration UI variant when compiling the Android device tests.
+allprojects {
+  plugins.withId("com.android.application") {
+    androidComponents.finalizeDsl { dsl -> dsl.testBuildType = 'mediaSpace' }
+  }
+}

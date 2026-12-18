@@ -9,6 +9,8 @@
 
 package app.infinity.mpvz.presentation.crash
 
+import app.infinity.mpvz.music.MusicRedaction
+
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
@@ -91,7 +93,7 @@ class CrashActivity : AppCompatActivity() {
     val debugLogsMode = intent.getBooleanExtra(EXTRA_DEBUG_LOGS_MODE, false)
     if (!debugLogsMode) {
       lifecycle.coroutineScope.launch {
-        logcat = collectLogcat()
+        logcat = withContext(Dispatchers.IO) { collectLogcat() }
       }
     }
     setContent {
@@ -218,11 +220,11 @@ class CrashActivity : AppCompatActivity() {
           appendLine()
           if (!crashLogs.isNullOrBlank()) {
             appendLine("Exception:")
-            appendLine(crashLogs)
+            appendLine(MusicRedaction.lines(crashLogs))
             appendLine()
           }
           appendLine("Logcat:")
-          appendLine(logcat)
+          appendLine(MusicRedaction.lines(logcat))
         }.toString()
 
     fun collectLogcat(): String {
@@ -230,7 +232,8 @@ class CrashActivity : AppCompatActivity() {
       val reader = BufferedReader(InputStreamReader(process.exec("logcat -d").inputStream))
       val logcat = StringBuilder()
       // reader.lines() looks much nicer so why not use it on devices that support it?
-      reader.lines().forEach(logcat::appendLine)
+      val cleaner = MusicRedaction.Lines()
+      reader.useLines { lines -> lines.forEach { logcat.appendLine(cleaner.next(it)) } }
       val media3Lines =
         logcat
           .lineSequence()

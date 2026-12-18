@@ -10,6 +10,7 @@
 package app.infinity.mpvz.presentation.crash
 
 import android.os.Process
+import app.infinity.mpvz.music.MusicRedaction
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
@@ -162,6 +163,7 @@ internal object DebugLogReader {
     if (lines.isEmpty()) return emptyList()
 
     val now = System.currentTimeMillis()
+    val cleaner = MusicRedaction.Lines()
     val parsed = ArrayList<DebugLogEntry>(minOf(lines.size, DEBUG_LOG_ENTRY_LIMIT))
     lines.forEachIndexed { index, line ->
       if (line.isBlank() || line.startsWith("--------- beginning of")) return@forEachIndexed
@@ -169,7 +171,7 @@ internal object DebugLogReader {
       val entry = parseKnownLine(line, now, index)
       if (entry != null) {
         if (expectedPid == null || entry.pid == null || entry.pid == expectedPid) {
-          parsed += entry
+          parsed += entry.copy(tag = MusicRedaction.clean(entry.tag, 120), message = cleaner.next(entry.message, entry.tag))
         }
       } else if (allowRawFallback) {
         // The primary command is already --pid filtered. Preserve vendor-specific lines rather
@@ -181,7 +183,7 @@ internal object DebugLogReader {
             timestamp = formatDisplayTime(now),
             level = DebugLogLevel.Info,
             tag = "logcat",
-            message = line,
+            message = cleaner.next(line),
             pid = expectedPid,
           )
       }

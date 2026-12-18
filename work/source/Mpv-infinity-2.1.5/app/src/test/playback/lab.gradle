@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Opt-in Linux host lab. This init script adds nothing to application dependencies or Android variants.
+allprojects { p ->
+  plugins.withId("com.android.application") {
+    def host = configurations.detachedConfiguration(
+        dependencies.create("org.jetbrains.kotlin:kotlin-stdlib:2.4.10"),
+        dependencies.create("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0"),
+        dependencies.create("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.11.0"),
+        dependencies.create("com.squareup.okhttp3:okhttp-jvm:5.5.0"),
+        dependencies.create("com.squareup.okio:okio-jvm:3.18.1"),
+        dependencies.create("org.jsoup:jsoup:1.23.2"),
+        dependencies.create("junit:junit:4.13.2"),
+        dependencies.create("org.nanohttpd:nanohttpd:2.3.1"))
+    def testSrc = file("src/test/java/app/infinity/mpvz/music")
+    def fixture = file("src/test/playback")
+    def forLab = { spec ->
+      spec.args new File(fixture, "mpv-observe.lua").absolutePath
+      spec.jvmArgs "-XX:ActiveProcessorCount=2"
+      spec.maxHeapSize = "512m"
+    }
+    ["MusicPlaybackLab", "MusicStabilityLab", "MusicRecoveryLab", "MusicClipLab", "MusicBiliLab", "MusicLicensedLab"].each { entry ->
+      tasks.register(entry.uncapitalize(), JavaExec) {
+        def unit = tasks.named("testStandardMediaSpaceUnitTest")
+        dependsOn(unit)
+        classpath = host + unit.get().classpath
+        mainClass = "app.infinity.mpvz.music.$entry"
+        if (entry == "MusicRecoveryLab") environment("MPR_FORMAT", "mp3")
+        if (entry == "MusicLicensedLab") {
+          environment("MPR_FORMAT", "vorbis")
+          def trust = System.getProperty("javax.net.ssl.trustStore")
+          if (trust) systemProperty("javax.net.ssl.trustStore", trust)
+        }
+        forLab(delegate)
+      }
+    }
+
+    // Compile the original gateway and its original policy classes from the exact base revision.
+    // Only Android-only services and the remote URL producers are substituted in baseline/.
+    def compiler = configurations.detachedConfiguration(
+        dependencies.create("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.4.10"))
+    def legacy = file("${layout.buildDirectory.get()}/musicLegacyLab")
+    def sources = new File(legacy, "sources")
+    def classes = new File(legacy, "classes")
+    def revision = "ebaa23f4689b68a71863b787c580756794e2cdf3"
+    def path = "work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz"
+    def sourceAt = { name ->
+      providers.exec {
+        workingDir(p.projectDir)
+        commandLine("git", "show", "${revision}:${path}/${name}.kt")
+      }.standardOutput.asText.get()
+    }
+    def prepare = tasks.register("musicPrepareBaseline") {
+      inputs.property("revision", revision)
+      outputs.dir(sources)
+      doLast {
+        sources.mkdirs()
+        ["MusicGateway", "MusicPlaybackRequests", "MusicResolutionState", "MusicPlaybackTrace",
+         "MusicAlternativePolicy", "MusicResolutionPolicy", "MusicHttpTrace", "MusicMediaConnection",
+         "MusicAudioCache", "MusicAudioContentCheck", "MusicConnectionPolicy", "MusicResolutionFailure",
+         "OnlineMusicModels", "BilibiliMusicApi", "MusicPlaybackPolicy"].each { name ->
+          new File(sources, "${name}.kt").text = sourceAt("music/${name}")
+        }
+        ["network/OkHttpCoroutines", "data/network/proxy/HttpByteRange"].each { name ->
+          new File(sources, name.tokenize("/").last() + ".kt").text = sourceAt(name)
+        }
+        new File(sources, "RepeatMode.kt").text = "package app.infinity.mpvz.ui.player\n" +
+            sourceAt("ui/player/PlaybackModels").readLines().dropWhile { !it.startsWith("enum class RepeatMode") }
+              .takeWhile { !it.startsWith("enum class PlaybackPhase") }.join("\n") + "\n"
+        // Only the declarations used by the gateway. Do not link the Android import manager.
+        new File(sources, "SourceTypes.kt").text = sourceAt("music/MusicSourceSecurity").readLines()
+            .takeWhile { !it.startsWith("internal const val") }.join("\n") + "\n" +
+            sourceAt("music/MusicSourceNetworkPolicy").readLines().find {
+              it.startsWith("internal fun musicSourceUsesBuiltinTransport")
+            } + "\n"
+      }
+    }
+    def compileLegacy = tasks.register("musicCompileBaseline", JavaExec) {
+      dependsOn(prepare)
+      classpath = compiler
+      mainClass = "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler"
+      maxHeapSize = "1200m"
+      jvmArgs "-XX:ActiveProcessorCount=2"
+      def filesToBuild = files(fileTree(sources), fileTree(new File(fixture, "baseline")) { include "*.kt" },
+          new File(testSrc, "MusicFixtureOrigin.kt"), new File(testSrc, "MusicMpvHost.kt"),
+          new File(testSrc, "MusicMatchCorpusTest.kt"), new File(testSrc, "MusicSourceReplayTest.kt"),
+          new File(testSrc, "MusicMetadataLab.kt"))
+      inputs.files(filesToBuild, host)
+      outputs.dir(classes)
+      doFirst {
+        args "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", host.asPath, "-d", classes.absolutePath
+        args filesToBuild.files.collect { it.absolutePath }
+      }
+    }
+    ["baseline", "candidate"].each { version ->
+      tasks.register("musicMetadata" + version.capitalize(), JavaExec) {
+        if (version == "baseline") {
+          dependsOn(compileLegacy)
+          classpath = files(classes) + host
+        } else {
+          def unit = tasks.named("testStandardMediaSpaceUnitTest")
+          dependsOn(unit)
+          classpath = host + unit.get().classpath
+        }
+        mainClass = "app.infinity.mpvz.music.MusicMetadataLab"
+        args version
+        maxHeapSize = "512m"
+      }
+    }
+    tasks.register("musicLegacyLab", JavaExec) {
+      dependsOn(compileLegacy)
+      classpath = files(classes) + host
+      mainClass = "app.infinity.mpvz.music.LegacyLab"
+      forLab(delegate)
+    }
+  }
+}

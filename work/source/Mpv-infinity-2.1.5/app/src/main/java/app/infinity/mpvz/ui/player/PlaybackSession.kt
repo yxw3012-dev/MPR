@@ -20,6 +20,18 @@ import app.infinity.mpvz.data.network.proxy.HlsStreamingProxy
 import app.infinity.mpvz.data.network.proxy.NetworkStreamingProxy
 import app.infinity.mpvz.domain.network.NetworkPlaybackUri
 import app.infinity.mpvz.preferences.MpvConfigOverridePolicy
+import app.infinity.mpvz.preferences.PlayerPreferences
+import app.infinity.mpvz.music.MusicFailureKind
+import app.infinity.mpvz.music.MusicGateway
+import app.infinity.mpvz.music.MusicLayer
+import app.infinity.mpvz.music.MusicPlaybackOutcome
+import app.infinity.mpvz.music.MusicPlaybackRun
+import app.infinity.mpvz.music.MusicPlaybackStage
+import app.infinity.mpvz.music.MusicPlaybackRequests
+import app.infinity.mpvz.music.MusicPlaybackTrace
+import app.infinity.mpvz.music.MusicRecoveryPolicy
+import app.infinity.mpvz.music.MusicResult
+import app.infinity.mpvz.music.OnlineMusic
 import `is`.xyz.mpv.MPVLib
 import `is`.xyz.mpv.MPVNode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,6 +150,7 @@ object PlaybackSession : MPVLib.EventObserver {
   )
 
   private val nativeLock = ReentrantLock(true)
+  private var music: MusicPlayerBridge? = null
   private val observers = CopyOnWriteArraySet<MPVLib.EventObserver>()
   private val _state = MutableStateFlow(PlaybackSessionState())
   private val _queue = MutableStateFlow(PlaybackQueueState())
@@ -395,6 +408,7 @@ object PlaybackSession : MPVLib.EventObserver {
       AudiobookPlayback.capture()
       loadedPlaybackItem = null
 
+      cancelMusicLocked()
       val nextGeneration = _state.value.generation + 1L
       suspendedVideoTrack = null
       deferredVideoSelectionGeneration = null
@@ -498,6 +512,7 @@ object PlaybackSession : MPVLib.EventObserver {
   }
 
   private fun destroyLocked() {
+    cancelMusicLocked()
     updateState { it.copy(phase = PlaybackPhase.STOPPING) }
     desiredPaused = true
     loadedGeneration = 0L
@@ -677,9 +692,12 @@ object PlaybackSession : MPVLib.EventObserver {
     initialPositionSeconds: Double? = null,
     flattenEditions: Boolean = false,
     initiallyPaused: Boolean = false,
+    musicTrace: MusicPlaybackTrace? = null,
     commit: ((() -> Long) -> Long)? = null,
   ): Long {
-    val resolved = resolvePlayableUri(item)
+    // Selecting an online ticket cancels the previous stream. Only the winning UI commit may do it.
+    val resolved = if (item.originalUri.startsWith("lxmusic://")) ResolvedPlayable(item.originalUri)
+      else resolvePlayableUri(item)
     return try {
       var previous: NetworkStreamRegistration? = null
       var previousAuxiliary = emptyList<NetworkStreamRegistration>()
@@ -694,6 +712,7 @@ object PlaybackSession : MPVLib.EventObserver {
               initialPositionSeconds = initialPositionSeconds,
               flattenEditions = flattenEditions,
               initiallyPaused = initiallyPaused,
+              musicRun = musicTrace?.let { MusicPlaybackRun(it) },
             )
           if (generation >= 0L) {
             previous = activeNetworkStream
@@ -730,6 +749,7 @@ object PlaybackSession : MPVLib.EventObserver {
     initialPositionSeconds: Double? = null,
     flattenEditions: Boolean = false,
     initiallyPaused: Boolean = false,
+    musicRun: MusicPlaybackRun? = null,
   ): Long =
     withCore(default = -1L) {
       if (_state.value.phase == PlaybackPhase.STOPPING) return@withCore -1L
@@ -774,6 +794,12 @@ object PlaybackSession : MPVLib.EventObserver {
       beginPlaybackTransitionAudioGuardLocked(canRestore = true)
 
       val generation = _state.value.generation + 1L
+      val target = if (resolvedItem.originalUri.startsWith("lxmusic://")) {
+        startMusicLocked(resolvedItem, generation, musicRun, initialPositionSeconds)
+      } else {
+        cancelMusicLocked()
+        playableUri
+      }
       val initialPosition = initialPositionSeconds?.takeIf { it.isFinite() && it > 0.0 }
       pendingPositionRestoreGeneration =
         generation.takeIf {
@@ -815,10 +841,121 @@ object PlaybackSession : MPVLib.EventObserver {
             add("flatten-editions=yes")
           }
         }.joinToString(",")
-      MPVLib.command("loadfile", playableUri, "replace", "-1", loadOptions)
+      try {
+        MPVLib.command("loadfile", target, "replace", "-1", loadOptions)
+        music?.submitted()
+      } catch (e: Exception) {
+        music?.ticket?.trace?.let { trace ->
+          trace.error(MusicPlaybackStage.MPV_START, e, MusicLayer.PLAYER, MusicFailureKind.PLAYER)
+          trace.publish(MusicResult.FAILED)
+          cancelMusicLocked()
+        }
+        throw e
+      }
       propBoolean.emit("pause", holdForPositionRestore || desiredPaused)
       generation
     }
+
+  private fun cancelMusicLocked() {
+    music?.dispose()
+    music = null
+    OnlineMusic.cancelPlayback()
+  }
+
+  private fun startMusicLocked(
+    item: PlaybackItem, generation: Long, request: MusicPlaybackRun?, initialPosition: Double?,
+  ): String {
+    val context = requireNotNull(applicationContext)
+    val repo = OnlineMusic.get(context)
+    val run = request ?: MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics))
+    initialPosition?.takeIf { it.isFinite() && it > 0 }?.let { run.lastPosition = it }
+    val queue = _queue.value
+    run.trace.bind(generation, queue.currentIndex, queue.items.size,
+      "repeat=${queue.repeatMode} shuffle=${queue.shuffleEnabled}", recovery = run.retry > 0)
+    music?.dispose()
+    music = null
+    return try {
+      val uri = MusicGateway.get(context).startPlayback(item.originalUri, run)
+      music = MusicPlayerBridge(
+        generation, uri, requireNotNull(repo.playbackRequests.current(run)), repo, nativeLock,
+        desiredPaused = { desiredPaused }, failed = ::recoverMusicLocked,
+      )
+      uri
+    } catch (e: Exception) {
+      run.trace.error(MusicPlaybackStage.PROXY, e, MusicLayer.PROXY, MusicFailureKind.PROXY)
+      run.trace.publish(MusicResult.FAILED)
+      cancelMusicLocked()
+      throw e
+    }
+  }
+
+  private fun recoverMusicLocked(owner: MusicPlayerBridge, kind: MusicFailureKind) {
+    val state = _state.value
+    val item = state.currentItem ?: return
+    if (!initialized || owner !== music || owner.generation != state.generation || state.phase == PlaybackPhase.STOPPING) return
+    recoverMusicItemLocked(item, owner.ticket, kind)
+  }
+
+  /** The native video renderer can hand a failed MV back to the session. The same deadline,
+   * queue identity and logical request survive that handoff. */
+  internal fun recoverNativeMusic(ticket: MusicPlaybackRequests.Ticket, kind: MusicFailureKind, paused: Boolean): Boolean =
+    nativeLock.withLock {
+      val item = _queue.value.currentItem ?: return@withLock false
+      if (!initialized || _state.value.phase == PlaybackPhase.STOPPING || item.originalUri != ticket.identity ||
+        OnlineMusic.get(requireNotNull(applicationContext)).playbackRequests.current(ticket.run) !== ticket
+      ) return@withLock false
+      desiredPaused = paused
+      recoverMusicItemLocked(item, ticket, kind)
+      true
+    }
+
+  private fun recoverMusicItemLocked(item: PlaybackItem, ticket: MusicPlaybackRequests.Ticket, kind: MusicFailureKind) {
+    val run = ticket.run
+    val trace = run.trace
+    val queue = _queue.value
+    val repo = OnlineMusic.get(requireNotNull(applicationContext))
+    if (repo.playbackRequests.current(run) !== ticket) return
+    try {
+      if (MusicRecoveryPolicy.beginRetry(ticket, kind, System.nanoTime() / 1_000_000)) {
+        if (load(item.originalUri, item, initialPositionSeconds = run.lastPosition,
+            initiallyPaused = desiredPaused, musicRun = run) >= 0) return
+      }
+      if (run.retry > 0) trace.record(MusicPlaybackStage.RECOVERY, MusicPlaybackOutcome.ERROR, detail = "reason=$kind")
+      val next = PlaybackQueueReducer.next(queue)
+      val candidate = next?.currentItem
+      val autoplay = queue.repeatMode == RepeatMode.ALL || runCatching {
+        val preferences = org.koin.core.context.GlobalContext.get().get<PlayerPreferences>()
+        if (item.declaredMediaKind() == DeclaredPlaybackMediaKind.VIDEO) preferences.autoplayNextVideo.get()
+        else preferences.autoplayNextAudio.get()
+      }.getOrDefault(false)
+      if (autoplay && queue.currentItem?.originalUri == ticket.identity && kind != MusicFailureKind.AUDIO_OUTPUT &&
+        candidate != null && MusicRecoveryPolicy.skip(ticket.identity, candidate.originalUri, run.skipped,
+          desiredPaused, queue.repeatMode == RepeatMode.ONE)) {
+        val nextRun = MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics), run.skipped + ticket.identity)
+        trace.record(MusicPlaybackStage.SKIP, MusicPlaybackOutcome.SKIPPED,
+          detail = "reason=$kind next=${next.currentIndex}", relatedTraceId = nextRun.trace.id)
+        trace.publish(MusicResult.SKIPPED)
+        _queue.value = next
+        if (load(candidate.originalUri, candidate, musicRun = nextRun) >= 0) return
+      }
+    } catch (e: Exception) {
+      trace.error(MusicPlaybackStage.RECOVERY, e, MusicLayer.PLAYER, MusicFailureKind.PLAYER)
+    }
+    trace.record(MusicPlaybackStage.END, MusicPlaybackOutcome.ERROR, detail = "reason=$kind")
+    trace.publish(MusicResult.FAILED)
+    cancelMusicLocked()
+    desiredPaused = true
+    runCatching { MPVLib.setPropertyBoolean("pause", true) }
+    val message = when (kind) {
+      MusicFailureKind.AUDIO_OUTPUT -> "播放失败，请检查音频输出设备"
+      MusicFailureKind.TIMEOUT, MusicFailureKind.BUFFER_TIMEOUT -> "播放失败，音源连接或缓冲超时"
+      else -> "播放失败，请查看音源诊断（${trace.id.take(8)}）"
+    }
+    repo.status.value = message
+    updateState { it.copy(phase = PlaybackPhase.ERROR, activeGeneration = 0L, paused = true, error = message) }
+    propBoolean.emit("pause", true)
+    clearTimelinePropertiesLocked()
+  }
 
   /** Publishes a terminal UI state when a load never produces a native completion event. */
   fun reportLoadTimeout(
@@ -1197,6 +1334,7 @@ object PlaybackSession : MPVLib.EventObserver {
     property: String,
     value: Boolean,
   ) {
+    if (property == "eof-reached" && nativeLock.withLock { music?.eof(value) == false }) return
     val effectiveValue =
       if (property == "pause" && _state.value.phase == PlaybackPhase.LOADING) _state.value.paused else value
     if (property == "pause") updateState { it.copy(paused = effectiveValue) }
@@ -1242,6 +1380,7 @@ object PlaybackSession : MPVLib.EventObserver {
       nativeLock.withLock {
         when (eventId) {
           MPVLib.MpvEvent.MPV_EVENT_START_FILE -> {
+            if (music?.started(data) == false) return@withLock false
             // loadfile 'replace' commands can coalesce inside one mpv dispatch batch, in which case
             // mpv only ever starts the newest target and emits a single START_FILE for it. Any
             // per-load FIFO desyncs permanently on that skip, so the started file is always
@@ -1257,6 +1396,7 @@ object PlaybackSession : MPVLib.EventObserver {
               runCatching { MPVLib.command("stop") }
               return@withLock true
             }
+            if (music?.loaded() == false) return@withLock false
             loadedGeneration = current.generation
             loadedPlaybackItem = current.currentItem
             loadedAudiobookEnded = false
@@ -1305,6 +1445,7 @@ object PlaybackSession : MPVLib.EventObserver {
             true
           }
           MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
+            music?.restart()
             scheduleSeekAudioGuardRestoreLocked(SEEK_AUDIO_RESTORE_DELAY_MS)
             if (_state.value.phase != PlaybackPhase.STOPPING) {
               schedulePlaybackTransitionAudioGuardRestoreLocked(PLAYBACK_TRANSITION_AUDIO_RESTORE_DELAY_MS)
@@ -1321,8 +1462,13 @@ object PlaybackSession : MPVLib.EventObserver {
               }
               return@withLock true
             }
+            if (music != null && current.activeGeneration != current.generation) return@withLock false
             if (current.activeGeneration == current.generation) {
               val reason = parseEndFileReason(data)
+              if (reason != EndFileReason.REDIRECT && music?.consumeEnd(
+                  data, reason == EndFileReason.EOF, reason == EndFileReason.STOP || reason == EndFileReason.QUIT,
+                  parseEndFileError(data),
+                ) == true) return@withLock false
               if (reason == EndFileReason.EOF) AudiobookPlayback.capture(reachedEnd = true)
               if (reason == EndFileReason.REDIRECT && loadedGeneration != current.generation) {
                 // Redirects emit END_FILE before mpv starts the resolved target. Preserve LOADING;
@@ -1343,8 +1489,7 @@ object PlaybackSession : MPVLib.EventObserver {
                 if (isFailure) {
                   Log.w(
                     TAG,
-                    "Load generation ${current.generation} failed before FILE_LOADED: $error; " +
-                      "event=${runCatching { data.toJson() }.getOrDefault("unavailable")}",
+                    "Load generation ${current.generation} failed (${reason.name})",
                   )
                 }
                 updateState {
@@ -1362,6 +1507,7 @@ object PlaybackSession : MPVLib.EventObserver {
             true
           }
           MPVLib.MpvEvent.MPV_EVENT_SHUTDOWN -> {
+            cancelMusicLocked()
             loadedPlaybackItem = null
             loadedAudiobookEnded = false
             loadedAudiobookDurationMs = 0L
@@ -1694,6 +1840,9 @@ object PlaybackSession : MPVLib.EventObserver {
    */
   fun resolvePlayableUriForNative(item: PlaybackItem): String {
     releaseActiveNetworkStream()
+    // Music owns a ticket and progress observer in the selected renderer. Opening it here would
+    // produce a second unobserved ticket and leak its loopback URI into Media3's generic cache.
+    if (item.originalUri.startsWith("lxmusic://")) return item.originalUri
     // Keep MediaStore content URIs for Media3. ContentDataSource can obtain the provider's
     // descriptor directly; converting this back to file:// reintroduces the slow FUSE path.
     if (item.playableUri.startsWith("content://")) return item.playableUri
@@ -1704,10 +1853,6 @@ object PlaybackSession : MPVLib.EventObserver {
   }
 
   private fun resolvePlayableUri(item: PlaybackItem): ResolvedPlayable {
-    if (item.originalUri.startsWith("lxmusic://")) {
-      val musicContext = applicationContext ?: error("Playback context unavailable")
-      return ResolvedPlayable(app.infinity.mpvz.music.OnlineMusic.gateway(musicContext, item.originalUri))
-    }
     val reference =
       NetworkPlaybackUri.parse(item.playableUri)
         ?: item.networkSource?.let { source ->

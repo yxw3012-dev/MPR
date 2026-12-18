@@ -1,0 +1,334 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+package app.infinity.mpvz.presentation.crash
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.infinity.mpvz.music.*
+import app.infinity.mpvz.ui.icons.Icon
+import app.infinity.mpvz.ui.icons.Icons
+import app.infinity.mpvz.utils.clipboard.SafeClipboard
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val displayTime = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+private val periods = linkedMapOf("0" to "全部时间", "1" to "近 1 小时", "24" to "近 24 小时", "72" to "近 3 天")
+private val failureLabels = mapOf(
+  MusicFailureKind.DNS to "域名解析", MusicFailureKind.TCP to "连接失败", MusicFailureKind.TLS to "安全连接",
+  MusicFailureKind.NETWORK to "网络异常", MusicFailureKind.TIMEOUT to "请求超时", MusicFailureKind.RATE_LIMIT to "限流",
+  MusicFailureKind.HTTP to "HTTP 异常", MusicFailureKind.SERVER to "上游服务", MusicFailureKind.AUTH to "身份认证",
+  MusicFailureKind.PERMISSION to "访问权限", MusicFailureKind.SEARCH_FAILED to "搜索异常",
+  MusicFailureKind.SEARCH_EMPTY to "搜索为空", MusicFailureKind.MATCH_REJECTED to "匹配失败",
+  MusicFailureKind.SCRIPT to "脚本执行", MusicFailureKind.PARSE to "解析失败",
+  MusicFailureKind.NOT_FOUND to "资源不存在", MusicFailureKind.PREVIEW to "仅有试听", MusicFailureKind.EXPIRED to "地址过期",
+  MusicFailureKind.INVALID_MEDIA to "无效媒体", MusicFailureKind.RANGE to "分段请求",
+  MusicFailureKind.STREAM_INTERRUPTED to "断流", MusicFailureKind.PROXY to "本地代理",
+  MusicFailureKind.DECODE to "解码失败", MusicFailureKind.AUDIO_OUTPUT to "音频输出",
+  MusicFailureKind.BUFFER_TIMEOUT to "缓冲超时", MusicFailureKind.PLAYER to "播放器",
+  MusicFailureKind.NO_ROUTE to "无可用音源", MusicFailureKind.BUDGET to "达到尝试上限",
+)
+private val MusicFailureKind.label get() = failureLabels[this] ?: name
+private val MusicResult.label get() = when (this) {
+  MusicResult.PLAYING -> "播放成功"
+  MusicResult.RECOVERED -> "恢复成功"
+  MusicResult.ENDED -> "播放结束"
+  MusicResult.SKIPPED -> "已跳过"
+  MusicResult.FAILED -> "失败"
+  MusicResult.CANCELLED -> "已取消"
+  MusicResult.SEARCHED -> "搜索完成"
+  MusicResult.READY -> "已就绪"
+}
+
+private data class DiagnosticList(
+  val reports: List<MusicDiagnosticReport>,
+  val health: List<MusicHealthSnapshot>,
+  val dropped: Int,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var data by remember { mutableStateOf<DiagnosticList?>(null) }
+  var failed by remember { mutableStateOf(false) }
+  var search by rememberSaveable { mutableStateOf("") }
+  var platform by rememberSaveable { mutableStateOf("") }
+  var period by rememberSaveable { mutableStateOf("0") }
+  var kind by rememberSaveable { mutableStateOf("") }
+  var health by rememberSaveable { mutableStateOf(false) }
+  var selectedId by rememberSaveable { mutableStateOf("") }
+  var pendingExport by rememberSaveable { mutableStateOf("") }
+  val list = rememberLazyListState()
+
+  LaunchedEffect(Unit) {
+    try {
+      val repo = withContext(Dispatchers.IO) { OnlineMusic.get(context) }
+      repo.diagnostics.changes.collectLatest {
+        data = withContext(Dispatchers.IO) {
+          DiagnosticList(repo.diagnostics.read(), repo.resolutionHealth.snapshots(), repo.diagnostics.dropped.get())
+        }
+      }
+    } catch (e: CancellationException) { throw e }
+      catch (_: Exception) { failed = true }
+  }
+
+  val selected = data?.reports?.find { it.traceId == selectedId }
+  val rows = remember(data, search, platform, period, kind) {
+    val cutoff = if (period == "0") 0L else System.currentTimeMillis() - period.toLong() * 3_600_000
+    val filter = MusicFailureKind.entries.firstOrNull { it.name == kind }
+    data?.reports.orEmpty().filter { it.matches(search, platform, filter, cutoff) }
+  }
+
+  fun message(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+  val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    val id = pendingExport
+    pendingExport = ""
+    if (uri != null) scope.launch {
+      try {
+        withContext(Dispatchers.IO) {
+          val report = data?.reports?.find { it.traceId == id }
+            ?: OnlineMusic.get(context).diagnostics.read().first { it.traceId == id }
+          val text = MusicDiagnosticStore.export(report)
+          requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(text) }
+        }
+        message("已导出完整报告")
+      } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { message("导出失败，请检查文件位置和剩余空间") }
+    }
+  }
+
+  fun copy(report: MusicDiagnosticReport) {
+    scope.launch {
+      val text = withContext(Dispatchers.Default) { MusicDiagnosticStore.copy(report) }
+      try {
+        val result = SafeClipboard.copyPlainText(context, "音源诊断", text, showToast = false)
+        message(if (result.truncated) "剪贴板容量不足，请导出完整报告" else "已复制完整报告")
+      } catch (_: RuntimeException) { message("无法复制，请导出完整报告") }
+    }
+  }
+
+  fun back() = when {
+    selectedId.isNotEmpty() -> selectedId = ""
+    health -> health = false
+    else -> onBack()
+  }
+  BackHandler { back() }
+  Scaffold(topBar = {
+    TopAppBar(
+      title = { Text(if (health) "音源健康统计" else "音源诊断", maxLines = 1) },
+      navigationIcon = {
+        IconButton(onClick = ::back) { Icon(Icons.RoundedFilled.ArrowBack, contentDescription = "返回") }
+      },
+      actions = {
+        if (selected != null) {
+          IconButton(onClick = { copy(selected) }) {
+            Icon(Icons.RoundedFilled.ContentCopy, contentDescription = "复制完整报告")
+          }
+          IconButton(onClick = {
+            pendingExport = selected.traceId
+            export.launch("MPR-${selected.traceId}.json")
+          }) { Icon(Icons.RoundedFilled.Download, contentDescription = "导出完整报告") }
+        } else if (selectedId.isEmpty()) {
+          TextButton(onClick = { health = !health }) { Text(if (health) "查看报告" else "健康统计") }
+        }
+      },
+    )
+  }) { padding ->
+    val modifier = Modifier.fillMaxSize().padding(padding)
+    when {
+      failed -> DiagnosticsHint(modifier, "暂时无法读取诊断记录")
+      data == null -> Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+      health -> HealthList(modifier, data?.health.orEmpty())
+      selected != null -> ReportDetails(modifier, selected)
+      selectedId.isNotEmpty() -> DiagnosticsHint(modifier, "这份报告已过期或已被新记录替换")
+      else -> Column(modifier) {
+        OutlinedTextField(
+          search, { search = it.take(160) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+          singleLine = true, label = { Text("歌曲、歌手、音源或追踪 ID") },
+          trailingIcon = if (search.isBlank()) null else ({
+            IconButton(onClick = { search = "" }) { Icon(Icons.RoundedFilled.Clear, contentDescription = "清除搜索") }
+          }),
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Options(platform, mapOf("" to "全部平台") + musicPlatforms.filterKeys { it != "all" }) { platform = it }
+          Options(period, periods) { period = it }
+          Options(kind, mapOf("" to "全部错误") + failureLabels.mapKeys { it.key.name }) { kind = it }
+        }
+        val dropped = data?.dropped ?: 0
+        Text("${rows.size} 份报告 · 最多保留 7 天" + (if (dropped > 0) " · 未写入 $dropped 份快照" else ""),
+          Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+        if (rows.isEmpty()) {
+          DiagnosticsHint(Modifier.fillMaxSize(), if (data?.reports.isNullOrEmpty()) "搜索或播放在线音乐后，报告会显示在这里" else "没有符合条件的记录")
+        } else {
+          LazyColumn(state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(rows, key = { it.traceId }) { report ->
+              OutlinedCard(onClick = { selectedId = report.traceId }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                  ReportTitle(report)
+                  Text(report.summary(), style = MaterialTheme.typography.bodySmall)
+                  report.events.lastOrNull { it.error != null }?.let {
+                    Text("${it.source.ifBlank { it.layerName() }} · ${it.error?.kind?.label} ${it.status ?: ""}",
+                      style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                  }
+                  Text(report.traceId, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun Options(value: String, values: Map<String, String>, onSelected: (String) -> Unit) {
+  var expanded by remember { mutableStateOf(false) }
+  Box {
+    FilterChip(selected = value != values.keys.first(), onClick = { expanded = true },
+      label = { Text(values[value].orEmpty() + " ▾") })
+    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+      values.forEach { (id, name) ->
+        DropdownMenuItem(text = { Text(name) }, onClick = { onSelected(id); expanded = false })
+      }
+    }
+  }
+}
+
+@Composable
+private fun ReportTitle(report: MusicDiagnosticReport) {
+  val origin = musicPlatforms[report.platform] ?: report.platform
+  val search = report.generation == 0L && report.events.firstOrNull()?.stage == MusicPlaybackStage.SEARCH
+  Text(listOf(report.title.ifBlank { "未识别歌曲" }, report.artist).filter { it.isNotBlank() }.joinToString(" · "),
+    style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+  Text(listOf(displayTime.format(Instant.ofEpochMilli(report.timeMillis)), origin,
+    (if (search) "检索 · " else "") + report.result.label).filter { it.isNotBlank() }.joinToString("  "),
+    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private fun MusicDiagnosticReport.summary() = listOfNotNull(
+  selected.takeIf { it.isNotEmpty() }, selectedQuality.takeIf { it.isNotEmpty() },
+  startupMs?.let { "启动 $it ms" } ?: "耗时 $elapsedMs ms", "HTTP $httpRequests 次",
+  if (recoveries > 0) "恢复 $recoveries 次" else null,
+).joinToString(" · ")
+
+private fun MusicEvent.layerName() = error?.layer?.name ?: stage.name
+
+@Composable
+private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
+  LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ReportTitle(report)
+        Text(report.summary())
+        report.media?.let { info ->
+          val format = listOf(info.container, info.codec, info.output).filter { it.isNotBlank() }
+          Text((format + listOfNotNull(info.sampleRateHz?.let { "$it Hz" },
+            info.bitrateBps?.let { "$it bps" } ?: "码率未知", info.durationMs?.let { "时长 $it ms" }))
+            .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+        }
+        if (report.generation > 0) {
+          Text("队列 ${report.queueIndex + 1} / ${report.queueSize} · 代数 ${report.generation} · " +
+            if (report.played) "已确认播放" else "未确认播放", style = MaterialTheme.typography.bodySmall)
+        }
+        SelectionContainer { Text(report.traceId, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium) }
+        Text("导出和复制会包含曲名、搜索词和已脱敏的故障详情。", style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+    }
+    items(report.attempts) { attempt ->
+      OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text("#${attempt.operation}  ${musicPlatforms[attempt.platform].orEmpty()}  ${attempt.source}  ${attempt.quality}",
+            fontWeight = FontWeight.SemiBold)
+          Text(listOfNotNull(attempt.stage.name, attempt.failure?.label ?: attempt.outcome.name,
+            attempt.httpStatus?.let { "HTTP $it" }, "${attempt.elapsedMs} ms", attempt.firstByteMs?.let { "首包 $it ms" })
+            .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+          if (attempt.reason.isNotBlank()) Text(attempt.reason, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+    }
+    item { Text("事件时间线" + if (report.suppressed > 0) " · 已精简 ${report.suppressed} 条" else "",
+      style = MaterialTheme.typography.titleMedium) }
+    items(report.events) { event ->
+      val heading = buildList {
+        add("+${event.atMs} ms")
+        if (event.operation > 0) add("#${event.operation}")
+        if (event.http > 0) add("HTTP №${event.http}")
+        add(event.stage.name)
+        add(event.outcome.name)
+        if (event.repeats > 1) add("×${event.repeats}")
+      }.joinToString("  ")
+      Text(heading, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium,
+        color = if (event.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+      val details = listOfNotNull(event.source, event.durationMs?.let { "$it ms" }, event.status?.let { "HTTP $it" },
+        event.code?.let { "业务码 $it" }, event.count?.let { "$it 条" }, event.score?.let { "评分 $it" },
+        event.detail, event.error?.let { "${it.layer} / ${it.kind.label} · ${it.message}" })
+        .filter { it.isNotBlank() }.joinToString(" · ")
+      if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodySmall)
+      event.relatedTraceId?.let { linked ->
+        SelectionContainer { Text("关联追踪 $linked", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall) }
+      }
+    }
+  }
+}
+
+private fun MusicRate.display() = value?.let { "${(it * 100).roundToInt()}% ($successes/$attempts)" } ?: "—"
+
+@Composable
+private fun HealthList(modifier: Modifier, rows: List<MusicHealthSnapshot>) {
+  LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    item {
+      Text("本次运行最近 15 分钟 · 每个音源最多保留 192 个阶段样本。括号内为成功次数和尝试次数，取消不计入失败。")
+    }
+    if (rows.isEmpty()) item { Text("暂无健康样本") }
+    items(rows.sortedWith(compareBy({ it.platform }, { it.source }))) { row ->
+      OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("${musicPlatforms[row.platform]} · ${row.source}", fontWeight = FontWeight.SemiBold)
+          Text("搜索 ${row.search.display()}    匹配 ${row.match.display()}")
+          Text("解析 ${row.resolve.display()}    连接 ${row.media.display()}")
+          Text("实际播放 ${row.play.display()}    连续失败 ${row.consecutiveFailures}    中断 ${row.interruptions}")
+          Text("备用命中 ${row.fallback.display()}    恢复 ${row.recovery.display()}")
+          Text("启动平均 ${row.averageStartupMs?.let { "$it ms" } ?: "—"}    P95 ${row.p95StartupMs?.let { "$it ms" } ?: "—"}")
+          if (row.errors.isNotEmpty()) Text(row.errors.entries.joinToString(" · ") { "${it.key.label} ${it.value}" },
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DiagnosticsHint(modifier: Modifier, text: String) {
+  Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+}

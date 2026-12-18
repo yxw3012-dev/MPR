@@ -1,133 +1,351 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 package app.infinity.mpvz.music
 
-import kotlinx.coroutines.*
+import app.infinity.mpvz.network.awaitResponse
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import app.infinity.mpvz.network.awaitResponse
 import org.jsoup.Jsoup
-import java.security.MessageDigest
-import okhttp3.Cookie
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.TimeUnit
 
-/** Public video metadata and audio streams. Protocol reference: yt-dlp's Bilibili extractor. */
-class BilibiliMusicApi(private val client:OkHttpClient=OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).build()) {
-  private val json=Json{ignoreUnknownKeys=true}
-  private val visitorLock=Mutex()
-  private var visitorCookies=""
-  private var visitorUntil=0L
-  @Volatile private var blockedUntil=0L
-  private val details=object:LinkedHashMap<String,Pair<Long,JsonObject>>(16,.75f,true){override fun removeEldestEntry(e:MutableMap.MutableEntry<String,Pair<Long,JsonObject>>?)=size>24}
-  private val matches=object:LinkedHashMap<String,Pair<Long,OnlineSong>>(32,.75f,true){override fun removeEldestEntry(e:MutableMap.MutableEntry<String,Pair<Long,OnlineSong>>?)=size>64}
-  private suspend fun visitor():String=visitorLock.withLock {
-    if(System.currentTimeMillis()<visitorUntil)return@withLock visitorCookies
-    val url="https://www.bilibili.com/".toHttpUrl()
-    client.newCall(Request.Builder().url(url).header("User-Agent",USER_AGENT).build()).awaitResponse().use{r->
-      check(r.isSuccessful){"B站访客初始化失败"}
-      val target="https://api.bilibili.com/".toHttpUrl()
-      visitorCookies=Cookie.parseAll(url,r.headers).filter{it.matches(target)}.joinToString("; "){it.name+"="+it.value}
-      visitorUntil=System.currentTimeMillis()+10*60_000
-    };visitorCookies
-  }
-  private suspend fun detail(bvid:String):JsonObject {
-    synchronized(details){details[bvid]}?.takeIf{System.currentTimeMillis()-it.first<30*60_000}?.let{return it.second}
-    val response=request("x/web-interface/view",mapOf("bvid" to bvid))
-    check(response["code"]?.jsonPrimitive?.intOrNull==0){"无法读取视频分集"}
-    return response["data"]!!.jsonObject.also{synchronized(details){details[bvid]=System.currentTimeMillis() to it}}
-  }
-  private var signingKey:Pair<Long,String>?=null
-  private suspend fun request(path:String,query:Map<String,String> = emptyMap()):JsonObject {
-    check(System.currentTimeMillis()>=blockedUntil){"B站暂时限流，请稍后重试"}
-    val cookie=visitor()
-    val url=("https://api.bilibili.com/"+path).toHttpUrl().newBuilder().apply{query.forEach{(k,v)->addQueryParameter(k,v)}}.build()
-    val call=client.newCall(Request.Builder().url(url).header("Referer","https://www.bilibili.com/").header("User-Agent",USER_AGENT).header("Cookie",cookie).build())
-    return withMusicRequestCancellation(call::cancel){call.awaitResponse().use{r->
-      if(r.code in setOf(412,429))blockedUntil=System.currentTimeMillis()+(musicHttpFailure(r.code,r.header("Retry-After"))?.retryAfterMillis ?: 60_000)
-      check(r.isSuccessful){"哔哩哔哩请求失败（HTTP ${r.code}）"}
-      val bytes=r.body.byteStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){currentCoroutineContext().ensureActive();val n=input.read(buffer);if(n<0)break;check(out.size()+n<=4*1024*1024){"平台响应过大"};out.write(buffer,0,n)};out.toByteArray()}
-      json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
-    }}
-  }
-  private fun JsonObject.text(key:String)=(this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
-  suspend fun search(keyword:String,page:Int):MusicPage=withContext(Dispatchers.IO){
-    val response=request("x/web-interface/search/type",mapOf("search_type" to "video","keyword" to keyword,"page" to page.toString(),"page_size" to "20","highlight" to "0"))
-    check(response["code"]?.jsonPrimitive?.intOrNull==0){"哔哩哔哩搜索暂不可用：${response.text("message").take(80)}"}
-    val data=response["data"]!!.jsonObject
-    val rows=(data["result"] as? JsonArray).orEmpty().mapNotNull{entry->
-      val row=entry.jsonObject;val id=row.text("bvid");if(!Regex("BV[0-9A-Za-z]+").matches(id))return@mapNotNull null
-      val duration=row.text("duration").split(':').fold(0){n,v->n*60+(v.toIntOrNull()?:0)}
-      val cover=row.text("pic").let{if(it.startsWith("//"))"https:$it" else it}
-      OnlineSong("bili",id,Jsoup.parse(row.text("title")).text(),row.text("author"),cover=cover,duration=duration,raw=buildJsonObject{put("bvid",id);put("aid",row.text("aid"))})
+/** Public video metadata and audio streams. Protocol reference in assets/music/PLATFORM-NOTICE.txt. */
+class BilibiliMusicApi(
+  private val client: OkHttpClient = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS)
+    .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build(),
+) {
+  private val json = Json { ignoreUnknownKeys = true }
+  private val visitorLock = Mutex()
+  private val signingLock = Mutex()
+  private var visitorCookies = ""
+  private var visitorUntil = 0L
+  private var signingKey: Pair<Long, String>? = null
+  @Volatile private var blockedUntil = 0L
+  private val details = MusicTimedCache<String, JsonObject>(24, 15 * 60_000L)
+  private val matches = MusicTimedCache<String, OnlineSong>(64, 20 * 60_000L)
+
+  private fun now() = System.nanoTime() / 1_000_000
+
+  private suspend fun visitor(trace: MusicPlaybackTrace?): String = visitorLock.withLock {
+    if (now() < visitorUntil) return@withLock visitorCookies
+    val url = "https://www.bilibili.com/".toHttpUrl()
+    val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+    val call = client.musicCall(request, trace?.httpRequest(url.host))
+    call.timeout().timeout(if (trace == null) 10 else 3, TimeUnit.SECONDS)
+    call.awaitResponse().use { r ->
+      if (!r.isSuccessful) throw musicHttpError(r.code, r.header("Retry-After"))
+      val target = "https://api.bilibili.com/".toHttpUrl()
+      val wallTime = System.currentTimeMillis()
+      val allowed = Cookie.parseAll(url, r.headers).filter { it.matches(target) && it.expiresAt > wallTime }
+      visitorCookies = allowed.joinToString("; ") { it.name + "=" + it.value }
+      visitorUntil = now() + minOf(600_000L, allowed.minOfOrNull { it.expiresAt - wallTime } ?: 600_000L)
     }
-    MusicPage(rows,page<(data["numPages"]?.jsonPrimitive?.intOrNull?:page))
+    visitorCookies
   }
-  suspend fun parts(song:OnlineSong):List<OnlineSong> {
-    val bv=song.id.substringBefore(':');require(Regex("BV[0-9A-Za-z]+").matches(bv))
-    val data=detail(bv)
-    return (data["pages"] as? JsonArray).orEmpty().take(1000).map{entry->val p=entry.jsonObject
-      song.copy(id="$bv:${p.text("cid")}",title=if((data["pages"] as JsonArray).size>1)"${song.title} · ${p.text("part")}" else song.title,
-        duration=p["duration"]?.jsonPrimitive?.intOrNull?:song.duration,raw=buildJsonObject{put("bvid",bv);put("cid",p.text("cid"));put("page",p.text("page"));put("partTitle",p.text("part"))})
+
+  private suspend fun request(
+    path: String, query: Map<String, String>, trace: MusicPlaybackTrace?,
+  ): JsonObject {
+    if (now() < blockedUntil) throw MusicResolutionException(MusicFailureKind.RATE_LIMIT, "B站限流冷却中")
+    try {
+      val url = ("https://api.bilibili.com/" + path).toHttpUrl().newBuilder()
+        .apply { query.forEach { (key, value) -> addQueryParameter(key, value) } }.build()
+      val request = Request.Builder().url(url).header("Referer", "https://www.bilibili.com/")
+        .header("User-Agent", USER_AGENT).header("Cookie", visitor(trace)).build()
+      val result = client.musicJson(request, json, trace, if (trace == null) 15_000 else 3500)
+      val code = result.biliText("code")
+      // nav can provide the public visitor key without a signed-in account.
+      if (code != "0" && !(path.endsWith("/nav") && code == "-101" && result["data"] is JsonObject)) {
+        throw musicBusinessError(code, result.biliText("message").ifBlank { "B站接口响应无效" },
+          if (path.contains("search")) MusicFailureKind.SEARCH_FAILED else MusicFailureKind.PARSE)
+      }
+      return result["data"] as? JsonObject
+        ?: throw MusicResolutionException(MusicFailureKind.PARSE, "B站未返回 data 对象")
+    } catch (error: MusicResolutionException) {
+      if (error.kind == MusicFailureKind.RATE_LIMIT) blockedUntil = now() + (error.retryAfterMillis ?: 60_000)
+      throw error
     }
   }
-  private suspend fun sign(parameters:Map<String,String>):Map<String,String> {
+
+  suspend fun search(keyword: String, page: Int, trace: MusicPlaybackTrace? = null): MusicPage = withContext(Dispatchers.IO) {
+    require(keyword.isNotBlank() && page > 0)
+    val data = request("x/web-interface/search/type", mapOf(
+      "search_type" to "video", "keyword" to keyword.trim().take(200), "page" to page.toString(),
+      "page_size" to "20", "highlight" to "0",
+    ), trace)
+    val results = data["result"]
+    if (results !is JsonArray && !(results in listOf(null, JsonNull) && data.biliText("numResults") == "0")) {
+      throw MusicResolutionException(MusicFailureKind.PARSE, "B站搜索结果结构异常")
+    }
+    val rows = (results as? JsonArray).orEmpty().take(30).mapNotNull { entry ->
+      val row = entry as? JsonObject ?: return@mapNotNull null
+      val id = row.biliText("bvid")
+      if (!VIDEO_ID.matches(id)) return@mapNotNull null
+      val title = Jsoup.parse(row.biliText("title")).text().take(512).ifBlank { return@mapNotNull null }
+      val seconds = musicDurationSeconds(row.biliText("duration"))
+      val cover = row.biliText("pic").let { if (it.startsWith("//")) "https:$it" else it }
+      OnlineSong("bili", id, title, row.biliText("author").take(200),
+        cover = cover, duration = seconds, raw = buildJsonObject { put("bvid", id); put("aid", row.biliText("aid")) })
+    }.distinctBy { it.id }
+    if (rows.isEmpty() && results is JsonArray && results.isNotEmpty()) {
+      throw MusicResolutionException(MusicFailureKind.PARSE, "未解析到有效的视频标识及标题")
+    }
+    MusicPage(rows, page < (data.biliText("numPages").toIntOrNull() ?: page))
+  }
+
+  private suspend fun detail(bvid: String, trace: MusicPlaybackTrace?): JsonObject {
+    require(VIDEO_ID.matches(bvid))
+    val revision = details.revision()
+    details.get(bvid) { trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "video-detail") }?.let {
+      trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.CACHE_HIT, detail = "video-detail")
+      return it
+    }
+    return trace.measure(MusicPlaybackStage.DETAIL, detail = "video=${MusicRedaction.id(bvid)}") {
+      request("x/web-interface/view", mapOf("bvid" to bvid), trace).also { data ->
+        if (data.biliText("bvid").isNotEmpty() && data.biliText("bvid") != bvid) {
+          throw MusicResolutionException(MusicFailureKind.MATCH_REJECTED, "分集归属不一致")
+        }
+        val pages = data["pages"] as? JsonArray ?: throw MusicResolutionException(MusicFailureKind.PARSE, "缺少视频分集")
+        if (pages.isEmpty() || pages.none { ((it as? JsonObject)?.biliText("cid")?.toLongOrNull() ?: 0) > 0 }) {
+          throw MusicResolutionException(MusicFailureKind.NOT_FOUND, "视频没有可用的分集")
+        }
+        // Keep only the data used for matching. Never retain a full view payload (comments,
+        // owner data, arbitrary nested metadata) or an unbounded list of pages.
+        if (pages.size <= 200) {
+          val compact = buildJsonObject {
+            put("title", data.biliText("title").take(512))
+            put("desc", data.biliText("desc").take(32_768))
+            put("aid", data.biliText("aid").take(24))
+            putJsonArray("pages") {
+              for (entry in pages.filterIsInstance<JsonObject>()) add(buildJsonObject {
+                for (field in listOf("cid", "page", "duration")) put(field, entry.biliText(field).take(24))
+                put("part", entry.biliText("part").take(512))
+              })
+            }
+          }
+          currentCoroutineContext().ensureActive()
+          details.put(bvid, compact, revision)
+        }
+      }
+    }
+  }
+
+  suspend fun parts(song: OnlineSong): List<OnlineSong> = withContext(Dispatchers.IO) {
+    parts(song, detail(song.id.substringBefore(':'), null))
+  }
+
+  private fun parts(song: OnlineSong, data: JsonObject): List<OnlineSong> {
+    val bv = song.id.substringBefore(':')
+    val pages = (data["pages"] as? JsonArray).orEmpty()
+    return pages.take(1000).mapNotNull { entry ->
+      val part = entry as? JsonObject ?: return@mapNotNull null
+      val cid = part.biliText("cid")
+      if (cid.toLongOrNull()?.let { it > 0 } != true) return@mapNotNull null
+      val title = part.biliText("part").take(512)
+      song.copy(id = "$bv:$cid", title = if (pages.size > 1) "${song.title} · $title" else song.title,
+        duration = part.biliText("duration").toIntOrNull() ?: song.duration, raw = buildJsonObject {
+          put("bvid", bv); put("cid", cid); put("page", part.biliText("page")); put("partTitle", title)
+        })
+    }
+  }
+
+  private suspend fun sign(parameters: Map<String, String>, trace: MusicPlaybackTrace?): Map<String, String> = signingLock.withLock {
     val cached=signingKey
-    val key=if(cached!=null&&System.currentTimeMillis()-cached.first<30*60_000)cached.second else {
-      val nav=request("x/web-interface/nav")["data"]!!.jsonObject["wbi_img"]!!.jsonObject
-      val seed=(nav.text("img_url").substringAfterLast('/').substringBefore('.')+nav.text("sub_url").substringAfterLast('/').substringBefore('.'))
+    val key=if(cached!=null&&now()-cached.first<30*60_000)cached.second else {
+      val nav = request("x/web-interface/nav", emptyMap(), trace)["wbi_img"] as? JsonObject
+        ?: throw MusicResolutionException(MusicFailureKind.PARSE, "未返回访客播放接口信息")
+      val seed=(nav.biliText("img_url").substringAfterLast('/').substringBefore('.')+nav.biliText("sub_url").substringAfterLast('/').substringBefore('.'))
       val permutation=intArrayOf(46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52)
       require(seed.length>=64){"无法取得平台签名信息"}
-      permutation.take(32).map{seed[it]}.joinToString("").also{signingKey=System.currentTimeMillis() to it}
+      permutation.take(32).map{seed[it]}.joinToString("").also{signingKey=now() to it}
     }
     val params=(parameters+("wts" to (System.currentTimeMillis()/1000).toString())).toSortedMap().mapValues{(_,v)->v.filter{it !in "!'()*"}}
     val query=params.entries.joinToString("&"){(k,v)->java.net.URLEncoder.encode(k,"UTF-8")+"="+java.net.URLEncoder.encode(v,"UTF-8")}
     val digest=MessageDigest.getInstance("MD5").digest((query+key).toByteArray()).joinToString(""){"%02x".format(it)}
-    return params+("w_rid" to digest)
+    params+("w_rid" to digest)
   }
-  suspend fun resolve(song:OnlineSong):ResolvedMusic=withContext(Dispatchers.IO){
-    val part=if(song.raw["cid"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())parts(song).firstOrNull()?:error("视频没有可播放分集") else song
-    val query=sign(mapOf("bvid" to part.id.substringBefore(':'),"cid" to part.raw["cid"]!!.jsonPrimitive.content,"fnval" to "4048","fnver" to "0","fourk" to "0"))
-    val response=request("x/player/wbi/playurl",query)
-    check(response["code"]?.jsonPrimitive?.intOrNull==0){"哔哩哔哩播放解析失败：${response.text("message").take(80)}"}
-    val data=response["data"]!!.jsonObject
-    check(data["is_preview"]?.jsonPrimitive?.booleanOrNull!=true){"B站仅提供预览"}
-    val audio=(data["dash"] as? JsonObject)?.get("audio") as? JsonArray
-    val best=audio?.map{it.jsonObject}?.maxByOrNull{it["bandwidth"]?.jsonPrimitive?.longOrNull?:0}
-      ?: error("此视频暂无可用的独立音轨")
-    val url=best.text("baseUrl").ifBlank{best.text("base_url")};require(url.startsWith("https://")||url.startsWith("http://"))
-    ResolvedMusic(part,url,"bilibili","平台可用音质",mapOf("Referer" to "https://www.bilibili.com/","User-Agent" to USER_AGENT),
-      clipStartSeconds=part.raw["clipStart"]?.jsonPrimitive?.doubleOrNull,clipEndSeconds=part.raw["clipEnd"]?.jsonPrimitive?.doubleOrNull)
-  }
-  suspend fun fallback(song:OnlineSong):ResolvedMusic?=withContext(Dispatchers.IO){
-    val key=song.key+"/"+song.title+"/"+song.artist+"/"+song.duration
-    synchronized(matches){matches[key]}?.takeIf{System.currentTimeMillis()-it.first<30*60_000}?.let{return@withContext resolve(it.second)}
-    suspend fun select(candidate:OnlineSong):OnlineSong? {
-      val data=detail(candidate.id.substringBefore(':'))
-      val allParts=parts(candidate);val context=candidate.title+" "+data.text("title")
-      if(allParts.size==1&&MusicAlternativeMatch.matches(song,candidate.title,context,allParts[0].duration.toDouble()))return allParts[0]
-      for(part in allParts.take(200))if(MusicAlternativeMatch.matches(song,part.raw.text("partTitle"),context+" "+part.title,part.duration.toDouble()))return part
-      for(part in allParts.take(1)){
-        if(part.duration<song.duration*1.5)continue
-        val info=request("x/player/wbi/v2",sign(mapOf("aid" to data.text("aid"),"cid" to part.raw.text("cid"))))
-        val points=((info["data"] as? JsonObject)?.get("view_points") as? JsonArray).orEmpty().mapNotNull{entry->val p=entry as? JsonObject?:return@mapNotNull null;val a=p["from"]?.jsonPrimitive?.doubleOrNull?:return@mapNotNull null;val b=p["to"]?.jsonPrimitive?.doubleOrNull?:return@mapNotNull null;Triple(p.text("content"),a,b)}
-        val segments=points+MusicAlternativeMatch.descriptionSegments(data.text("desc"),part.duration.toDouble())
-        for((title,start,end)in segments)if(start>=0&&end>start&&end<=part.duration+1&&MusicAlternativeMatch.matches(song,title,context+" "+title,end-start)){
-          return part.copy(title=title,duration=(end-start).toInt(),raw=JsonObject(part.raw+mapOf("clipStart" to JsonPrimitive(start),"clipEnd" to JsonPrimitive(end))))
-        }
-      };return null
+
+  private suspend fun audio(song: OnlineSong, trace: MusicPlaybackTrace?): List<ResolvedMusic> {
+    val bv = song.id.substringBefore(':')
+    require(VIDEO_ID.matches(bv))
+    val part = if (song.raw.biliText("cid").isEmpty()) {
+      val parts = parts(song, detail(bv, trace))
+      if (':' in song.id) parts.firstOrNull { it.id == song.id } else parts.firstOrNull()
+    } else song
+    if (part == null) throw MusicResolutionException(MusicFailureKind.NOT_FOUND, "视频没有对应的可播放分集")
+    val cid = part.raw.biliText("cid")
+    require(cid.toLongOrNull()?.let { it > 0 } == true && (':' !in part.id || part.id.substringAfter(':') == cid))
+    return trace.measure(MusicPlaybackStage.AUDIO, detail = "video=${MusicRedaction.id(part.key)}") {
+      val query = sign(mapOf("bvid" to bv, "cid" to cid, "fnval" to "4048", "fnver" to "0", "fourk" to "0"), trace)
+      BilibiliAudio.candidates(part, request("x/player/wbi/playurl", query, trace), USER_AGENT)
+        .also { trace?.record(MusicPlaybackStage.AUDIO, MusicPlaybackOutcome.OK, count = it.size) }
     }
-    for(query in listOf(song.title,song.title+" "+song.artist).distinct()){
-      val initial=search(query,1).songs.take(8)
-      for(candidate in initial.sortedWith(compareByDescending<OnlineSong>{MusicAlternativeMatch.matches(song,it.title,it.title,it.duration.toDouble())}.thenBy{if(song.duration>0)kotlin.math.abs(it.duration-song.duration)else it.duration})){
-        if(!candidate.title.contains(song.title,true)&&candidate.duration<song.duration*1.5)continue
-        val selected=select(candidate)?:continue;synchronized(matches){matches[key]=System.currentTimeMillis() to selected};return@withContext resolve(selected)
+  }
+
+  suspend fun resolve(song: OnlineSong): ResolvedMusic = withContext(Dispatchers.IO) { audio(song, null).first() }
+
+  internal suspend fun direct(song: OnlineSong, trace: MusicPlaybackTrace?, offer: MusicOffer) {
+    for (link in audio(song, trace)) if (offer.offer(link)) return
+  }
+
+  suspend fun fallback(song: OnlineSong): ResolvedMusic? {
+    var result: ResolvedMusic? = null
+    fallbackCandidates(song, null, null) { result = it; true }
+    return result
+  }
+
+  internal suspend fun fallbackCandidates(
+    song: OnlineSong, trace: MusicPlaybackTrace?, health: MusicResolutionHealth?, offer: MusicOffer,
+  ) = withContext(Dispatchers.IO) {
+    fun reject(stage: MusicPlaybackStage, kind: MusicFailureKind, message: String): Nothing {
+      val error = MusicResolutionException(kind, message)
+      trace?.error(stage, error)
+      throw error
+    }
+    if (song.artist.isBlank() || song.title.isBlank()) {
+      reject(MusicPlaybackStage.MATCH, MusicFailureKind.MATCH_REJECTED, "缺少歌名或歌手，不能可靠匹配视频")
+    }
+    val revision = matches.revision()
+    val key = listOf(song.key, song.title, song.artist, song.album, song.duration).joinToString("\u0000")
+    val visited = hashSetOf<String>()
+    var last: Exception? = null
+    var matched = false
+    var found = false
+    var inspected = 0
+    var streams = 0
+    var mediaRejected = false
+    suspend fun tryPart(part: OnlineSong): Boolean {
+      matched = true
+      streams++
+      val candidates = audio(part, trace)
+      for ((index, link) in candidates.take(2).withIndex()) {
+        trace?.record(MusicPlaybackStage.AUDIO, MusicPlaybackOutcome.START,
+          detail = "video=${MusicRedaction.id(part.key)} node=${index + 1}")
+        if (offer.offer(link)) {
+          currentCoroutineContext().ensureActive()
+          matches.put(key, part, revision)
+          return true
+        }
+        mediaRejected = true
+        trace?.record(MusicPlaybackStage.CONNECT, MusicPlaybackOutcome.REJECTED,
+          detail = "video=${MusicRedaction.id(part.key)} node=${index + 1}")
+      }
+      return false
+    }
+    fun failed(e: Exception, stage: MusicPlaybackStage) {
+      if (e is CancellationException) throw e
+      if (musicFailure(e) in setOf(MusicFailureKind.RATE_LIMIT, MusicFailureKind.AUTH, MusicFailureKind.BUDGET)) throw e
+      trace?.error(stage, e, detail = "candidate")
+      last = e
+    }
+    matches.get(key) { trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "video-match") }?.let { cached ->
+      trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.CACHE_HIT, detail = "video-match")
+      visited.add(cached.id.substringBefore(':'))
+      try {
+        if (tryPart(cached)) return@withContext
+      } catch (e: Exception) { failed(e, MusicPlaybackStage.AUDIO) }
+      matches.remove(key, cached)
+      trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "video-match")
+    }
+    val queries = listOf("${song.title} ${song.artist}", song.title, "${song.artist} 歌曲合集").distinct()
+    for ((index, query) in queries.withIndex()) {
+      if (streams >= 3 || inspected >= 5 || (index == 2 && (song.duration <= 0 || matched))) break
+      val rows = try {
+        trace.measure(MusicPlaybackStage.SEARCH, kind = MusicFailureKind.SEARCH_FAILED, detail = query) {
+          search(query, 1, trace).songs
+        }
+      } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        health?.record("bili", "bilibili", MusicMetric.SEARCH, false)
+        throw e
+      }
+      health?.record("bili", "bilibili", MusicMetric.SEARCH, rows.isNotEmpty())
+      trace?.record(MusicPlaybackStage.SEARCH, if (rows.isEmpty()) MusicPlaybackOutcome.EMPTY else MusicPlaybackOutcome.OK,
+        count = rows.size, detail = query)
+      if (rows.isNotEmpty()) found = true
+      val matchStart = System.nanoTime()
+      val ranked = rows.asSequence().filter { visited.add(it.id) }.take(12).map { row ->
+        val match = MusicRecordingMatch.video(song, row.title, row.title, row.duration.toDouble())
+        trace?.match(row, match)
+        row to match
+      }.sortedByDescending { it.second.score + if (it.second.accepted) 100 else 0 }.toList()
+      if (rows.isNotEmpty()) trace?.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.OK,
+        System.nanoTime() - matchStart, detail = "shortlist", count = ranked.size)
+      for ((candidate, score) in ranked) {
+        if (streams >= 3 || inspected >= 5) break
+        val long = song.duration > 0 && candidate.duration >= song.duration * 1.5
+        if (score.reason == "version" || (!long && score.reason in setOf("title", "title-boundary", "duration"))) continue
+        inspected++
+        val part = try {
+          matchingPart(song, candidate, trace)
+        } catch (e: Exception) { failed(e, MusicPlaybackStage.DETAIL); null } ?: continue
+        try {
+          if (tryPart(part)) {
+            health?.record("bili", "bilibili", MusicMetric.MATCH, true)
+            return@withContext
+          }
+        } catch (e: Exception) { failed(e, MusicPlaybackStage.AUDIO) }
       }
     }
-    for(candidate in search(song.artist+" 歌曲合集",1).songs.take(2)){val selected=select(candidate)?:continue;synchronized(matches){matches[key]=System.currentTimeMillis() to selected};return@withContext resolve(selected)}
-    null
+    if (found || matched) health?.record("bili", "bilibili", MusicMetric.MATCH, matched)
+    // An actual media failure has more information than a subsequent unsuccessful metadata probe.
+    if (!mediaRejected) last?.let { throw it }
+    if (!found && !matched) reject(MusicPlaybackStage.SEARCH, MusicFailureKind.SEARCH_EMPTY, "B站搜索无结果")
+    if (!matched) reject(MusicPlaybackStage.MATCH, MusicFailureKind.MATCH_REJECTED, "视频标题、版本、歌手或时长不匹配")
+    // A matched candidate whose media was rejected is classified by the consumer.
   }
-  companion object{private const val USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"}
+
+  private suspend fun matchingPart(song: OnlineSong, candidate: OnlineSong, trace: MusicPlaybackTrace?): OnlineSong? {
+    val data = detail(candidate.id, trace)
+    val parts = parts(candidate, data)
+    val context = candidate.title + " " + data.biliText("title")
+    val ranked = parts.take(200).mapNotNull { part ->
+      val label = if (parts.size == 1) data.biliText("title").ifBlank { candidate.title } else part.raw.biliText("partTitle")
+      val score = MusicRecordingMatch.video(song, label, "$context $label", part.duration.toDouble())
+      if (score.accepted || parts.size < 8) trace?.match(part, score)
+      if (score.accepted) part to score.score else null
+    }
+    ranked.maxByOrNull { it.second }?.let { return it.first }
+    val first = parts.firstOrNull() ?: return null
+    if (song.duration <= 0 || first.duration < song.duration * 1.5) return null
+    fun chapter(segments: List<Triple<String, Double, Double>>): OnlineSong? {
+      for ((title, start, end) in segments) {
+        if (!(start >= 0 && end > start && end <= first.duration + 1)) continue
+        val score = MusicRecordingMatch.video(song, title, "$context $title", end - start)
+        if (!score.accepted) continue
+        val clip = first.copy(title = title, duration = (end - start).toInt(),
+          raw = JsonObject(first.raw + mapOf("clipStart" to JsonPrimitive(start), "clipEnd" to JsonPrimitive(end))))
+        trace?.match(clip, score)
+        return clip
+      }
+      return null
+    }
+    chapter(MusicAlternativeMatch.descriptionSegments(data.biliText("desc"), first.duration.toDouble()))?.let { return it }
+    val aid = data.biliText("aid").takeIf { it.toLongOrNull() != null } ?: return null
+    val params = sign(mapOf("aid" to aid, "cid" to first.raw.biliText("cid")), trace)
+    val info = request("x/player/wbi/v2", params, trace)
+    val points = (info["view_points"] as? JsonArray).orEmpty().take(300).mapNotNull { entry ->
+      val row = entry as? JsonObject ?: return@mapNotNull null
+      val start = row.biliText("from").toDoubleOrNull() ?: return@mapNotNull null
+      val end = row.biliText("to").toDoubleOrNull() ?: return@mapNotNull null
+      Triple(row.biliText("content"), start, end)
+    }
+    return chapter(points)
+  }
+
+  internal fun clear() { matches.clear(); details.clear() }
+
+  companion object {
+    private val VIDEO_ID = Regex("BV[0-9A-Za-z]{1,32}")
+    private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+  }
 }

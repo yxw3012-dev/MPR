@@ -9,10 +9,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.io.InterruptedIOException
 
+internal const val MUSIC_STARTUP_MS = 15_000L
+
 /** Startup only: shared by all resolutions, searches and connection retries in one request. */
 internal fun musicStartupBudgetMillis(options: MusicOptions): Long {
-  // Preparation runs concurrently (10 seconds); retain 5 seconds for the selected media connection.
-  return 15_000L
+  // Route count never multiplies the deadline. A player retry shares the original startup window.
+  return MUSIC_STARTUP_MS
 }
 
 internal fun musicResolutionQualities(options: MusicOptions, supported: List<String>): List<String> {
@@ -22,11 +24,6 @@ internal fun musicResolutionQualities(options: MusicOptions, supported: List<Str
 }
 
 internal data class MusicResolutionRoute(val platform: String, val source: String, val digest: String, val quality: String)
-
-/** A changed account, source configuration or playback option must not inherit an old song failure. */
-internal data class MusicPlaybackFailureKey(
-  val song: String, val options: MusicOptions, val sources: List<MusicSource>, val accountRevision: Long, val contextRevision:Long=-1,
-)
 
 internal fun musicResolutionTimedOut(error: Throwable): Boolean =
   generateSequence(error) { it.cause }.take(8).any { it is TimeoutCancellationException || it is InterruptedIOException }
@@ -40,6 +37,7 @@ internal suspend fun <T> withMusicRequestCancellation(cancel: () -> Unit, block:
 /** Bounded, monotonic, memory-only suppression. Checking a failure never extends its lifetime. */
 internal class MusicResolutionCooldown<K>(
   private val ttlMillis: Long,
+  private val capacity: Int = 128,
   private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
   private val until = linkedMapOf<K, Long>()
@@ -48,7 +46,7 @@ internal class MusicResolutionCooldown<K>(
     val current = now()
     until.entries.removeAll { it.value <= current }
     until.remove(key)
-    if (until.size >= 128) until.remove(until.keys.first())
+    if (until.size >= capacity) until.remove(until.keys.first())
     until[key] = current + ttlMillis
   }
   @Synchronized fun clear() { until.clear() }

@@ -12,6 +12,12 @@ import android.view.LayoutInflater
 import androidx.core.content.ContextCompat
 import app.infinity.mpvz.R
 import app.infinity.mpvz.music.OnlineMusic
+import app.infinity.mpvz.music.MusicFailureKind
+import app.infinity.mpvz.music.MusicLayer
+import app.infinity.mpvz.music.MusicPlaybackOutcome
+import app.infinity.mpvz.music.MusicPlaybackStage
+import app.infinity.mpvz.music.MusicPlaybackTrace
+import app.infinity.mpvz.music.MusicResult
 import app.infinity.mpvz.database.repository.PlaylistRepository
 import app.infinity.mpvz.preferences.AudioPreferences
 import app.infinity.mpvz.ui.player.*
@@ -66,6 +72,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   private var importJob:Job?=null
   private var albumIndexJob:Job?=null
   private var selectionJob:Job?=null
+  private var localLoadTimeout: Job? = null
   private var generation=0L
   private var selectionId:String?=null
   private var connectedToSession=false
@@ -315,6 +322,16 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     clearError()
     val ticket=++generation
     selectionJob?.cancel()
+    localLoadTimeout?.cancel()
+    val trace = if (id.startsWith("online:")) {
+      val repo = OnlineMusic.get(app)
+      MusicPlaybackTrace(repo.diagnostics).also { trace ->
+        state.value.tracks.firstOrNull { it.id == id }?.uri?.let(repo::find)?.let(trace::identify)
+        trace.record(MusicPlaybackStage.REQUEST, MusicPlaybackOutcome.START,
+          detail = "selection=$ticket index=${queue.indexOf(id)} size=${queue.size}")
+      }
+    } else null
+    var submitted = false
     selectionJob=scope.launch{playbackMutations.withLock{
       runLocalAudioPlaybackAttempt(
         validate={
@@ -336,18 +353,29 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
           items to index
         },
         commit=commit@{(selected,wantedMode),(items,index)->
-          if(ticket!=generation)return@commit
+          if(ticket!=generation)throw CancellationException("superseded-selection")
           PlaybackSession.replaceQueue(items,index,isExplicitQueue=true)
           applyMode(wantedMode)
-          val loadGeneration=PlaybackSession.load(items[index],initialPositionSeconds=resumePosition/1000.0,initiallyPaused=initiallyPaused)
-          check(loadGeneration>=0){"音频加载失败，请重新选择文件"}
-          val timeoutMessage=if(selected.uri.startsWith("lxmusic://"))"在线播放加载超时，请检查网络或音源后重试" else "音频加载超时，请重新选择文件后重试"
-          scope.launch{delay(LocalAudioPolicy.loadTimeoutMillis(selected.uri));if(PlaybackSession.reportLoadTimeout(loadGeneration,timeoutMessage))PlaybackSession.setPropertyBoolean("pause",true)}
+          val loadGeneration = PlaybackSession.load(items[index], initialPositionSeconds = resumePosition / 1000.0,
+            initiallyPaused = initiallyPaused, musicTrace = trace)
+          check(loadGeneration >= 0) { "音频加载失败，请重新选择文件" }
+          submitted = true
+          if (!selected.uri.startsWith("lxmusic://")) {
+            localLoadTimeout = scope.launch {
+              delay(LocalAudioPolicy.loadTimeoutMillis(selected.uri))
+              if (PlaybackSession.reportLoadTimeout(loadGeneration, "音频加载超时，请重新选择文件后重试"))
+                PlaybackSession.setPropertyBoolean("pause", true)
+            }
+          }
           mutableTimeline.value=LocalAudioTimeline(resumePosition,selected.durationMs)
           save()
         },
         pauseFailedLoad={PlaybackSession.setPropertyBoolean("pause",true)},
         reportFailure={stage,e->
+          trace?.error(MusicPlaybackStage.REQUEST, e, MusicLayer.PLAYER,
+            if (e is LocalAudioServiceTimeout) MusicFailureKind.TIMEOUT else MusicFailureKind.PLAYER,
+            detail = "stage=$stage")
+          trace?.publish(MusicResult.FAILED)
           // Exception messages outside our timeout errors may contain private URLs.
           Log.e("MediaSpacePlayback","stage=$stage type=${e.javaClass.name} frames=${e.stackTrace.take(8).joinToString(" <- ")}")
           fail(when(stage){
@@ -357,7 +385,14 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
           })
         },
       )
-    }}
+    }}.also { job ->
+      job.invokeOnCompletion { error ->
+        if (error is CancellationException && !submitted) {
+          trace?.record(MusicPlaybackStage.REQUEST, MusicPlaybackOutcome.SUPERSEDED, detail = "selection-changed")
+          trace?.publish(MusicResult.CANCELLED)
+        }
+      }
+    }
   }
   override fun togglePlayback(){
     if(!PlaybackSession.isInitialized||!connectedToSession){state.value.currentId?.let{startPlayback(it,state.value.queue,timeline.value.positionMs)};return}
@@ -374,6 +409,11 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     if(duration>0)PlaybackSession.command("seek",(fraction.coerceIn(0f,1f)*duration/1000.0).toString(),"absolute+exact")
   }
   override fun step(delta:Int){
+    if (selectionJob?.isActive == true) {
+      generation++
+      selectionJob?.cancel()
+      selectionId = null
+    }
     if(!connectedToSession){val ids=state.value.queue;val index=ids.indexOf(state.value.currentId);ids.getOrNull((index+delta).coerceIn(0,(ids.size-1).coerceAtLeast(0)))?.let{play(it,ids)};return}
     if(delta<0)PlaybackSession.playPrevious() else PlaybackSession.playNext()
   }

@@ -90,6 +90,8 @@ import app.infinity.mpvz.domain.torrent.TorrentStreamResult
 import app.infinity.mpvz.domain.torrent.TorrentStreamingEngine
 import app.infinity.mpvz.domain.torrent.canonicalInfoHash
 import app.infinity.mpvz.domain.torrent.isTorrentSource
+import app.infinity.mpvz.music.MusicFailureKind
+import app.infinity.mpvz.music.MusicResult
 import app.infinity.mpvz.network.AndroidCookieJar
 import app.infinity.mpvz.network.NetworkUserAgent
 import app.infinity.mpvz.preferences.AdvancedPreferences
@@ -201,6 +203,7 @@ class PlayerActivity :
   private val nativeEngine by lazy {
     NativeMedia3Engine(this).also {
       it.onEnded = { runOnUiThread { handleNativePlaybackEnded() } }
+      it.onMusicFailure = ::recoverNativeMusic
     }
   }
   val nativePlaybackSnapshot get() = nativeEngine.snapshot
@@ -369,6 +372,31 @@ class PlayerActivity :
 
   override fun nativeSetRepeatMode(repeatMode: RepeatMode) {
     nativeEngine.setRepeatMode(repeatMode)
+  }
+
+  private var nativeMusicGeneration = -1L
+
+  private fun recoverNativeMusic(owner: NativeMusicBridge, kind: MusicFailureKind) {
+    if (!owner.current() || !ownsPlaybackSession() || activeEngineMode != PlaybackEngineMode.NATIVE ||
+      nativeMusicGeneration != mediaRequestGeneration ||
+      PlaybackSession.queue.value.currentItem?.originalUri != owner.ticket.identity) return
+    engineHandoffJob?.cancel()
+    val paused = !nativeEngine.currentPlayer.playWhenReady
+    nativeEngine.setPlaying(false)
+    PlaybackSession.setPropertyBoolean("mute", false)
+    if (!PlaybackSession.recoverNativeMusic(owner.ticket, kind, paused)) {
+      owner.ticket.trace.publish(MusicResult.FAILED)
+      nativeEngine.stop()
+      viewModel.showToast(getString(R.string.toast_playback_load_failed))
+      return
+    }
+    // Stop only the old ticket. MPV has already been given its own generation and position.
+    nativeEngine.stop()
+    activeEngineMode = PlaybackEngineMode.MPV
+    viewModel.setNativeEngineActive(false)
+    setNativeVideoSurfaceVisible(false)
+    binding.player.alpha = 1f
+    binding.player.visibility = View.VISIBLE
   }
 
   private fun handleNativePlaybackEnded() {
@@ -833,6 +861,8 @@ class PlayerActivity :
           engineSelectionRequests,
         ).collect { engine ->
           val currentQueueItem = PlaybackSession.queue.value.currentItem
+          if (currentQueueItem?.originalUri?.startsWith("lxmusic://") == true &&
+            currentQueueItem.declaredMediaKind() != DeclaredPlaybackMediaKind.VIDEO) return@collect
           val effectiveEngine =
             when (engine) {
               PlaybackEngineMode.AUTO ->
@@ -900,6 +930,7 @@ class PlayerActivity :
               setNativeVideoSurfaceVisible(true)
               binding.player.alpha = 0f
               binding.player.visibility = View.GONE
+              nativeMusicGeneration = mediaRequestGeneration
               nativeEngine.play(
                 nativeUri,
                 outgoingPositionMs,
@@ -908,6 +939,9 @@ class PlayerActivity :
                 mimeType = currentItem?.mimeType,
                 sourceUri = currentItem?.originalUri?.toUri(),
               )
+              // An online MV owns its own shorter watchdog and reload. The previous MPV
+              // ticket was revoked and must never be resumed by the generic handoff timeout.
+              if (nativeUri.scheme == "lxmusic") return@collect
               engineHandoffJob = lifecycleScope.launch {
                 // Some Android 13 devices need longer than 15 seconds to decode a local
                 // MediaStore/content URI before producing the first frame. Falling back while
@@ -5171,7 +5205,7 @@ class PlayerActivity :
         // These already have correct filename from intent extras
         val host = uri.host?.lowercase()
         if (host == "127.0.0.1" || host == "localhost" || host == "0.0.0.0") {
-          Log.d(TAG, "Skipping title fetch for local proxy URL: $uri")
+          Log.d(TAG, "Skipping title fetch for a local proxy")
           return@launch
         }
 
@@ -6482,6 +6516,8 @@ class PlayerActivity :
         ?: decoderPreferences.playbackEngine.get()
     val selectedEngine =
       when {
+        item.originalUri.startsWith("lxmusic://") && item.declaredMediaKind() != DeclaredPlaybackMediaKind.VIDEO ->
+          PlaybackEngineMode.MPV
         isStreamTabPlayback && !requiresYtdlp && item.declaredMediaKind() == DeclaredPlaybackMediaKind.VIDEO -> PlaybackEngineMode.NATIVE
         configuredEngine == PlaybackEngineMode.AUTO ->
           if (item.isHdrOrDolbyVision()) PlaybackEngineMode.NATIVE else PlaybackEngineMode.MPV
@@ -6509,10 +6545,11 @@ class PlayerActivity :
       "Native eligibility engine=$selectedEngine canUse=$canUseNative " +
         "audioOnly=${nativeItem.isDefinitelyAudioOnly()} torrentUnresolved=${item.requiresTorrentResolution()} " +
         "sourcePlayable=$nativeSourceIsPlayable ytdlp=$requiresYtdlp resolved=${nativeResolvedUri != null} " +
-        "uri=${nativeItem.playableUri}",
+        "scheme=${nativeItem.playableUri.substringBefore(':').takeIf { it.matches(Regex("[A-Za-z]{2,12}")) }}",
     )
     if (canUseNative) {
       withContext(Dispatchers.Main) {
+        ensureCurrentMediaRequest(requestGeneration)
         activeSaveMediaIdentifier = item.stableId
         activeEngineMode = PlaybackEngineMode.NATIVE
         viewModel.setNativeEngineActive(true)
@@ -6522,6 +6559,7 @@ class PlayerActivity :
         viewModel.clearNativeExternalSubtitles()
         val nativePlayableUri = PlaybackSession.resolvePlayableUriForNative(nativeItem)
         nativeEngine.setRepeatMode(viewModel.repeatMode.value)
+        nativeMusicGeneration = requestGeneration
         nativeEngine.play(
           nativePlayableUri.toUri(),
           startPositionMs = (initialPositionSeconds?.times(1000.0)?.toLong() ?: 0L),
@@ -6597,6 +6635,10 @@ class PlayerActivity :
       return
     }
 
+    if (request.item.originalUri.startsWith("lxmusic://")) {
+      cancelPlaybackLoadRecovery()
+      return
+    }
     playbackLoadWatchdogJob?.cancel()
     pendingMediaLoadRecovery = request
     val phase = PlaybackSession.state.value.phase

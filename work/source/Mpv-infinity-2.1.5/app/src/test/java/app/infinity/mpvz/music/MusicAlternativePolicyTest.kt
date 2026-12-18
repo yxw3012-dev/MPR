@@ -11,39 +11,85 @@ import java.lang.reflect.Proxy
 
 class MusicAlternativePolicyTest {
   private val original=OnlineSong("wy","1959528822","紫荆花盛开","李荣浩、梁咏琪",duration=211)
-  private fun media(source:String)=ResolvedMusic(original,"https://example.invalid/audio",source,"test")
-  @Test fun bothBackupsStartImmediatelyAndAreCancelledWhenPrimarySucceeds()=runBlocking {
-    val bStarted=CompletableDeferred<Unit>();val mStarted=CompletableDeferred<Unit>();var cancelled=0
-    val result=withTimeout(2000){orderedMusicFallback(primary={bStarted.await();mStarted.await();media("account.wy")},bili={bStarted.complete(Unit);try{awaitCancellation()}finally{cancelled++}},mv={mStarted.complete(Unit);try{awaitCancellation()}finally{cancelled++}})}
-    assertEquals("account.wy",result.source);assertEquals(2,cancelled)
+  private fun media(source: String) = ResolvedMusic(original, "https://example.invalid/$source", source, "test")
+  private val routes = listOf("account.wy", "bilibili", "mv.wy").mapIndexed { index, id ->
+    MusicRoute(listOf(MusicProvider.ACCOUNT, MusicProvider.BILIBILI, MusicProvider.MV)[index],
+      MusicResolutionRoute(if (index == 1) "bili" else "wy", id, "", "320k"), 100 - index, "test", index != 0)
   }
-  @Test fun biliKeepsPriorityEvenWhenMvFinishesFirst()=runBlocking {
-    val mvReady=CompletableDeferred<Unit>();val releaseBili=CompletableDeferred<Unit>()
-    val job=async{orderedMusicFallback(primary={throw IOException("primary")},bili={releaseBili.await();media("bilibili")},mv={mvReady.complete(Unit);media("mv.wy")})}
-    mvReady.await();yield();assertFalse(job.isCompleted);releaseBili.complete(Unit);assertEquals("bilibili",job.await().source)
+
+  private suspend fun race(
+    hedge: Long = 10L,
+    connect: suspend (ResolvedMusic) -> Unit = {},
+    resolve: suspend (String) -> ResolvedMusic?,
+  ): ResolvedMusic = withTimeout(2_000) {
+    MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), MusicUpstreams(), hedge)
+      .select(routes, MusicOptions(), MusicPlaybackTrace(), true,
+        resolve = { route, _, offer -> resolve(route.source)?.let { offer.offer(it) } },
+        open = { value, _ -> connect(value) }).resolved
   }
-  @Test fun biliFailureFallsThroughToMv()=runBlocking {
-    assertEquals("mv.wy",orderedMusicFallback(primary={throw IOException()},bili={throw IOException()},mv={media("mv.wy")}).source)
+
+  @Test fun fastPrimaryDoesNotConsumeBackupQuota() = runBlocking {
+    val started = mutableListOf<String>()
+    val result = race(350) { source -> started += source; media(source) }
+    assertEquals("account.wy", result.source)
+    assertEquals(listOf("account.wy"), started)
   }
-  @Test fun preparedAlternativesSurviveUrlResolutionAndAreReusedAfterConnectionFailure()=runBlocking {
-    val ready=CompletableDeferred<Unit>();var requests=0;var cancelled=false
-    withMusicAlternativePreparation(bili={requests++;ready.complete(Unit);media("bilibili")},mv={try{awaitCancellation()}finally{cancelled=true}}){
-      val primary=orderedMusicFallback(primary={ready.await();media("account.wy")},bili={preparedBilibiliAlternative{error("duplicate")}},mv={preparedMvAlternative{error("duplicate")}})
-      assertEquals("account.wy",primary.source);assertFalse(cancelled)
-      val next=orderedMusicFallback(primary={throw IOException("connection failed")},bili={preparedBilibiliAlternative{error("duplicate")}},mv={preparedMvAlternative{error("duplicate")}})
-      assertEquals("bilibili",next.source);assertEquals(1,requests)
+
+  @Test fun readyVideoCanWinAndCancelsSlowerBili() = runBlocking {
+    val started = CompletableDeferred<Unit>()
+    var cancelled = false
+    val result = race { source ->
+      when (source) {
+        "account.wy" -> throw IOException("primary")
+        "bilibili" -> try { started.complete(Unit); awaitCancellation() } finally { cancelled = true }
+        else -> { started.await(); media(source) }
+      }
     }
+    assertEquals("mv.wy", result.source)
     assertTrue(cancelled)
   }
-  @Test fun switchingTracksCancelsEveryPendingTask()=runBlocking {
-    val started=List(3){CompletableDeferred<Unit>()};var stopped=0
-    val task=launch{orderedMusicFallback(primary={started[0].complete(Unit);try{awaitCancellation()}finally{stopped++}},bili={started[1].complete(Unit);try{awaitCancellation()}finally{stopped++}},mv={started[2].complete(Unit);try{awaitCancellation()}finally{stopped++}})}
-    started.forEach{it.await()};task.cancelAndJoin();assertEquals(3,stopped)
+
+  @Test fun biliFailureFallsThroughToMv() = runBlocking {
+    assertEquals("mv.wy", race { source -> if (source == "mv.wy") media(source) else throw IOException() }.source)
   }
-  @Test fun allUnavailableHasAnExplicitTerminalFailure()=runBlocking {
-    var failure:Throwable?=null
-    try{orderedMusicFallback(primary={throw IOException()},bili={null},mv={null})}catch(e:Throwable){failure=e}
-    assertTrue(failure is IOException)
+
+  @Test fun preparedAlternativeSurvivesPrimaryConnectionFailure() = runBlocking {
+    val ready = CompletableDeferred<Unit>()
+    var requests = 0
+    val opens = mutableListOf<String>()
+    val result = race(connect = { value ->
+      opens += value.source
+      if (value.source == "account.wy") { ready.await(); throw musicHttpError(502) }
+    }) { source ->
+      if (source == "bilibili") { requests++; ready.complete(Unit) }
+      media(source)
+    }
+    assertEquals("bilibili", result.source)
+    assertEquals(1, requests)
+    assertEquals(listOf("account.wy", "bilibili"), opens)
+  }
+
+  @Test fun switchingTracksCancelsAllInFlightTasksAndNeverStartsTheThird() = runBlocking {
+    val ready = CompletableDeferred<Unit>()
+    var started = 0
+    var stopped = 0
+    val task = launch {
+      race {
+        try { if (++started == 2) ready.complete(Unit); awaitCancellation() } finally { stopped++ }
+      }
+    }
+    ready.await()
+    task.cancelAndJoin()
+    assertEquals(2, started)
+    assertEquals(2, stopped)
+  }
+
+  @Test fun exhaustedRoutesPreserveTheMediaFailure() = runBlocking {
+    val cause = runCatching {
+      race(connect = { throw musicHttpError(502) }) { if (it == "account.wy") media(it) else null }
+    }.exceptionOrNull()
+    assertEquals(502, (cause as MusicResolutionException).httpStatus)
+    assertEquals(MusicFailureKind.SERVER, cause.kind)
   }
   @Test fun matchesNamesVersionAndDurationInsteadOfUploaderName(){
     assertTrue(MusicAlternativeMatch.matches(original,"单曲循环【紫荆花盛开】李荣浩&梁咏琪","单曲循环【紫荆花盛开】李荣浩&梁咏琪",215.0))
@@ -73,13 +119,13 @@ class MusicAlternativePolicyTest {
   @Test fun successfulMediaConnectionDoesNotCancelItsResponseBody()=runBlocking {
     var cancels=0
     val request=Request.Builder().url("https://example.com/").build()
-    val response=Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("ok").code(200).body("complete-audio".toResponseBody()).build()
+    val response=Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("ok").code(200).body("ID3complete-audio".toResponseBody()).build()
     val call=Proxy.newProxyInstance(Call::class.java.classLoader,arrayOf(Call::class.java)){proxy,method,args->when(method.name){"enqueue"->{(args!![0] as Callback).onResponse(proxy as Call,response);Unit};"cancel"->{cancels++;Unit};else->error("Unused call operation")}} as Call
-    connectMusicMedia(call,5).use{assertEquals("complete-audio",it.body.string())};assertEquals(0,cancels)
+    openMusicMedia(call, 5_000, 180, null).use{assertEquals("ID3complete-audio",it.response.body.string())};assertEquals(0,cancels)
   }
   @Test fun cancelledConnectionCancelsTheUnderlyingCall()=runBlocking {
     val started=CompletableDeferred<Unit>();var cancels=0
     val call=Proxy.newProxyInstance(Call::class.java.classLoader,arrayOf(Call::class.java)){_,method,_->when(method.name){"enqueue"->{started.complete(Unit);Unit};"cancel"->{cancels++;Unit};else->error("Unused call operation")}} as Call
-    val task=launch{connectMusicMedia(call,5)};started.await();task.cancelAndJoin();assertTrue(cancels>=1)
+    val task=launch{openMusicMedia(call, 5_000, 180, null)};started.await();task.cancelAndJoin();assertTrue(cancels>=1)
   }
 }

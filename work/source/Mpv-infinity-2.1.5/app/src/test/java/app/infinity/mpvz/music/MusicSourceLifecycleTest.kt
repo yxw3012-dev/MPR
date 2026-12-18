@@ -169,14 +169,14 @@ class MusicSourceLifecycleTest {
   @Test fun oldFailureCannotRepopulateHintsAfterConfigurationChange() {
     val resolution=MusicResolutionState();val snapshot=resolution.snapshot({MusicOptions()},{emptyList()},{0})
     val health=MusicResolutionHealth();val links=MusicFailedLinks();val routes=MusicRouteBackoff();val songs=MusicResolutionCooldown<String>(1000)
-    health.failed("wy:fixture");links.failed("fixture");songs.failed("fixture")
+    health.record("wy","fixture",MusicMetric.MEDIA,false,MusicFailureKind.NETWORK);links.failed("fixture");songs.failed("fixture")
     val route=MusicResolutionRoute("wy","fixture","hash","320k");routes.failed(route,MusicResolutionException(MusicFailureKind.NETWORK,"fixture"))
     val limited=MusicResolutionRoute("wy","fixture","hash","flac")
     routes.failed(limited,MusicResolutionException(MusicFailureKind.RATE_LIMIT,"fixture",60_000))
     routes.retainSources(mapOf("fixture" to "hash"));assertFalse(routes.available(limited))
     routes.retainSources(mapOf("fixture" to "new"));assertTrue(routes.available(limited))
     resolution.change{health.clear();links.clear();routes.clear();songs.clear()}
-    assertFalse(resolution.ifCurrent(snapshot.revision){health.failed("wy:fixture");links.failed("fixture");songs.failed("fixture")})
-    assertTrue(health.available("wy:fixture"));assertFalse(links.blocked("fixture"));assertFalse(songs.blocked("fixture"));assertTrue(routes.available(route))
+    assertFalse(resolution.ifCurrent(snapshot.revision){health.record("wy","fixture",MusicMetric.MEDIA,false,MusicFailureKind.NETWORK);links.failed("fixture");songs.failed("fixture")})
+    assertEquals(0,health.snapshot("wy","fixture").consecutiveFailures);assertFalse(links.blocked("fixture"));assertFalse(songs.blocked("fixture"));assertTrue(routes.available(route))
   }
 }

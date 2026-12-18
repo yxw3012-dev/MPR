@@ -14,36 +14,86 @@ class MusicConnectionPolicyTest {
   @Test fun errorDocumentsAreNotAcceptedAsAudio() {
     for(type in listOf("application/json;charset=UTF-8","TEXT/HTML; charset=utf-8","application/problem+json","text/xml"))assertTrue(musicAudioResponseIsError(type))
     for(type in listOf(null,"audio/mpeg","audio/flac","application/octet-stream","text/plain"))assertFalse(musicAudioResponseIsError(type))
-    assertEquals(MusicConnectionRetry.NEXT_SOURCE,MusicConnectionPolicy(true,3,"").afterFailure("a",null,1))
-  }
-  @Test fun expiredLinkRefreshesOnceBeforeChangingSource() {
-    val policy = MusicConnectionPolicy(true, 5, "")
-    assertEquals(MusicConnectionRetry.REFRESH, policy.afterFailure("a", 403, 1))
-    assertEquals(MusicConnectionRetry.NEXT_SOURCE, policy.afterFailure("a", 403, 2))
-    assertEquals(MusicConnectionRetry.REFRESH, policy.afterFailure("b", 410, 3))
   }
 
-  @Test fun brokenConnectionsSkipTheFailedSource() {
-    for (status in listOf(null, 404, 429, 500, 502, 503, 504)) {
-      assertEquals(MusicConnectionRetry.NEXT_SOURCE, MusicConnectionPolicy(true, 3, "").afterFailure("a", status, 1))
+  @Test fun multipleCandidatesShareOneBoundAndDuplicatesNeverConsumeIt() {
+    val policy = MusicConnectionPolicy(MusicOptions())
+    repeat(6) {
+      assertTrue(policy.admit("url-$it"))
+      assertFalse(policy.admit("url-$it"))
     }
-    assertEquals(MusicConnectionRetry.STOP, MusicConnectionPolicy(true, 3, "").afterFailure("a", 400, 1))
-  }
-
-  @Test fun fixedSourceCannotFallThroughToAnotherSource() {
-    val policy = MusicConnectionPolicy(true, 5, "a")
-    assertEquals(MusicConnectionRetry.REFRESH, policy.afterFailure("a", 401, 1))
-    assertEquals(MusicConnectionRetry.STOP, policy.afterFailure("a", 401, 2))
-    assertEquals(MusicConnectionRetry.STOP, policy.afterFailure("a", null, 2))
+    assertEquals(MusicFailureKind.BUDGET, assertThrows(MusicResolutionException::class.java) {
+      policy.admit("extra")
+    }.kind)
   }
 
   @Test fun disabledSwitchingAndAttemptLimitStopWithoutUnusedResolution() {
-    val disabled = MusicConnectionPolicy(false, 5, "")
-    assertEquals(1, disabled.maxAttempts)
-    assertEquals(MusicConnectionRetry.STOP, disabled.afterFailure("a", 403, 1))
-    val limited = MusicConnectionPolicy(true, 2, "")
-    assertEquals(MusicConnectionRetry.STOP, limited.afterFailure("a", 403, 2))
-    assertEquals(5, MusicConnectionPolicy(true, 99, "").maxAttempts)
+    assertEquals(1, MusicConnectionPolicy(MusicOptions(autoSwitch = false)).maxAttempts)
+    assertEquals(2, MusicConnectionPolicy(MusicOptions(attempts = 2)).maxAttempts)
+    assertEquals(5, MusicConnectionPolicy(MusicOptions(attempts = 99)).maxAttempts)
+    assertEquals(1, MusicConnectionPolicy(MusicOptions(attempts = 0)).maxAttempts)
+  }
+
+  @Test fun expiredCachedLinkRefreshesOnceEvenWithOneConfiguredRoute() = runBlocking {
+    val song = OnlineSong("tx", "one", "One")
+    val key = MusicResolutionRoute("tx", "account.tx", "1", "320k")
+    val fresh = MusicRoute(MusicProvider.ACCOUNT, key, 100, "authorized")
+    val cache = fresh.copy(provider = MusicProvider.CACHE)
+    val tried = mutableListOf<String>()
+    val health = MusicResolutionHealth()
+    val backoff = MusicRouteBackoff()
+    val scheduler = MusicSourceScheduler(health, backoff, MusicUpstreams())
+    val trace = MusicPlaybackTrace()
+    val result = scheduler.select(listOf(cache, fresh), MusicOptions(attempts = 1), trace, true,
+      resolve = { route, _, offer ->
+        val url = if (route.provider == MusicProvider.CACHE) "old" else "new"
+        offer.offer(ResolvedMusic(song, url, route.source, route.quality))
+      },
+      open = { value, _ ->
+        tried += value.url
+        if (value.url == "old") throw musicHttpError(403)
+        value.url
+      })
+    assertEquals(listOf("old", "new"), tried)
+    assertEquals("new", result.media)
+    assertEquals(1, trace.report(MusicResult.READY).indexed().retries)
+    assertTrue(backoff.available(key))
+    assertEquals(MusicRate(1, 1), health.snapshot("tx", "account.tx").resolve)
+    assertEquals(MusicRate(1, 2), health.snapshot("tx", "account.tx").media)
+  }
+
+  @Test fun brokenConnectionsContinueWithinTheRouteBudget() = runBlocking {
+    val song = OnlineSong("wy", "id", "song")
+    val routes = listOf("account.wy", "bilibili", "mv.wy").map {
+      MusicRoute(MusicProvider.SCRIPT, MusicResolutionRoute("wy", it, "1", "320k"), 100, "case")
+    }
+    for (status in listOf(302, 403, 404, 410, 429, 500, 502, 503, 504)) {
+      val scheduler = MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), MusicUpstreams())
+      val trace = MusicPlaybackTrace()
+      var opened = 0
+      val failure = runCatching {
+        scheduler.select(routes, MusicOptions(attempts = 2), trace, true, resolve = { route, _, offer ->
+          offer.offer(ResolvedMusic(song, route.source, route.source, route.quality))
+        }, open = { _, _ -> opened++; throw musicHttpError(status) })
+      }.exceptionOrNull()
+      assertEquals(status, (failure as MusicResolutionException).httpStatus)
+      assertEquals(2, opened)
+      assertEquals(1, trace.report(MusicResult.FAILED).indexed().retries)
+    }
+  }
+
+  @Test fun fixedSourceCannotFallThroughToAnotherSource() {
+    val sources = listOf("a", "b").map {
+      MusicSource(it, it, "1", platforms = mapOf("wy" to listOf("320k", "128k"), "tx" to listOf("320k")))
+    }
+    val options = MusicOptions(lockedSource = "a")
+    val snapshot = MusicResolutionSnapshot(1, options, sources, 1)
+    val plan = MusicSourcePlan(MusicResolutionHealth(), MusicUpstreams())
+    val song = OnlineSong("wy", "1", "song")
+    val routes = plan.routes(song, snapshot, setOf("wy"), true, null)
+    assertEquals(listOf("a", "a"), routes.map { it.source })
+    assertEquals(listOf("320k", "128k"), routes.map { it.quality })
+    assertTrue(plan.routes(song, snapshot.copy(sources = sources.drop(1)), setOf("wy"), true, null).isEmpty())
   }
 
   @Test fun failedLinkQuarantineExpiresAndHasBoundedStorage() {

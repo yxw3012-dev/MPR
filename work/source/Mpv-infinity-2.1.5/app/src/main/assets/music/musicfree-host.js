@@ -32,18 +32,12 @@
     if(Object.prototype.hasOwnProperty.call(modules,name))return modules[name];
     throw Error('MusicFree 插件依赖暂不支持：'+name+'，请使用已打包依赖的 CommonJS 插件');
   }
-  const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
-  const artist=value=>Array.isArray(value)?value.map(x=>typeof x==='string'?x:x.name||x.title||'').join('、'):String(value||'');
-  function sameRecording(a,b,samePlatform){
-    if(!normalize(a.title)||normalize(a.title)!==normalize(b.title))return false;
-    const aa=normalize(artist(a.artist)),ba=normalize(artist(b.artist));
-    const ad=Number(a.duration),bd=Number(b.duration);
-    if(ad&&bd&&Math.abs(ad-bd)>8)return false;
-    // Native IDs are authoritative when a plugin abbreviates a collaboration's artist list.
-    // Generic/cross-platform plugins must still match the full artist name.
-    const id=String(a.id||'').trim();
-    if(samePlatform&&id&&[b.id,b.songmid,b.songId,b.hash,b.rid].some(value=>value!=null&&String(value).trim()===id))return true;
-    return !!aa&&!!ba&&aa===ba;
+  const artist=value=>Array.isArray(value)?value.map(x=>typeof x==='string'?x:x?.name||x?.title||'').join('、'):String(value||'');
+  function duration(value){
+    if(typeof value==='string'&&/^\d{1,3}:\d{2}(:\d{2})?$/.test(value))
+      return value.split(':').reduce((sum,s)=>sum*60+Number(s),0);
+    const n=Number(value);
+    return Number.isFinite(n)&&n>0?Math.round(n):0;
   }
   function nativePlatform(plugin){
     const name=String(plugin.platform||'').toLowerCase();
@@ -75,18 +69,34 @@
       delete target.__msMusicItem;
       let item=target;
       if(typeof plugin.search==='function'){
-        const result=await plugin.search(target.title+' '+target.artist,1,'music');
-        const rows=result&&Array.isArray(result.data)?result.data:[];
-        const match=rows.find(row=>row&&sameRecording(target,row,platform===p));
-        if(!match)throw Error('MusicFree 插件未找到歌名、歌手及时长匹配的歌曲，请换源');
-        item={...match}; // Preserve plugin-specific identifiers and opaque fields.
+        __music_diagnostic(0,0);
+        let result;
+        try{result=await plugin.search(target.title+' '+target.artist,1,'music')}
+        catch(e){throw __musicFailure('SEARCH_FAILED',String(e?.message||'MusicFree 搜索异常'))}
+        const rows=Array.isArray(result)?result:result?.data;
+        if(!Array.isArray(rows))throw __musicFailure('PARSE','MusicFree 歌曲列表结构异常');
+        __music_diagnostic(1,rows.length);
+        if(!rows.length)throw __musicFailure('SEARCH_EMPTY','MusicFree 没有搜索结果');
+        let best=null,score=0;
+        for(const row of rows.slice(0,30)){
+          if(!row||typeof row.title!=='string')continue;
+          const exact=platform===p&&target.id!=null&&[row.id,row.songmid,row.songId,row.hash,row.rid]
+            .some(id=>id!=null&&String(id)===String(target.id));
+          const rank=__music_match(row.title.slice(0,256),artist(row.artist).slice(0,256),
+            String(row.album?.name||row.album||'').slice(0,256),duration(row.duration),exact);
+          if(rank>score){score=rank;best=row}
+        }
+        __music_diagnostic(2,score);
+        if(!best)throw __musicFailure('MATCH_REJECTED','MusicFree 未找到同一录音');
+        item={...best}; // Preserve plugin-specific identifiers and opaque fields.
       }
       item.platform=plugin.platform;
       const result=typeof plugin.getMediaSource==='function'?await plugin.getMediaSource(item,qualities[q]||'standard'):item;
+      __musicGrant(result);
       if(!result||typeof result.url!=='string'||!/^https?:\/\//.test(result.url))throw Error('MusicFree 插件未返回可用播放地址（请求音质：'+(qualities[q]||'standard')+'）');
       const headers={...(result.headers||{})};
       if(result.userAgent&&!Object.keys(headers).some(k=>k.toLowerCase()==='user-agent'))headers['User-Agent']=String(result.userAgent);
-      return {url:result.url,headers};
+      return {url:result.url,headers,expiresAtMillis:result.expiresAtMillis};
     };
   };
 })();

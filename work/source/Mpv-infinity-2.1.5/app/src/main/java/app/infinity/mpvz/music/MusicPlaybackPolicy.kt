@@ -4,7 +4,6 @@ package app.infinity.mpvz.music
 import app.infinity.mpvz.ui.player.RepeatMode
 import java.net.URI
 import java.util.Base64
-import java.util.Locale
 
 enum class AudioPlaybackMode(val repeat:RepeatMode,val shuffle:Boolean,val label:String){
   SEQUENTIAL(RepeatMode.OFF,false,"顺序播放"),
@@ -21,17 +20,15 @@ object MusicIdentity {
     if(value.startsWith("lxmusic://"))return value
     return runCatching{
       val uri=URI(value);val parts=uri.path.orEmpty().split('/').filter{it.isNotEmpty()}
-      if(uri.scheme!="http"||uri.host!="127.0.0.1"||parts.size!=2)return@runCatching null
-      String(Base64.getUrlDecoder().decode(parts[1]),Charsets.UTF_8).takeIf{it.startsWith("lxmusic://")}
+      if (uri.scheme != "http" || uri.host != "127.0.0.1" || uri.userInfo != null) return@runCatching null
+      val expected = when (parts.size) {
+        2 -> true // v1
+        3 -> parts[1] == "download"
+        4 -> parts[1] == "play" && parts[2].toLongOrNull() != null
+        else -> false
+      }
+      if (!expected || parts.last().length > 4096) return@runCatching null
+      String(Base64.getUrlDecoder().decode(parts.last()),Charsets.UTF_8).takeIf{it.startsWith("lxmusic://")}
     }.getOrNull()
   }
-}
-
-object MusicRecordingMatch {
-  private fun normalized(value:String)=value.lowercase(Locale.ROOT).replace(Regex("[\\s\\p{Punct}、·]"),"")
-  /** Preserve version words such as Live, remix and instrumental when comparing titles. */
-  fun matches(title:String,artist:String,duration:Double,otherTitle:String,otherArtist:String,otherDuration:Double,tolerance:Double):Boolean =
-    normalized(title).isNotBlank() && normalized(artist).isNotBlank() &&
-      normalized(title)==normalized(otherTitle) && normalized(artist)==normalized(otherArtist) &&
-      (duration<=0 || otherDuration>0 && kotlin.math.abs(duration-otherDuration)<=tolerance)
 }

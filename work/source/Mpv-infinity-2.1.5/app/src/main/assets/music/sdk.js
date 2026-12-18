@@ -1,4 +1,5 @@
 // Extracted from LX-X Music, Apache-2.0. See music/NOTICE.txt.
+// MPR: the host owns retries. Validate search envelopes, media identity and full-track grants here.
 const __modules={
 "utils/musicSdk/kw/musicSearch":function(module,exports){
 // import '../../polyfill/array.find'
@@ -19,7 +20,7 @@ module.exports.default = {
   // cancelFn: null,
   musicSearch(str, page, limit) {
     const musicSearchRequestObj = httpFetch(
-      `http://search.kuwo.cn/r.s?client=kt&all=${encodeURIComponent(str)}&pn=${page - 1}&rn=${limit}&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1`
+      `https://search.kuwo.cn/r.s?client=kt&all=${encodeURIComponent(str)}&pn=${page - 1}&rn=${limit}&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1`
     )
     return musicSearchRequestObj.promise
   },
@@ -35,18 +36,14 @@ module.exports.default = {
     // console.log(rawData)
     for (let i = 0; i < rawData.length; i++) {
       const info = rawData[i]
-      let songId = info.MUSICRID.replace('MUSIC_', '')
-      // const format = (info.FORMATS || info.formats).split('|')
-
-      if (!info.N_MINFO) {
-        console.log('N_MINFO is undefined')
-        return null
-      }
+      if (!info?.MUSICRID || !info.SONGNAME) continue
+      const songId = String(info.MUSICRID).replace(/^MUSIC_/, '')
+      if (!songId) continue
 
       const types = []
       const _types = {}
 
-      let infoArr = info.N_MINFO.split(';')
+      let infoArr = typeof info.N_MINFO === 'string' ? info.N_MINFO.split(';') : []
       for (let info of infoArr) {
         info = info.match(this.regExps.mInfo)
         if (info) {
@@ -109,17 +106,18 @@ module.exports.default = {
     // console.log(result)
     return result
   },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (retryNum > 2) return Promise.reject(new Error('try max num'))
+  search(str, page = 1, limit) {
     if (limit == null) limit = this.limit
     // http://newlyric.kuwo.cn/newlyric.lrc?62355680
     return this.musicSearch(str, page, limit).then(({ body: result }) => {
       // console.log(result)
-      if (!result || (result.TOTAL !== '0' && result.SHOW === '0'))
-        return this.search(str, page, limit, ++retryNum)
-      let list = this.handleResult(result.abslist)
-
-      if (list == null) return this.search(str, page, limit, ++retryNum)
+      if (!result || result.TOTAL == null || (Number(result.TOTAL) > 0 && result.SHOW === '0'))
+        throw __musicFailure('SEARCH_FAILED', '酷我搜索未返回有效结果', result?.code)
+      if (Number(result.TOTAL) > 0 && !Array.isArray(result.abslist))
+        throw __musicFailure('PARSE', '酷我歌曲列表结构异常')
+      const list = this.handleResult(result.abslist)
+      if (result.abslist?.length && !list.length)
+        throw __musicFailure('PARSE', '酷我歌曲缺少必要字段')
 
       this.total = parseInt(result.TOTAL)
       this.page = page
@@ -411,7 +409,7 @@ const formatSingerName = (singers, nameKey = 'name', join = '、') => {
   if (Array.isArray(singers)) {
     const singer = []
     singers.forEach((item) => {
-      let name = item[nameKey]
+      let name = item?.[nameKey]
       if (!name) return
       singer.push(name)
     })
@@ -483,21 +481,18 @@ module.exports.default = {
     let ids = new Set()
     const items = []
 
-    rawData.forEach((item) => {
-      const key = item.Audioid + item.FileHash
-      if (!ids.has(key)) {
-        ids.add(key)
-        items.push(item)
-      }
-
-      for (const childItem of item.Grp || []) {
-        const childKey = childItem.Audioid + childItem.FileHash
-        if (!ids.has(childKey)) {
-          ids.add(childKey)
-          items.push(childItem)
-        }
-      }
-    })
+    function append(item) {
+      if (!item?.FileHash || !item.SongName || !item.Audioid) return
+      const key = String(item.Audioid) + ':' + item.FileHash
+      if (ids.has(key)) return
+      ids.add(key)
+      items.push(item)
+    }
+    for (const item of rawData) {
+      append(item)
+      if (Array.isArray(item?.Grp)) item.Grp.forEach(append)
+    }
+    if (!items.length) throw __musicFailure('PARSE', '酷狗歌曲缺少必要字段')
 
     const hashList = items.map((item) => item.FileHash)
 
@@ -531,16 +526,14 @@ module.exports.default = {
       }
     })
   },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
+  search(str, page = 1, limit) {
     if (limit == null) limit = this.limit
 
     return this.musicSearch(str, page, limit).then(async (result) => {
-      if (!result || result.error_code !== 0) return this.search(str, page, limit, retryNum)
-
-      let list = await this.handleResult(result.data.lists)
-
-      if (list == null) return this.search(str, page, limit, retryNum)
+      if (!result || Number(result.error_code) !== 0)
+        throw __musicFailure('SEARCH_FAILED', '酷狗搜索失败', result?.error_code)
+      if (!Array.isArray(result.data?.lists)) throw __musicFailure('PARSE', '酷狗歌曲列表结构异常')
+      const list = result.data.lists.length ? await this.handleResult(result.data.lists) : []
 
       this.total = result.data.total
       this.page = page
@@ -782,7 +775,6 @@ module.exports.default = {
   allPage: 1,
   successCode: 0,
   musicSearch(str, page, limit, retryNum = 0, searchType = 0) {
-    if (retryNum > 5) return Promise.reject(new Error('搜索失败'))
     const searchRequest = signRequest({
       comm: {
         ct: '11',
@@ -832,10 +824,12 @@ module.exports.default = {
         },
       },
     })
-    return searchRequest.then(({ body }) => {
-      if (!body || !body.req || body.code != this.successCode || body.req.code != this.successCode) {
-        return this.musicSearch(str, page, limit, ++retryNum, searchType)
+    return searchRequest.then(({ body, statusCode }) => {
+      if (statusCode !== 200 || !body || !body.req || body.code != this.successCode || body.req.code != this.successCode) {
+        throw __musicFailure('SEARCH_FAILED', 'QQ 音乐搜索接口失败',
+          body?.code != this.successCode ? body?.code : body?.req?.code)
       }
+      if (!body.req.data?.body) throw __musicFailure('PARSE', 'QQ 音乐缺少搜索数据')
       return body.req.data
     })
   },
@@ -843,33 +837,33 @@ module.exports.default = {
     if (!rawList || !Array.isArray(rawList)) return []
     const list = []
     rawList.forEach((item) => {
-      if (!item.file?.media_mid) return
+      if (!item?.file?.media_mid || !item.mid || !item.title) return
 
       let types = []
       let _types = {}
       const file = item.file
-      if (file.size_128mp3 != 0) {
+      if (Number(file.size_128mp3) > 0) {
         let size = sizeFormate(file.size_128mp3)
         types.push({ type: '128k', size })
         _types['128k'] = {
           size,
         }
       }
-      if (file.size_320mp3 !== 0) {
+      if (Number(file.size_320mp3) > 0) {
         let size = sizeFormate(file.size_320mp3)
         types.push({ type: '320k', size })
         _types['320k'] = {
           size,
         }
       }
-      if (file.size_flac !== 0) {
+      if (Number(file.size_flac) > 0) {
         let size = sizeFormate(file.size_flac)
         types.push({ type: 'flac', size })
         _types.flac = {
           size,
         }
       }
-      if (file.size_hires !== 0) {
+      if (Number(file.size_hires) > 0) {
         let size = sizeFormate(file.size_hires)
         types.push({ type: 'hires', size })
         _types.hires = {
@@ -917,7 +911,7 @@ module.exports.default = {
         songmid: item.mid,
         img:
           albumId === '' || albumId === '空'
-            ? item.singer?.length
+            ? item.singer?.[0]?.mid
               ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${item.singer[0].mid}.jpg`
               : ''
             : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumId}.jpg`,
@@ -931,9 +925,11 @@ module.exports.default = {
   search(str, page = 1, limit) {
     if (limit == null) limit = this.limit
     return this.musicSearch(str, page, limit).then(({ body, meta }) => {
-      let list = this.handleResult(body.item_song)
-
-      this.total = meta.estimate_sum
+      if (!Array.isArray(body.item_song) && Number(meta?.estimate_sum) !== 0)
+        throw __musicFailure('PARSE', 'QQ 音乐歌曲列表结构异常')
+      const list = this.handleResult(body.item_song)
+      if (body.item_song?.length && !list.length) throw __musicFailure('PARSE', 'QQ 音乐缺少媒体标识')
+      this.total = meta?.estimate_sum ?? list.length
       this.page = page
       this.allPage = Math.ceil(this.total / limit)
 
@@ -1091,7 +1087,7 @@ module.exports.default = {
   },
 
   getSinger(singers) {
-    return singers.map((singer) => singer.name).join('、')
+    return Array.isArray(singers) ? singers.map(singer => singer?.name).filter(Boolean).join('、') : ''
   },
 
   // handleResult(rawList) {
@@ -1196,8 +1192,10 @@ module.exports.default = {
   handleResult(rawList) {
     if (!rawList) return [];
 
-    return rawList.map(item => {
-      item = item.baseInfo.simpleSongData
+    const songs = rawList.map(row => row?.baseInfo?.simpleSongData).filter(item => item?.id && item.name)
+    if (rawList.length && !songs.length) throw __musicFailure('PARSE', '网易云歌曲缺少必要字段')
+    return songs.map(item => {
+      const album = item.al || {}
 
       const types = [];
       const _types = {};
@@ -1236,21 +1234,21 @@ module.exports.default = {
         name: item.name,
         fee: item.fee,
         alias: item.alia && item.alia.length ? item.alia[0] : '',
-        albumName: item.al.name,
-        albumId: item.al.id,
+        albumName: album.name,
+        albumId: album.id,
         source: 'wy',
         interval: formatPlayTime(item.dt / 1000),
         songmid: item.id,
-        img: item.al.picUrl,
+        img: album.picUrl,
         lrc: null,
         types,
         _types,
         typeUrl: {},
         meta: {
           songId: item.id,
-          albumName: item.al.name,
-          albumId: item.al.id,
-          picUrl: item.al.picUrl,
+          albumName: album.name,
+          albumId: album.id,
+          picUrl: album.picUrl,
           qualitys: types,
           _qualitys: _types,
           fee: item.fee,
@@ -1263,15 +1261,13 @@ module.exports.default = {
   },
 
   search(str, page = 1, limit, retryNum = 0, options = {}) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
     if (limit == null) limit = this.limit
     return this.musicSearch(str, page, limit).then(async(result) => {
-      if (!result || result.code !== 200) {
-        console.log('retry search:', retryNum)
-        return this.search(str, page, limit, retryNum, options)
-      }
+      if (!result || result.code !== 200)
+        throw __musicFailure('SEARCH_FAILED', '网易云搜索失败', result?.code)
+      if (!Array.isArray(result.data?.resources) && result.data?.totalCount !== 0)
+        throw __musicFailure('PARSE', '网易云歌曲列表结构异常')
       let list = this.handleResult(result.data.resources || [])
-      if (!list) return this.search(str, page, limit, retryNum, options)
       if (page === 1 && options.enableSerpApi) {
         const serpList = await this.searchBySerpApi(str)
         if (serpList.length) list = uniqueListBySongId([...serpList, ...list])
@@ -1288,10 +1284,7 @@ module.exports.default = {
         total: this.total,
         source: 'wy',
       }
-    }).catch(err => {
-      console.log('搜索错误，准备重试:', err.message, '次数:', retryNum);
-      return this.search(str, page, limit, retryNum, options)
-    });
+    })
   },
 
 
@@ -2037,15 +2030,17 @@ module.exports.default = {
     const list = []
     const ids = new Set()
 
+    if (!Array.isArray(rawData)) throw __musicFailure('PARSE', '咪咕歌曲列表结构异常')
     rawData.forEach((item) => {
-      item.forEach((data) => {
-        if (!data.songId || !data.copyrightId || ids.has(data.copyrightId)) return
+      const group = Array.isArray(item) ? item : [item]
+      group.forEach((data) => {
+        if (!data?.songId || !data.copyrightId || !data.name || ids.has(data.copyrightId)) return
         ids.add(data.copyrightId)
 
         const types = []
         const _types = {}
-        data.audioFormats &&
-          data.audioFormats.forEach((type) => {
+        Array.isArray(data.audioFormats) &&
+          data.audioFormats.filter(Boolean).forEach((type) => {
             let size
             switch (type.formatType) {
               case 'PQ':
@@ -2080,10 +2075,10 @@ module.exports.default = {
           })
 
         let img = data.img3 || data.img2 || data.img1 || null
-        if (img && !/https?:/.test(data.img3)) img = 'http://d.musicapp.migu.cn' + img
+        if (img && !/^https?:/.test(img)) img = img.startsWith('//') ? 'https:' + img : 'https://d.musicapp.migu.cn' + img
 
         list.push({
-          singer: formatSingerName(data.singerList),
+          singer: formatSingerName(data.singerList || data.singerName || data.singer),
           name: data.name,
           albumName: data.album,
           albumId: data.albumId,
@@ -2104,18 +2099,19 @@ module.exports.default = {
     })
     return list
   },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
+  search(str, page = 1, limit) {
     if (limit == null) limit = this.limit
     // http://newlyric.kuwo.cn/newlyric.lrc?62355680
     return this.musicSearch(str, page, limit).then((result) => {
       // console.log(result)
-      if (!result || result.code !== '000000')
-        return Promise.reject(new Error(result ? result.info : '搜索失败'))
-      const songResultData = result.songResultData || { resultList: [], totalCount: 0 }
-
-      let list = this.filterData(songResultData.resultList)
-      if (list == null) return this.search(str, page, limit, retryNum)
+      if (!result || !['000000', 0].includes(result.code))
+        throw __musicFailure('SEARCH_FAILED', '咪咕搜索失败', result?.code)
+      const songResultData = result.songResultData
+      if (!songResultData) throw __musicFailure('PARSE', '咪咕缺少歌曲结果')
+      const rows = songResultData.resultList ?? (Number(songResultData.totalCount) === 0 ? [] : null)
+      const list = this.filterData(rows)
+      if (rows.length && !list.length && Number(songResultData.totalCount) > 0)
+        throw __musicFailure('PARSE', '咪咕歌曲缺少必要字段')
 
       this.total = parseInt(songResultData.totalCount)
       this.page = page
@@ -3095,31 +3091,7 @@ const settingState=__default(__require("store/setting/state"));
 
 const getSongId = songInfo => songInfo.songmid || songInfo.meta?.songId
 
-const getNoCopyrightRcmdSongId = songInfo => {
-  const noCopyrightRcmd = songInfo.noCopyrightRcmd || songInfo.meta?.noCopyrightRcmd
-  if (!noCopyrightRcmd) return null
-
-  return noCopyrightRcmd.songId || noCopyrightRcmd.id || noCopyrightRcmd.song?.id || null
-}
-
-const createFallbackSongInfo = (songInfo, songId) => ({
-  ...songInfo,
-  songmid: songId,
-  meta: {
-    ...songInfo.meta,
-    songId,
-    originalSongId: getSongId(songInfo),
-  },
-})
-
-const getMusicUrl = (songInfo, type, retryNum = 0, noCopyrightFallbackUsed = false) => {
-  if (retryNum > 2) {
-    const requestObj = {}
-    requestObj.promise = Promise.reject(new Error('try max num'))
-    requestObj.cancelHttp = () => { }
-    return requestObj
-  }
-
+const getMusicUrl = (songInfo, type) => {
   const songId = getSongId(songInfo)
   const targetPrefer = {
     level: 'standard', // standard, higher, exhigh, lossless, hires, jyeffect, jymaster
@@ -3167,46 +3139,20 @@ const getMusicUrl = (songInfo, type, retryNum = 0, noCopyrightFallbackUsed = fal
   })
 
   requestObj.promise = requestObj.promise.then(({ body, statusCode }) => {
-    if (statusCode !== 200 || body.code !== 200) {
-      throw new Error('Cookie request failed')
-    }
-
-    const data = body.data[0]
+    if (statusCode !== 200 || body?.code !== 200)
+      throw __musicFailure('PARSE', '网易云账号播放接口错误', body?.code)
+    const data = Array.isArray(body.data) ? body.data[0] : null
+    if (!data?.id) throw __musicFailure('PARSE', '网易云缺少歌曲标识')
+    if (String(data.id) !== String(songId)) throw __musicFailure('MATCH_REJECTED', '网易云返回了其他歌曲')
+    __musicGrant(data)
     if (!data.url) {
-      const fallbackSongId = getNoCopyrightRcmdSongId(songInfo)
-      console.log(`wy api-cookie no url for songId: ${songId}, noCopyrightRcmd songId: ${fallbackSongId || 'none'}`)
-      if (
-        fallbackSongId &&
-        !noCopyrightFallbackUsed &&
-        String(fallbackSongId) !== String(songId)
-      ) {
-        console.log(`wy api-cookie fallback to noCopyrightRcmd songId: ${songId} -> ${fallbackSongId}`)
-        const newRequestObj = getMusicUrl(
-          createFallbackSongInfo(songInfo, fallbackSongId),
-          type,
-          0,
-          true
-        )
-        requestObj.cancelHttp = newRequestObj.cancelHttp
-        return newRequestObj.promise
-      }
-      if (data.fee === 1 || data.fee === 4) {
-        return Promise.reject(new Error('VIP 歌曲或无版权，无法通过 Cookie 获取'))
-      }
-      return Promise.reject(new Error('未能获取到播放链接'))
+      if (data.fee === 1 || data.fee === 4)
+        throw __musicFailure('PERMISSION', '账号未取得此歌曲播放权限', data.code)
+      throw __musicFailure('NOT_FOUND', '网易云未返回歌曲地址', data.code)
     }
-
-    if (data.freeTrialInfo) throw new Error('账号仅提供试听片段，请确认歌曲播放权限')
-    return { type, url: data.url, level: data.level }
-  }).catch(err => {
-    if (err.message.includes('VIP') || err.message.includes('未能获取') || err.message.includes('试听')) {
-      throw err
-    }
-
-    console.log('wy api-cookie getMusicUrl error, retrying...', retryNum + 1)
-    const newRequestObj = getMusicUrl(songInfo, type, retryNum + 1, noCopyrightFallbackUsed)
-    requestObj.cancelHttp = newRequestObj.cancelHttp
-    return newRequestObj.promise
+    if (data.code != null && data.code !== 200)
+      throw __musicFailure('PERMISSION', '网易云拒绝播放', data.code)
+    return { type, url: data.url, level: data.level, expi: data.expi }
   })
 
   return requestObj
@@ -3841,6 +3787,6 @@ globalThis.__lxSearch=async(p,q,page)=>__default(__require('utils/musicSdk/'+p+'
 globalThis.__lxQqMvSearch=async(q,page)=>__default(__require('utils/musicSdk/tx/musicSearch')).musicSearch(q,page,20,0,4);
 globalThis.__lxLyric=async(p,info)=>{const m=__default(__require('utils/musicSdk/'+p+'/lyric'));const r=typeof m==='function'?m(info.songmid||info.id):m.getLyric(info.songmid||info.id,info);return r.promise?await r.promise:await r;};
 globalThis.__lxAccount=()=>__default(__require('utils/musicSdk/wy/user'));
-globalThis.__lxAccountUrl=(info,q)=>__require('utils/musicSdk/wy/api-cookie').getMusicUrl(info,q,0,true).promise;
+globalThis.__lxAccountUrl=(info,q)=>__require('utils/musicSdk/wy/api-cookie').getMusicUrl(info,q).promise;
 globalThis.__lxPlaylist=(id,page)=>__default(__require('utils/musicSdk/wy/songList')).getListDetail(id,page);
 globalThis.__lxDaily=()=>__default(__require('utils/musicSdk/wy/dailyRec')).getList(__accountCookie);

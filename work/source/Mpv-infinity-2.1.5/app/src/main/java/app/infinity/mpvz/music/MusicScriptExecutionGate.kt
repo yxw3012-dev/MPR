@@ -23,6 +23,7 @@ internal data class MusicScriptInvocation(
   val sdkMode: Boolean, val cookie: String = "", val accountPlatform: String = "wy",
   val playback: Boolean = false, val trace: MusicPlaybackTrace? = null,
   val permissions: MusicSourcePermissions? = null, val validateAuthorization: () -> Unit = {},
+  val song: OnlineSong? = null,
 )
 
 /** Enforces registered content and consent for external scripts; static management remains execution-free. */
@@ -77,7 +78,7 @@ internal class MusicScriptExecutionGate(
     }
     return execute(MusicScriptInvocation(code,
       "__resolveMusic(${JsonPrimitive(song.platform)},$input,${JsonPrimitive(quality)})",
-      timeoutSeconds, false, playback = playback, trace = trace, permissions=grant.permissions,validateAuthorization=validate))
+      timeoutSeconds, false, playback = playback, trace = trace, permissions=grant.permissions,validateAuthorization=validate, song=song))
       .also { validate() }
   }
 }

@@ -10,6 +10,7 @@
 package app.infinity.mpvz.presentation.crash
 
 import android.content.Context
+import app.infinity.mpvz.music.MusicRedaction
 import android.content.Intent
 import kotlin.system.exitProcess
 
@@ -24,7 +25,7 @@ class GlobalExceptionHandler(
     val intent = Intent(context, activity)
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
-    intent.putExtra("exception", e.stackTraceToString())
+    intent.putExtra("exception", MusicRedaction.lines(e.stackTraceToString()))
     context.startActivity(intent)
     exitProcess(0)
   }

@@ -1,5 +1,8 @@
 package app.infinity.mpvz.ui.player
 
+import app.infinity.mpvz.music.MusicFailureKind
+import app.infinity.mpvz.music.MusicRedaction
+
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -209,6 +212,9 @@ class NativeMedia3Engine(context: Context) {
       // after a seek. MPV renders from its current clock in all of these states.
       if (player.currentMediaItem == null) return
       publishSnapshot()
+      music?.takeIf { it.uri == player.currentMediaItem?.localConfiguration?.uri }?.sample(
+        _snapshot.value, !player.playWhenReady, pendingSeekPositionMs != null || pendingSeekDisplayPositionMs != null,
+      )
       subtitleOverlay?.setPositionUs(player.currentPosition.coerceAtLeast(0L) * 1000L)
       // Keep the seekbar responsive without forcing a 10 Hz Compose/native snapshot loop on a
       // 4K HDR decoder. Direct commands remain immediate; the UI only needs a quarter-second tick.
@@ -243,6 +249,12 @@ class NativeMedia3Engine(context: Context) {
   val hasRenderedFirstFrame: StateFlow<Boolean> = _hasRenderedFirstFrame.asStateFlow()
   val currentPlayer: Player get() = player
   var onEnded: (() -> Unit)? = null
+  internal var onMusicFailure: ((NativeMusicBridge, MusicFailureKind) -> Unit)? = null
+  private var music: NativeMusicBridge? = null
+  private fun releaseMusic() {
+    music?.close()
+    music = null
+  }
   private var endedUri: Uri? = null
   private var metadataChapters: List<NativeChapter> = emptyList()
   private var preparationStartedAtMs: Long = 0L
@@ -264,6 +276,10 @@ class NativeMedia3Engine(context: Context) {
       publishSnapshot()
     }
 
+    override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+      music?.audioStarted(eventTime)
+    }
+
     override fun onAudioDecoderInitialized(
       eventTime: AnalyticsListener.EventTime,
       decoderName: String,
@@ -277,9 +293,8 @@ class NativeMedia3Engine(context: Context) {
 
   private val listener = object : Player.Listener {
     override fun onRenderedFirstFrame() {
-      val uri = player.currentMediaItem?.localConfiguration?.uri
       val elapsed = preparationStartedAtMs.takeIf { it > 0L }?.let { SystemClock.elapsedRealtime() - it }
-      Log.d(logTag, "first frame rendered uri=$uri prepareElapsedMs=$elapsed")
+      Log.d(logTag, "first frame rendered prepareElapsedMs=$elapsed")
       _hasRenderedFirstFrame.value = true
       attachedView?.post {
         ensureLibassRenderer()
@@ -288,17 +303,20 @@ class NativeMedia3Engine(context: Context) {
     }
     override fun onPlaybackStateChanged(playbackState: Int) {
       if (playbackState == Player.STATE_READY) pendingSeekDisplayPositionMs = null
-      Log.d(logTag, "playback state=$playbackState uri=${player.currentMediaItem?.localConfiguration?.uri}")
+      Log.d(logTag, "playback state=$playbackState")
       if (playbackState == Player.STATE_ENDED) {
         val uri = player.currentMediaItem?.localConfiguration?.uri
         if (uri != null && uri != endedUri) {
+          val bridge = music
+          if (bridge != null && (uri != bridge.uri || !bridge.ended(player.currentPosition))) return
           endedUri = uri
           onEnded?.invoke()
         }
       }
     }
     override fun onPlayerError(error: PlaybackException) {
-      Log.e(logTag, "player error uri=${player.currentMediaItem?.localConfiguration?.uri}", error)
+      Log.e(logTag, "player error ${error.errorCodeName} ${MusicRedaction.clean(error.message)}")
+      music?.takeIf { it.uri == player.currentMediaItem?.localConfiguration?.uri }?.error(error)
     }
 
     override fun onCues(cueGroup: CueGroup) {
@@ -310,7 +328,7 @@ class NativeMedia3Engine(context: Context) {
     }
     override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
       val elapsed = preparationStartedAtMs.takeIf { it > 0L }?.let { SystemClock.elapsedRealtime() - it }
-      Log.d(logTag, "timeline changed reason=$reason windowCount=${timeline.windowCount} prepareElapsedMs=$elapsed uri=$preparationUri")
+      Log.d(logTag, "timeline changed reason=$reason windowCount=${timeline.windowCount} prepareElapsedMs=$elapsed")
     }
 
     override fun onTracksChanged(tracks: Tracks) {
@@ -318,11 +336,11 @@ class NativeMedia3Engine(context: Context) {
       val types = tracks.groups.joinToString(",") { it.type.toString() }
       val selectedText = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
         .sumOf { group -> (0 until group.length).count { group.isTrackSelected(it) } }
-      Log.d(logTag, "tracks changed groups=${tracks.groups.size} types=$types selectedText=$selectedText prepareElapsedMs=$elapsed uri=$preparationUri")
+      Log.d(logTag, "tracks changed groups=${tracks.groups.size} types=$types selectedText=$selectedText prepareElapsedMs=$elapsed")
       tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.forEach { group ->
         (0 until group.length).forEach { index ->
           val format = group.getTrackFormat(index)
-          Log.d(logTag, "text track group=${group.mediaTrackGroup.id} index=$index selected=${group.isTrackSelected(index)} mime=${format.sampleMimeType} codecs=${format.codecs} label=${format.label} language=${format.language}")
+          Log.d(logTag, "text track group=${group.mediaTrackGroup.id} index=$index selected=${group.isTrackSelected(index)} mime=${format.sampleMimeType} codecs=${format.codecs} label=${MusicRedaction.clean(format.label)} language=${format.language}")
         }
       }
       restoreSelectedNativeSubtitle(tracks)
@@ -331,7 +349,7 @@ class NativeMedia3Engine(context: Context) {
 
     override fun onIsLoadingChanged(isLoading: Boolean) {
       val elapsed = preparationStartedAtMs.takeIf { it > 0L }?.let { SystemClock.elapsedRealtime() - it }
-      Log.d(logTag, "loading=$isLoading prepareElapsedMs=$elapsed uri=$preparationUri")
+      Log.d(logTag, "loading=$isLoading prepareElapsedMs=$elapsed")
     }
 
     override fun onMetadata(metadata: Metadata) {
@@ -735,6 +753,14 @@ class NativeMedia3Engine(context: Context) {
     mimeType: String? = null,
     sourceUri: Uri? = null,
   ) {
+    releaseMusic()
+    val bridge = if (uri.scheme == "lxmusic") {
+      NativeMusicBridge(appContext, uri.toString(), startPositionMs) { owner, kind ->
+        loopHandler.post {
+          if (music === owner && owner.current()) onMusicFailure?.invoke(owner, kind)
+        }
+      }.also { music = it }
+    } else null
     _hasRenderedFirstFrame.value = false
     endedUri = null
     lastKnownDurationMs = 0L
@@ -753,13 +779,13 @@ class NativeMedia3Engine(context: Context) {
     // Uri.parse("/storage/...") has no scheme. Make local paths explicit so Media3 selects
     // FileDataSource instead of treating the original MediaStore URI as the playable source.
     val mediaUri =
-      if (uri.scheme.isNullOrBlank() && uri.path?.startsWith("/") == true) {
+      bridge?.uri ?: if (uri.scheme.isNullOrBlank() && uri.path?.startsWith("/") == true) {
         Uri.fromFile(File(uri.path!!))
       } else {
         uri
       }
-    Log.d(logTag, "play uri=$mediaUri source=$sourceUri positionMs=$startPositionMs autoplay=$autoplay")
-    httpDataSourceFactory.setDefaultRequestProperties(headers)
+    Log.d(logTag, "play scheme=${mediaUri.scheme} positionMs=$startPositionMs autoplay=$autoplay")
+    httpDataSourceFactory.setDefaultRequestProperties(if (bridge == null) headers else emptyMap())
     val mediaItem =
       MediaItem.Builder()
         .setUri(mediaUri)
@@ -773,12 +799,11 @@ class NativeMedia3Engine(context: Context) {
             ?.let(::setMimeType)
         }
         .build()
-    Log.i(logTag, "ass-media extractor enabled uri=$mediaUri")
-    Log.d(logTag, "Media3 MediaItem uri=${mediaItem.localConfiguration?.uri} scheme=${mediaUri.scheme}")
+    Log.i(logTag, "ass-media extractor enabled scheme=${mediaUri.scheme}")
     preparationStartedAtMs = SystemClock.elapsedRealtime()
     preparationUri = mediaItem.localConfiguration?.uri
     sourceSizeBytes = resolveLocalSize(mediaUri)
-    if (sourceSizeBytes <= 0L && (mediaUri.scheme.equals("http", true) || mediaUri.scheme.equals("https", true))) {
+    if (bridge == null && sourceSizeBytes <= 0L && (mediaUri.scheme.equals("http", true) || mediaUri.scheme.equals("https", true))) {
       Thread {
         val resolved = resolveHttpSize(mediaUri, headers)
         if (resolved > 0L && preparationUri == mediaUri) {
@@ -788,13 +813,28 @@ class NativeMedia3Engine(context: Context) {
       }.apply { name = "native-media-size"; isDaemon = true }.start()
     }
     metadataChapters = emptyList()
-    Log.d(logTag, "prepare begin uri=$preparationUri")
-    player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
-    // The PlayerView is attached once during Activity creation. Preparing immediately here is
-    // required for local HDR files; deferring this through View.post can leave Media3 in BUFFERING
-    // without ever starting the local data pipeline on Xiaomi devices.
-    player.prepare()
-    Log.d(logTag, "prepare returned elapsedMs=${SystemClock.elapsedRealtime() - preparationStartedAtMs} uri=$preparationUri")
+    Log.d(logTag, "prepare begin")
+    if (bridge != null) {
+      try {
+        // Avoid persisting a per-ticket loopback token or replaying a stale MV from the video cache.
+        val source = DefaultMediaSourceFactory(httpDataSourceFactory, extractorsFactory)
+          .setSubtitleParserFactory(assSubtitleParserFactory).createMediaSource(mediaItem)
+        player.setMediaSource(source, startPositionMs.coerceAtLeast(0L))
+        player.prepare()
+      } catch (e: Exception) {
+        // Source construction may fail before Media3 can emit onPlayerError.
+        runCatching { player.stop(); player.playWhenReady = autoplay }
+        bridge.prepareFailed(e)
+        return
+      }
+    } else {
+      player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
+      // The PlayerView is attached once during Activity creation. Preparing immediately here is
+      // required for local HDR files; deferring this through View.post can leave Media3 in BUFFERING
+      // without ever starting the local data pipeline on Xiaomi devices.
+      player.prepare()
+    }
+    Log.d(logTag, "prepare returned elapsedMs=${SystemClock.elapsedRealtime() - preparationStartedAtMs}")
     player.playWhenReady = autoplay
     publishSnapshot()
     startTimelineUpdates()
@@ -1048,6 +1088,7 @@ class NativeMedia3Engine(context: Context) {
   fun removeListener(listener: Player.Listener) = player.removeListener(listener)
 
   fun stop() {
+    releaseMusic()
     clearLoop()
     loopHandler.removeCallbacks(timelineRunnable)
     loopHandler.removeCallbacks(seekRunnable)
@@ -1067,6 +1108,7 @@ class NativeMedia3Engine(context: Context) {
   }
 
   fun release() {
+    releaseMusic()
     clearLoop()
     loopHandler.removeCallbacks(timelineRunnable)
     loopHandler.removeCallbacks(seekRunnable)

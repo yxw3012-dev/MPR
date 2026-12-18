@@ -23,7 +23,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Isolated QuickJS contexts: scripts receive protocol + HTTP, never app files or account cookies. */
-class LxRuntime internal constructor(private val context: Context, private val sources: (String) -> MusicSource? = { null }) {
+class LxRuntime internal constructor(
+  private val context: Context,
+  private val health: MusicResolutionHealth? = null,
+  private val sources: (String) -> MusicSource? = { null },
+) {
   private val json = Json { ignoreUnknownKeys = true }
   private val assets by lazy { context.assets.open("music/host.js").bufferedReader().use { it.readText() } }
   private val sdk by lazy { context.assets.open("music/sdk.js").bufferedReader().use { it.readText() } }
@@ -31,7 +35,7 @@ class LxRuntime internal constructor(private val context: Context, private val s
   private val musicFreeDependencies by lazy { context.assets.open("music/musicfree-dependencies.js").bufferedReader().use { it.readText() } }
   private val musicFreeHost by lazy { context.assets.open("music/musicfree-host.js").bufferedReader().use { it.readText() } }
   private val executionGate by lazy { MusicScriptExecutionGate(sources) { call ->
-    execute(call.code,call.expression,call.timeoutSeconds,call.sdkMode,call.cookie,call.accountPlatform,call.playback,call.trace,call.permissions,call.validateAuthorization)
+    execute(call.code,call.expression,call.timeoutSeconds,call.sdkMode,call.cookie,call.accountPlatform,call.playback,call.trace,call.permissions,call.validateAuthorization,call.song)
   } }
   /** Legacy API is now builtin-only; management operations cannot reach evaluate through it. */
   suspend fun run(code: String, expression: String, timeoutSeconds: Int = 15, sdkMode: Boolean = false, cookie: String = "", accountPlatform: String = "wy", playback: Boolean = false, trace: MusicPlaybackTrace? = null): JsonElement =
@@ -46,7 +50,7 @@ class LxRuntime internal constructor(private val context: Context, private val s
 
   private suspend fun execute(code: String, expression: String, timeoutSeconds: Int, sdkMode: Boolean, cookie: String,
     accountPlatform: String, playback: Boolean, trace: MusicPlaybackTrace?,
-    permissions:MusicSourcePermissions?,validateAuthorization:()->Unit): JsonElement {
+    permissions:MusicSourcePermissions?,validateAuthorization:()->Unit,song:OnlineSong?): JsonElement {
     val hostBudget=permissions?.let { MusicSourceHostBudget() }
     val networkBudget=permissions?.let { MusicSourceNetworkBudget() }
     val network=permissions?.let { MusicSourceNetworkPolicy(it) }
@@ -54,21 +58,42 @@ class LxRuntime internal constructor(private val context: Context, private val s
     validateAuthorization()
     val queued = System.nanoTime()
     val evidence = MusicHttpFailureEvidence()
+    val diagnostics = MusicScriptDiagnostics(trace, song, health)
+    val account = accountPlatform.takeIf { sdkMode && cookie.isNotBlank() }
     return try { gate.withSlot(playback) {
       trace?.record(MusicPlaybackStage.JS_QUEUE,MusicPlaybackOutcome.OK,System.nanoTime()-queued)
-      withContext(dispatcher) { trace.measure(MusicPlaybackStage.JS_RUN) { withTimeout(timeoutSeconds.coerceIn(5, 30) * 1000L) {
+      withContext(dispatcher) { trace.measure(MusicPlaybackStage.JS_RUN, MusicLayer.SCRIPT, MusicFailureKind.SCRIPT) { withTimeout(timeoutSeconds.coerceIn(5, 30) * 1000L) {
       validateAuthorization()
       quickJs(dispatcher) {
         evaluationTimeoutMillis = timeoutSeconds.coerceIn(5,30)*1000L
         memoryLimit = 64L * 1024 * 1024
         val result = CompletableDeferred<String>()
         val requests=java.util.concurrent.ConcurrentHashMap<String,okhttp3.Call>()
+        if (sdkMode) {
+          function("__music_status") { args ->
+            diagnostics.status(args[0].toString(), args[1].toString())
+            null
+          }
+        } else if (song != null) {
+          function("__music_diagnostic") { args ->
+            validateAuthorization()
+            hostBudget?.check("__music_diagnostic", args.toList())
+            diagnostics.stage((args.getOrNull(0) as? Number)?.toInt() ?: -1, (args.getOrNull(1) as? Number)?.toInt() ?: 0)
+            null
+          }
+          function("__music_match") { args ->
+            validateAuthorization()
+            hostBudget?.check("__music_match", args.toList())
+            diagnostics.rank(args[0].toString(), args[1].toString(), args[2].toString(),
+              (args[3] as? Number)?.toInt() ?: 0, args[4] == true)
+          }
+        }
         function("__music_abort") { args -> validateAuthorization();hostBudget?.check("__music_abort",args.toList());requests[args.firstOrNull()?.toString().orEmpty()]?.cancel(); null }
         asyncFunction("__music_http") { args ->
           validateAuthorization()
           val id=args[0].toString();if(permissions!=null)require(id.length<=128){"请求标识过长"}
           val requested=(args.getOrNull(6) as? Number)?.toInt()?.takeIf{it>0}?.div(1000)?.coerceAtLeast(1) ?: timeoutSeconds
-          fetch(args[1].toString(),args[2].toString(),args[3].toString(),args[4].toString(),args[5].toString(),requested.coerceAtMost(timeoutSeconds),id,requests,trace,evidence,network,extensionClient,networkBudget,validateAuthorization)
+          fetch(args[1].toString(),args[2].toString(),args[3].toString(),args[4].toString(),args[5].toString(),requested.coerceAtMost(timeoutSeconds),id,requests,trace,evidence,network,extensionClient,networkBudget,validateAuthorization,diagnostics,account)
         }
         function("__music_result") { args -> val raw=args.firstOrNull()?.toString() ?: "null";if(permissions!=null)require(raw.length<=128*1024){"音源结果过大"};result.complete(raw);null }
         function("__get_scraper_id") { "music" }
@@ -96,9 +121,9 @@ class LxRuntime internal constructor(private val context: Context, private val s
         asyncFunction("__music_delay") { args -> validateAuthorization();hostBudget?.check("__music_delay",args.toList());delay((args.firstOrNull() as? Number)?.toLong()?.coerceIn(0,30_000) ?: 0); null }
         asyncFunction("__native_fetch") { args ->
           fetch(args.getOrNull(0)?.toString().orEmpty(), args.getOrNull(1)?.toString() ?: "GET", args.getOrNull(2)?.toString() ?: "{}",
-            args.getOrNull(3)?.toString() ?: "none", args.getOrNull(4)?.toString().orEmpty(), timeoutSeconds,trace=trace,evidence=evidence,network=network,extensionClient=extensionClient,networkBudget=networkBudget,validateAuthorization=validateAuthorization)
+            args.getOrNull(3)?.toString() ?: "none", args.getOrNull(4)?.toString().orEmpty(), timeoutSeconds,trace=trace,evidence=evidence,network=network,extensionClient=extensionClient,networkBudget=networkBudget,validateAuthorization=validateAuthorization,account=account)
         }
-        trace.measure(MusicPlaybackStage.JS_PREPARE) {
+        trace.measure(MusicPlaybackStage.JS_PREPARE, MusicLayer.SCRIPT, MusicFailureKind.SCRIPT) {
         CryptoBridge { name,args -> validateAuthorization();hostBudget?.check(name,args) }.register(this); UrlBridge { value -> validateAuthorization();hostBudget?.check("__parse_url",listOf(value));if(permissions!=null)require(value.length<=16_384){"URL 参数过长"} }.register(this)
         evaluate<Any?>(JsBindings.staticPolyfillCode)
         // No script console payloads are forwarded to Logcat (URLs/cookies may contain secrets).
@@ -118,7 +143,7 @@ class LxRuntime internal constructor(private val context: Context, private val s
         // Capture the requested result without waiting forever for script update timers/intervals.
         // QuickJS evaluate drains native async jobs, so script + call run in the same child job.
         val program=(if(sdkMode) "" else "__loadMusicSource(function(module,exports,require){\n$code\n});\n")+
-          "(async()=>{try{__music_result(JSON.stringify({ok:true,value:await ($expression)}));}catch(e){__music_result(JSON.stringify({ok:false,error:String(e&&e.message||e)}));}})();"
+          "(async()=>{try{__music_result(JSON.stringify({ok:true,value:await ($expression)}));}catch(e){__music_result(JSON.stringify({ok:false,error:String(e&&e.message||e).slice(0,1024),kind:String(e&&e.musicKind||'').slice(0,24),code:String(e&&e.musicCode||'').slice(0,13)}));}})();"
         val scriptStarted=System.nanoTime()
         val raw=coroutineScope {
           val evaluation=launch {try{evaluate<Any?>(program)}catch(e:Throwable){if(!result.isCompleted)result.completeExceptionally(e)}}
@@ -128,7 +153,11 @@ class LxRuntime internal constructor(private val context: Context, private val s
         val value=json.parseToJsonElement(raw).jsonObject
         if(value["ok"]?.jsonPrimitive?.booleanOrNull != true) {
           trace?.record(MusicPlaybackStage.JS_RESULT,MusicPlaybackOutcome.ERROR,System.nanoTime()-scriptStarted)
-          throw evidence.failure(IllegalStateException(value["error"]?.jsonPrimitive?.content ?: "音源执行失败"))
+          val reported = MusicScriptDiagnostics.error(value["error"]?.jsonPrimitive?.content ?: "音源执行失败",
+            value["kind"]?.jsonPrimitive?.contentOrNull, value["code"]?.jsonPrimitive?.contentOrNull, sdkMode)
+          val problem = evidence.scriptFailure(reported)
+          diagnostics.failure(problem)
+          throw problem
         }
         trace?.record(MusicPlaybackStage.JS_RESULT,MusicPlaybackOutcome.OK,System.nanoTime()-scriptStarted)
         value["value"] ?: JsonNull
@@ -137,9 +166,8 @@ class LxRuntime internal constructor(private val context: Context, private val s
       catch(e:CancellationException){throw e}
       catch(e:Exception){throw evidence.failure(e)}
   }
-  private suspend fun fetch(url: String, method: String, headersText: String, kind: String, data: String, timeout: Int,requestId:String?=null,requests:java.util.concurrent.ConcurrentHashMap<String,okhttp3.Call>?=null,trace:MusicPlaybackTrace?=null,evidence:MusicHttpFailureEvidence?=null,network:MusicSourceNetworkPolicy?=null,extensionClient:OkHttpClient?=null,networkBudget:MusicSourceNetworkBudget?=null,validateAuthorization:()->Unit={}): String {
+  private suspend fun fetch(url: String, method: String, headersText: String, kind: String, data: String, timeout: Int,requestId:String?=null,requests:java.util.concurrent.ConcurrentHashMap<String,okhttp3.Call>?=null,trace:MusicPlaybackTrace?=null,evidence:MusicHttpFailureEvidence?=null,network:MusicSourceNetworkPolicy?=null,extensionClient:OkHttpClient?=null,networkBudget:MusicSourceNetworkBudget?=null,validateAuthorization:()->Unit={},diagnostics:MusicScriptDiagnostics?=null,account:String?=null): String {
     validateAuthorization();network?.validate(url);networkBudget?.request(data,headersText)
-    val httpTrace=trace?.httpRequest()
     require(url.length <= 16_384)
     if(network!=null)checkMusicSourceJsonDepth(headersText)
     val headers = runCatching { json.parseToJsonElement(headersText).jsonObject }.getOrDefault(JsonObject(emptyMap()))
@@ -151,6 +179,10 @@ class LxRuntime internal constructor(private val context: Context, private val s
       val failure=MusicResolutionException(MusicFailureKind.RATE_LIMIT,"音源服务器限流（HTTP 429），请约 ${(remaining+999)/1000} 秒后重试",remaining)
       evidence?.completed(failure);throw failure
     }
+    if (account != null && headers.keys.any { it.equals("cookie", true) || it.equals("authorization", true) } &&
+        !MusicGrantPolicy.accountDestination(account, builder.build().url)) {
+      throw MusicResolutionException(MusicFailureKind.PERMISSION, "账号请求不能向当前目标发送凭据")
+    }
     headers.forEach { (k,v)->
       if(network!=null)require(k.lowercase(java.util.Locale.ROOT) !in listOf("host","proxy-authorization","connection","content-length","transfer-encoding")){"音源请求头不允许覆盖连接信息"}
       builder.header(k,v.jsonPrimitive.content)
@@ -158,30 +190,35 @@ class LxRuntime internal constructor(private val context: Context, private val s
     if(headers.keys.none { it.equals("user-agent",true) }) builder.header("User-Agent","Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/123.0 Mobile Safari/537.36")
     val verb=method.uppercase()
     builder.method(verb,if(verb in listOf("GET","HEAD")) null else payload.toRequestBody())
+    val httpTrace=trace?.httpRequest(builder.build().url.host)
+    diagnostics?.http(requestId, httpTrace)
     val http=(extensionClient ?: client).newBuilder().eventListener(MusicHttpTrace(httpTrace)).apply {
-      if(headers.keys.any{it.equals("cookie",true)})followRedirects(false).followSslRedirects(false)
+      if (account != null || headers.keys.any { it.equals("cookie", true) || it.equals("authorization", true) }) {
+        followRedirects(false).followSslRedirects(false)
+      }
     }.build()
     val call=http.newCall(builder.build()).also { it.timeout().timeout(timeout.toLong(),TimeUnit.SECONDS) }
     if(requestId!=null)requests?.put(requestId,call)
     try { return withMusicRequestCancellation(call::cancel) {
-      httpTrace.measure(MusicPlaybackStage.HTTP_HEADERS) { call.awaitResponse() }.use { response ->
-      httpTrace?.response(response.code)
-      val httpFailure=musicHttpFailure(response.code,response.header("Retry-After"))
-      if(response.code==429){
-        rateLimits.limited(origin,httpFailure?.retryAfterMillis)
-        android.util.Log.i("MusicRateLimit","status=429 cooldownSeconds=${(rateLimits.remaining(origin)+999)/1000}")
+      call.awaitResponse().use { response ->
+      val httpFailure=if(response.isSuccessful)null else musicHttpError(response.code,response.header("Retry-After"))
+      if(httpFailure?.kind==MusicFailureKind.RATE_LIMIT || httpFailure?.retryAfterMillis != null){
+        rateLimits.limited(origin,httpFailure.retryAfterMillis)
       }
       evidence?.completed(httpFailure)
       val body=response.body
       val responseLimit=if(network!=null)2*1024*1024 else 8*1024*1024
       require(body.contentLength() <= responseLimit.toLong()) { "响应过大" }
-      val bytes=httpTrace.measure(MusicPlaybackStage.HTTP_BODY) { withContext(Dispatchers.IO) { body.byteStream().use { input ->
+      val bytes=httpTrace.measure(MusicPlaybackStage.HTTP_BODY, kind=MusicFailureKind.NETWORK) { withContext(Dispatchers.IO) { body.byteStream().use { input ->
         val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(16*1024)
         while(true) { ensureActive();val n=input.read(buffer);if(n<0)break;validateAuthorization();networkBudget?.received(n);require(out.size().toLong()+n<=responseLimit){"响应过大"};out.write(buffer,0,n) };out.toByteArray()
       } } }
+      // The bundled adapter extracts numeric business codes while parsing this JSON once.
+      val text = bytes.toString(Charsets.UTF_8)
       buildJsonObject {
         put("ok",response.isSuccessful);put("status",response.code);put("statusText",response.message)
-        put("url",response.request.url.toString());put("body",bytes.toString(Charsets.UTF_8));put("bodyBase64",Base64.encodeToString(bytes,Base64.NO_WRAP))
+        put("url",response.request.url.toString());put("body",text)
+        if (network != null) put("bodyBase64",Base64.encodeToString(bytes,Base64.NO_WRAP))
         put("headers",JsonObject(response.headers.toMultimap().mapKeys{it.key.lowercase(java.util.Locale.ROOT)}.mapValues { JsonPrimitive(it.value.joinToString(", ")) }))
       }.toString()
     }
@@ -194,7 +231,6 @@ class LxRuntime internal constructor(private val context: Context, private val s
           is java.net.ConnectException->"无法连接音源服务器，请稍后重试或更换音源"
           else->"音源网络请求失败"
         }
-        android.util.Log.i("MusicNetworkFailure","kind=${e.javaClass.simpleName}")
         val failure=MusicResolutionException(if(musicResolutionTimedOut(e))MusicFailureKind.TIMEOUT else MusicFailureKind.NETWORK,reason,cause=e)
         evidence?.completed(failure);throw failure
       } finally { if(requestId!=null)requests?.remove(requestId);call.cancel() }
@@ -203,6 +239,6 @@ class LxRuntime internal constructor(private val context: Context, private val s
     private val rateLimits=musicSharedHttpRateLimits
     private val gate=MusicRuntimeGate()
     private val dispatcher=Executors.newFixedThreadPool(3) { r->Thread(r,"music-js").apply { isDaemon=true } }.asCoroutineDispatcher()
-    private val client=OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS).build()
+    private val client=OkHttpClient.Builder().retryOnConnectionFailure(false).connectTimeout(10,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS).build()
   }
 }

@@ -13,7 +13,7 @@ import org.koin.core.context.GlobalContext
 import java.io.File
 
 object MusicUserActions {
-  /** Decode only our old loopback route. Never infer song identity from a display title. */
+  /** Decode only the supported loopback routes. Never infer song identity from a display title. */
   fun stableIdentity(value:String):String?=MusicIdentity.stable(value)
   suspend fun repairOldFavorites(context:Context)=withContext(Dispatchers.IO){
     val repository=GlobalContext.get().get<PlaylistRepository>();val music=OnlineMusic.get(context)

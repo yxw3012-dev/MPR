@@ -312,7 +312,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         val tracks=stage(result.songs);if(generation!=searchGeneration||historyScope!=historyKey())return@launch
         val entities=if(contentType=="mv")emptyList()else deriveEntities(result.songs)
         searchHistory[historyScope]=(listOf(query.trim())+searchHistory[historyScope].orEmpty().filterNot{it==query.trim()}).take(20);persist()
-        searchPage=next;mutable.update{it.copy(searchHistory=searchHistory[historyScope].orEmpty(),entities=it.entities+entities.associateBy{entity->entity.id},pages=it.pages+("search" to OnlinePageData((previous+tracks).distinct(),((if(more)it.pages["search"]?.entities.orEmpty() else emptyList())+entities.map{e->e.id}).distinct(),more=result.hasMore)),error=if(contentType=="mv")null else repo.status.value.takeIf{message->message.isNotBlank()})}
+        searchPage=next;mutable.update{it.copy(searchHistory=searchHistory[historyScope].orEmpty(),entities=it.entities+entities.associateBy{entity->entity.id},pages=it.pages+("search" to OnlinePageData((previous+tracks).distinct(),((if(more)it.pages["search"]?.entities.orEmpty() else emptyList())+entities.map{e->e.id}).distinct(),more=result.hasMore)),error=result.warnings.joinToString("；").takeIf { it.isNotBlank() })}
       }catch(e:CancellationException){throw e}catch(e:Exception){if(generation==searchGeneration)mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,error=safe(e))),error=safe(e))}}
     };searchJob?.join()
   }

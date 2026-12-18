@@ -13,6 +13,14 @@ internal object MusicAudioContentCheck {
     return bytes.copyOf(count)
   }
   fun reject(prefix:ByteArray,expectedSeconds:Int=0):Boolean {
+    if (prefix.isEmpty() || prefix.all { it == 0.toByte() }) return true
+    val start = prefix.copyOf(minOf(128, prefix.size)).toString(Charsets.UTF_8)
+      .trimStart { it.isWhitespace() || it == '\uFEFF' }.lowercase(java.util.Locale.ROOT)
+    if (start.startsWith("{") || start.startsWith("[") || start.startsWith("<") ||
+      start.startsWith("#extm3u") || start.startsWith("# mpv edl") || start.startsWith("http")) return true
+    // Some CDNs label short, plain-text gateway errors as audio/mpeg or octet-stream.
+    if (prefix.size >= 12 && prefix.take(128).all { it.toInt() in 32..126 || it.toInt() in setOf(9, 10, 13) } &&
+      !start.startsWith("id3") && !start.startsWith("flac")) return true
     if(prefix.size>=PREFIX_BYTES && MessageDigest.getInstance("SHA-256").digest(prefix.copyOf(PREFIX_BYTES)).joinToString(""){"%02x".format(it)}==AD_PREFIX)return true
     val duration=mp3Duration(prefix) ?: return false
     return expectedSeconds>=60 && duration in 0.1..20.0 && expectedSeconds-duration>=45

@@ -19,8 +19,17 @@ internal class MusicSourceRedirectInterceptor(
       if(chain.call().isCanceled())throw IOException("音源请求已取消")
       validate(request.url.toString())
       if(!visited.add(request.url.toString()))throw IOException("音源地址发生循环跳转")
-      val response=chain.proceed(request)
-      if(response.code !in setOf(301,302,303,307,308))return response
+      val origin = request.url.let { "${it.scheme}://${it.host}:${it.port}" }
+      val remaining = musicSharedHttpRateLimits.remaining(origin)
+      if (remaining > 0) throw MusicResolutionException(MusicFailureKind.RATE_LIMIT, "服务器限流冷却中", remaining)
+      val response = chain.proceed(request)
+      if (response.code !in setOf(301, 302, 303, 307, 308)) {
+        val failure = musicHttpFailure(response.code, response.header("Retry-After"))
+        if (failure != null && (failure.kind == MusicFailureKind.RATE_LIMIT || failure.retryAfterMillis != null)) {
+          musicSharedHttpRateLimits.limited(origin, failure.retryAfterMillis)
+        }
+        return response
+      }
       try {
         val location=response.header("Location") ?: return response
         if(redirects++>=5)throw IOException("音源地址跳转次数过多")
@@ -32,7 +41,10 @@ internal class MusicSourceRedirectInterceptor(
           builder.method(method,null).removeHeader("Content-Type").removeHeader("Content-Length").removeHeader("Transfer-Encoding")
         }else if(request.body?.isOneShot()==true)throw IOException("音源请求内容不能重复发送")
         val sameOrigin=request.url.scheme==target.scheme&&request.url.host==target.host&&request.url.port==target.port
-        if(!sameOrigin){
+        if (!sameOrigin) {
+          if (method == request.method && request.body != null) {
+            throw MusicResolutionException(MusicFailureKind.PERMISSION, "跨域跳转不可转发原请求正文")
+          }
           val allowed=setOf("accept","accept-encoding","user-agent","range","if-range")
           request.headers.names().filter{it.lowercase(java.util.Locale.ROOT) !in allowed}.forEach(builder::removeHeader)
         }

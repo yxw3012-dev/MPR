@@ -1,42 +1,118 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 package app.infinity.mpvz.music
 
-import kotlinx.coroutines.*
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.sync.Mutex
 
-/** Selection happens before HTTP opens. Late requests for an older selection cannot steal it back. */
+internal data class MusicPlayingSource(
+  val trace: MusicPlaybackTrace,
+  val resolved: ResolvedMusic? = null,
+  val fallback: Boolean = false,
+  val local: File? = null,
+  val cacheKey: String? = null,
+  val revision: Long = -1,
+  val admission: MusicCacheAdmission? = null,
+)
+
+/** A request survives bounded MPV reloads. Its individual loopback URLs do not. */
+internal class MusicPlaybackRun(
+  val trace: MusicPlaybackTrace,
+  val skipped: Set<String> = emptySet(),
+) {
+  @Volatile var skipLocal = false
+  @Volatile var deadline: Long? = null
+  @Volatile var retry = 0
+  @Volatile var played = false
+  @Volatile var lastPosition = 0.0
+  val rejected = MusicFailedLinks()
+}
+
+/** No callback from a previously selected URL may update the next selection, even for the same song. */
 internal class MusicPlaybackRequests(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
-  internal class Ticket(val id: Long, val identity: String, val manualRetry: Boolean) {
+  internal class Ticket(
+    val id: Long, val identity: String, val manualRetry: Boolean, val run: MusicPlaybackRun,
+  ) {
+    val trace get() = run.trace
+    val gate = Mutex()
+    val window = MusicRangeWindow()
     internal val jobs = mutableSetOf<Job>()
-    internal var deadline: Long? = null
+    internal val streams = mutableSetOf<() -> Unit>()
     internal var connected = false
+    @Volatile var source: MusicPlayingSource? = null
+    @Volatile var exhausted = false
+    // A final upstream error can precede native progress (especially a truncated buffered file).
+    // Retain its origin through this load, never carry it into a new playback ticket.
+    @Volatile private var issue: Pair<MusicFailureKind, MusicLayer>? = null
+    val failure get() = issue?.first
+    fun failureLayer(kind: MusicFailureKind) = issue?.takeIf { it.first == kind }?.second ?: MusicLayer.PLAYER
+    fun failed(kind: MusicFailureKind, layer: MusicLayer) { issue = kind to layer }
   }
   private var sequence = 0L
   private var selected: Ticket? = null
-  fun select(identity: String, manualRetry: Boolean = false): Ticket {
-    val (ticket, previous) = synchronized(this) {
-      val next = Ticket(++sequence, identity, manualRetry)
-      next to selected?.jobs.orEmpty().toList().also { selected = next }
+
+  fun select(identity: String, manualRetry: Boolean = false, run: MusicPlaybackRun = MusicPlaybackRun(MusicPlaybackTrace())): Ticket {
+    val (ticket, cleanup) = synchronized(this) {
+      val next = Ticket(++sequence, identity, manualRetry, run)
+      next to replace(next)
     }
-    previous.forEach { it.cancel(CancellationException("已切换歌曲")) }
+    cleanup()
     return ticket
   }
-  fun cancelPending() {
-    val cancelled=synchronized(this) { selected?.jobs.orEmpty().toList().also { selected=null } }
-    cancelled.forEach { it.cancel(CancellationException("已停止解析")) }
+
+  private fun replace(next: Ticket?): () -> Unit {
+    val previous = selected
+    selected = next
+    val jobs = previous?.jobs.orEmpty().toList()
+    val streams = previous?.streams.orEmpty().toList()
+    return {
+      previous?.window?.close()
+      previous?.source?.admission?.decide(false)
+      if (previous != null && previous.run !== next?.run) {
+        previous.trace.retire(previous.run.played, if (next == null) "user-stop" else "track-changed")
+      }
+      jobs.forEach { it.cancel(CancellationException(if (next == null) "user-stop" else "superseded-generation")) }
+      streams.forEach { it() }
+    }
   }
+
+  fun cancel(ticket: Ticket) {
+    val cleanup = synchronized(this) { if (selected === ticket) replace(null) else null }
+    cleanup?.invoke()
+  }
+  fun cancelPending() = synchronized(this) { replace(null) }.invoke()
   @Synchronized fun ticket(id: Long, identity: String): Ticket? = selected?.takeIf { it.id == id && it.identity == identity }
+  @Synchronized fun current(run: MusicPlaybackRun): Ticket? = selected?.takeIf { it.run === run }
   @Synchronized fun ensureCurrent(ticket: Ticket) {
-    if (selected !== ticket) throw CancellationException("已切换歌曲")
+    if (selected !== ticket) throw CancellationException("superseded-generation")
+  }
+  @Synchronized fun ifCurrent(ticket: Ticket, block: () -> Unit) {
+    if (selected === ticket) block()
   }
   @Synchronized fun remaining(ticket: Ticket, budget: Long): Long {
     ensureCurrent(ticket)
-    // A reopened failed URL shares its original deadline. Seeking an already connected song
-    // gets a new connection budget; the existing stream is never timed out by this class.
     if (ticket.connected) return budget
-    val deadline = ticket.deadline ?: (now() + budget).also { ticket.deadline = it }
-    return (deadline - now()).takeIf { it > 0 } ?: throw MusicResolutionException(MusicFailureKind.TIMEOUT,"本次点歌等待已超时，请重新点播")
+    val deadline = ticket.run.deadline ?: (now() + budget).also { ticket.run.deadline = it }
+    return (deadline - now()).takeIf { it > 0 }
+      ?: throw MusicResolutionException(MusicFailureKind.TIMEOUT, "本次点歌等待已超时")
   }
-  @Synchronized fun connected(ticket: Ticket) { ensureCurrent(ticket); ticket.connected = true }
+  @Synchronized fun connected(ticket: Ticket) {
+    ensureCurrent(ticket)
+    ticket.connected = true
+    ticket.window.started()
+  }
+
+  /** Streaming outlives startup. Keep only a transport cancellation handle, never the startup job. */
+  @Synchronized fun stream(ticket: Ticket, cancel: () -> Unit): () -> Unit {
+    ensureCurrent(ticket)
+    ticket.streams += cancel
+    return { synchronized(this) { ticket.streams.remove(cancel) } }
+  }
+
   suspend fun <T> using(ticket: Ticket, block: suspend () -> T): T = coroutineScope {
     val job = currentCoroutineContext().job
     synchronized(this@MusicPlaybackRequests) { ensureCurrent(ticket); ticket.jobs += job }

@@ -21,22 +21,36 @@ class MusicV15BehaviorTest {
     assertEquals(MusicSwipeTarget.MAIN_MODULES,musicSwipeTarget(520f,1000f))
     assertEquals(MusicSwipeTarget.MAIN_MODULES,musicSwipeTarget(850f,1000f))
   }
-  @Test fun failingSourceDoesNotKeepBlockingAHealthySource() {
-    var time=100_000L;val health=MusicResolutionHealth { time }
-    health.failed("wy:slow")
-    assertEquals(listOf("healthy","slow"),health.ordered("wy",listOf("slow","healthy")))
-    assertEquals(listOf("slow","healthy"),health.ordered("tx",listOf("slow","healthy")))
-    time+=60_001
-    assertEquals(listOf("slow","healthy"),health.ordered("wy",listOf("slow","healthy")))
+  private fun order(health: MusicResolutionHealth, platform: String): List<String> {
+    val sources = listOf("first", "second").map {
+      MusicSource(it, it, "1.0", digest = it, platforms = mapOf(platform to listOf("320k")))
+    }
+    val snapshot = MusicResolutionSnapshot(1, MusicOptions(), sources, 1)
+    return MusicSourcePlan(health, MusicUpstreams()).routes(OnlineSong(platform, "id", "song"),
+      snapshot, emptySet(), false, null).map { it.source }
   }
+
+  @Test fun failingSourceDoesNotKeepBlockingAHealthySource() {
+    var time = 100_000L
+    val health = MusicResolutionHealth { time }
+    health.record("wy", MusicRedaction.source("first", "first"), MusicMetric.RESOLVE, false, MusicFailureKind.SCRIPT)
+    assertEquals(listOf("second", "first"), order(health, "wy"))
+    assertEquals(listOf("first", "second"), order(health, "tx"))
+    time += 15 * 60_000L + 1
+    assertEquals(listOf("first", "second"), order(health, "wy"))
+  }
+
   @Test fun recentSuccessIsPreferredWithoutDroppingOtherSources() {
-    val health=MusicResolutionHealth { 100_000L }
-    health.succeeded("wy","second")
-    assertEquals(listOf("second","first"),health.ordered("wy",listOf("first","second")))
-    health.failed("wy:second")
-    assertEquals(listOf("first","second"),health.ordered("wy",listOf("first","second")))
-    health.failed("account.wy:1")
-    assertFalse(health.available("account.wy:1"))
-    assertTrue(health.available("account.wy:2"))
+    val health = MusicResolutionHealth { 100_000L }
+    val label = MusicRedaction.source("second", "second")
+    health.record("wy", label, MusicMetric.PLAY, true)
+    assertEquals(listOf("second", "first"), order(health, "wy"))
+    health.record("wy", label, MusicMetric.PLAY, false, MusicFailureKind.DECODE)
+    assertEquals(listOf("first", "second"), order(health, "wy"))
+    val backoff = MusicRouteBackoff { 100_000L }
+    val route = MusicResolutionRoute("wy", "account.wy", "1", "320k")
+    backoff.failed(route, musicHttpError(401))
+    assertFalse(backoff.available(route))
+    assertTrue(backoff.available(route.copy(digest = "2")))
   }
 }

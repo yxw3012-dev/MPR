@@ -25,4 +25,21 @@ val musicPlatforms = linkedMapOf("all" to "全部平台", "wy" to "网易云", "
 data class ResolvedMusic(val song: OnlineSong, val url: String, val source: String, val quality: String, val headers: Map<String,String> = emptyMap(),
   val contextRevision: Long = -1, val sourceDigest: String = "", val expiresAtMillis: Long? = null,
   val clipStartSeconds:Double?=null,val clipEndSeconds:Double?=null)
-data class MusicPage(val songs: List<OnlineSong>, val hasMore: Boolean)
+data class MusicPage(val songs: List<OnlineSong>, val hasMore: Boolean, val warnings: List<String> = emptyList())
+
+/** Catalog adapters normalize to seconds or an M:SS / H:MM:SS interval. Treat invalid data as
+ * unknown instead of silently reinterpreting a malformed timestamp as a short recording. */
+internal fun musicDurationSeconds(value: String): Int {
+  val raw = value.trim()
+  if (':' !in raw) return raw.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..604800.0 }?.toInt() ?: 0
+  val parts = raw.split(':')
+  if (parts.size !in 2..3) return 0
+  var result = 0L
+  for ((index, field) in parts.withIndex()) {
+    val n = field.toIntOrNull()?.takeIf { it >= 0 } ?: return 0
+    if (index > 0 && n >= 60) return 0
+    result = result * 60 + n
+    if (result > 604800) return 0
+  }
+  return result.toInt()
+}
