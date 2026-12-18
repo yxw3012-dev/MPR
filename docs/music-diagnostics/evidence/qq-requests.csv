@@ -1,0 +1,4 @@
+condition,baseline,candidate
+502,6,1
+login expired,6,1
+rate limit,6,1

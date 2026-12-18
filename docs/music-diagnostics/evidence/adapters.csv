@@ -1,0 +1,32 @@
+case,baseline,candidate
+"Migu grouped rows preserve IDs, deduplicate and parse duration",pass,pass
+"Migu flat rows preserve IDs, deduplicate and parse duration",fail,pass
+"Migu mixed rows preserve IDs, deduplicate and parse duration",fail,pass
+Migu empty differs from malformed payload,fail,pass
+QQ 502 terminates after one call,fail,pass
+QQ login expired terminates after one call,fail,pass
+QQ rate limit terminates after one call,fail,pass
+QQ empty and malformed list have different outcomes,fail,pass
+"NetEase granted song, quality and expiration stay together",fail,pass
+NetEase refuses MATCH_REJECTED (id) without retry or substituted track,fail,pass
+NetEase refuses PREVIEW (freeTrialInfo) without retry or substituted track,fail,pass
+NetEase refuses PREVIEW (isTrial) without retry or substituted track,fail,pass
+NetEase refuses PERMISSION (is_drm) without retry or substituted track,fail,pass
+"NetEase refuses PERMISSION (fee,url) without retry or substituted track",fail,pass
+NetEase refuses NOT_FOUND (url) without retry or substituted track,fail,pass
+built-in account credentials stay on HTTPS and only on the issuing service,fail,pass
+"MusicFree chooses best album, preserves opaque IDs and only calls getMediaSource once",fail,pass
+"MusicFree distinguishes no rows, malformed rows, mismatches and trial URLs",fail,pass
+explicit cookies cannot survive an insecure or mismatched account request,fail,pass
+MusicFree rejects numeric preview and protected streams while allowing explicit false flags,fail,pass
+kw search cannot accept a success-shaped error response,fail,pass
+"kw search distinguishes no matches, invalid rows and partial results",fail,pass
+kg search cannot accept a success-shaped error response,fail,pass
+"kg search distinguishes no matches, invalid rows and partial results",fail,pass
+wy search cannot accept a success-shaped error response,fail,pass
+"wy search distinguishes no matches, invalid rows and partial results",fail,pass
+mg search cannot accept a success-shaped error response,fail,pass
+"mg search distinguishes no matches, invalid rows and partial results",fail,pass
+tx search cannot accept a success-shaped error response,fail,pass
+"tx search distinguishes no matches, invalid rows and partial results",fail,pass
+imported modules retain status handling and cannot report account business codes,pass,pass
