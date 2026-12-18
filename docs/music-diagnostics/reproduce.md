@@ -105,3 +105,41 @@ python3 -m venv "$run/venv"
 "$run/venv/bin/python" -m pip install --only-binary=:all: quickjs==1.19.4
 "$run/venv/bin/python" "$app/src/test/playback/quickjs_smoke.py" "$run/bindings.js"
 ```
+
+## 补齐 ARM64 原生组件
+
+下方命令沿用上文的临时目录、测试密钥及 Gradle 参数。Linux 需要 Autoconf、Automake、Libtool、pkg-config、gettext、autopoint、gperf、Make、Perl、Python 以及指定版本的 CMake 和 Android NDK。这里使用独立源目录，工程的字幕 CMake 会在该目录内生成构建文件。所有命令从仓库根目录执行。
+
+```bash
+sdkmanager 'ndk;27.3.13750724' 'cmake;3.22.1'
+export ANDROID_NDK="$ANDROID_HOME/ndk/27.3.13750724"
+export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
+export CMAKE_BUILD_PARALLEL_LEVEL=2 MAKEFLAGS=-j1
+git clone https://github.com/peerless2012/libass-android.git "$run/libass-src"
+git -C "$run/libass-src" checkout --detach 8b69f3cb7a645757a32b114e089262c528953edd
+git -C "$run/libass-src" submodule update --init --depth 1
+lib="$run/libass-src/lib_ass/src/main/cpp/libass-cmake"
+git -C "$lib" -c submodule.src/freetype.url=https://github.com/freetype/freetype.git \
+  -c submodule.src/fontconfig.url=https://github.com/fontconfig/fontconfig.git \
+  submodule update --init --depth 1
+git -C "$lib" submodule status
+args=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake"
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
+  -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON)
+cmake -S "$app/src/main/cpp" -B "$run/app-build" "${args[@]}"
+cmake -S "$root/subtitle-libass/src/main/cpp" -B "$run/subtitle-build" "${args[@]}" \
+  "-DLIBASS_ANDROID_DIR=$run/libass-src" -DMEDIA3_LIBASS_USE_SYSTEM_LIBASS=OFF
+cmake --build "$run/app-build" -j1
+cmake --build "$run/subtitle-build" -j2
+stripper="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+mkdir -p "$run/native/app/arm64-v8a" "$run/native/subtitle/arm64-v8a"
+for binary in libqjs.so libytdl.so; do
+  "$stripper" -o "$run/native/app/arm64-v8a/$binary" "$run/app-build/$binary"
+done
+"$stripper" -o "$run/native/subtitle/arm64-v8a/libmedia3_subtitle_libass.so" \
+  "$run/subtitle-build/libmedia3_subtitle_libass.so"
+gradle "${common[@]}" :app:assembleStandardMediaSpace \
+  "-PprototypeSigningStoreFile=$run/check.keystore"
+```
+
+字幕构建配方为 `bb90da1a1b13ed455d13a3d9d72c7ea9c177b34d`。本次使用 FreeType 和 Fontconfig 项目的公开 GitHub 仓库取回相同提交，校验全部七个子模块。NDK、临时工具与生成的二进制都在仓库之外。
