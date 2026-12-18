@@ -11,7 +11,8 @@
 | `BilibiliMusicApi`、`BilibiliAudio`、`PlatformMusicApi`、`MusicPlatformPlayback`、`QqAccountPlaybackCodec`、`MusicMvCodec`、`MusicGrantPolicy` | 解析平台授权、账号、MV、分集、章节和可用音轨，校验响应与候选身份。 |
 | `LxRuntime`、`MusicScriptDiagnostics`、`MusicScriptExecutionGate`、`MusicSourceNetworkPolicy`、`MusicSourceRedirectInterceptor` 和 `main/assets/music/{sdk,host,musicfree-host}.js` | JS 请求、业务错误及取消归因，内置协议和重定向限制，控制重复请求。 |
 | `MusicGateway`、`MusicMediaProxy`、`MusicMediaConnection`、`MusicAudioContentCheck`、`MusicAudioCache`、`MusicMediaLifetime`、`MusicRangeWindow` | 回环票据、网络连接、实际内容校验、字节区间及已完成暂存文件复用。 |
-| `MusicPlaybackRequests`、`MusicPlaybackMonitor` 和 `main/ui/player` 的 `MusicPlayerBridge`、`NativeMusicBridge`、`PlaybackSession`、`NativeMedia3Engine`、`PlayerActivity` | 接入 MPV 和显式 MV 的 Media3，统一加载代数、输出证据、故障恢复及自动跳歌。 |
+| `MusicPlaybackRequests`、`MusicPlaybackMonitor` 和 `main/ui/player` 的 `MusicPlayerBridge`、`NativeMusicBridge`、`PlaybackSession`、`NativeMedia3Engine`、`PlayerActivity` | 接入 MPV 和显式 MV 的 Media3，统一加载代数、输出证据、故障恢复及自动跳歌。在线 MV 转到后台时，进度与暂停状态由新一代 MPV 加载一起提交。 |
+| `main/utils/media/HttpUtils` 和 `PlayerActivity` | 从播放和标题提取日志中移除原始链接、响应文件名和可能带有凭证的异常消息，保留 HTTP 状态及异常类型。 |
 | `MusicPlaybackTrace`、`MusicHttpTrace`、`MusicResolutionFailure`、`MusicResolutionHealth`、`MusicRedaction`、`MusicDiagnosticStore` | 逐请求事件、HTTP 阶段计时、脱敏、失败分类、统计与报告存储。 |
 | `main/presentation/crash` 的 `MusicDiagnosticsScreen`、`DebugLogsScreen`、`CrashActivity`、`DebugLogRepository`、`GlobalExceptionHandler` 及 `main/ui/preferences/AdvancedPreferencesScreen` | 接入「音源诊断」及本地筛选、健康统计、复制和导出。普通日志与崩溃日志同步脱敏。 |
 | `test/java` 的 `music` 及 `ui/player` | 回归测试、模拟接口、本机 HTTP、MPV、资源、恢复与公开授权音频实验。 |

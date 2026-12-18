@@ -53,6 +53,7 @@ A	main/java/app/infinity/mpvz/ui/player/NativeMusicBridge.kt
 M	main/java/app/infinity/mpvz/ui/player/PlaybackSession.kt
 M	main/java/app/infinity/mpvz/ui/player/PlayerActivity.kt
 M	main/java/app/infinity/mpvz/ui/preferences/AdvancedPreferencesScreen.kt
+M	main/java/app/infinity/mpvz/utils/media/HttpUtils.kt
 M	mediaSpace/java/app/infinity/mpvz/integration/ConnectedOnlineRepository.kt
 M	mediaSpace/java/app/infinity/mpvz/integration/LocalAudioRepository.kt
 M	test/java/app/infinity/mpvz/music/MusicAlternativePolicyTest.kt

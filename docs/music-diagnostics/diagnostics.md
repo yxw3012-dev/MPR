@@ -16,6 +16,7 @@
 | `attempts` | 按 `operation` 汇总平台、来源、请求音质、分值、排序理由、执行耗时、第一包及最终状态。失败时给出阶段、错误类别、HTTP 状态和可用的业务码。一次路线可能依次尝试多个链接，细节在 `events` 中。 |
 | `events` | `atMs` 相对请求起点，`durationMs` 是该步骤自身的计时，阶段可能嵌套或并发。`http` 关联一次 HTTP 调用。DNS、TCP、TLS、响应头和响应体分开记录。复用连接没有新的 DNS/TLS 计时。`FIRST_BYTE` 是从打开媒体开始到读取第一字节，后续还要检验内容。 |
 | `media`、`startupMs` | 容器、解码器、实际输出、采样率、码率与时长。没有读到的值保留空。可变码率是采样时刻的值。启动时间从追踪起点到首次满足播放证据，包含搜索等待和重试。健康统计按当前渲染器加载计时，扣除观察到的主动暂停。 |
+| `HANDOFF` | 在线 MV 从 Media3 转到 MPV 时记录原进度与暂停意图。查看后续 `QUEUE`、`MPV_LOADED`、`AUDIO_OUTPUT` 和 `PLAYBACK` 判断新播放器是否真正启动。正常交接不增加异常恢复次数。 |
 | `retries`、`recoveries` | 所有 `RETRY` 事件数与重新加载次数。备用调度也可能产生重试事件。不能简单相加。检查 `RECOVERY`、`SKIP`、`END` 确定是否恢复或跳歌。 |
 | `level`、`error` | 事件分 DEBUG、INFO、WARN 和 ERROR。`error.layer` 标明上游、脚本、缓存、代理、调度或播放器。`error.kind` 标明故障类别。错误详情包含脱敏消息、异常类型和最多四个相关栈帧。取消事件不生成音源故障。 |
 

@@ -41,3 +41,56 @@ Required playback libraries ['libass.so', 'libasskt.so', 'libmedia3_subtitle_lib
 Packaged JS assets match sources
 Three local ARM64 components match by byte
 APK 140828946 03d371333bd51ec1c0974e8c0ca3b7c41bdfda8fe4427f7c1ebceced714277f5
+
+Candidate da682ff (ARM64 assembly and tests in the same Gradle invocation)
+> Task :app:compileStandardMediaSpaceAndroidTestKotlin
+> Task :app:testStandardMediaSpaceUnitTest
+> Task :app:assembleStandardMediaSpace
+all 72 {'tests': 481, 'errors': 0, 'failures': 0, 'skipped': 0}
+music 27 {'tests': 262, 'errors': 0, 'failures': 0, 'skipped': 0}
+NativeMusicBridgeTest
+PASS switchingRenderersDoesNotBorrowThePreviousOutputsBitrate
+PASS nativeOutputMustAdvanceAndAnOldRendererCannotCloseANewerTicket
+PASS oldOrUnattributedEndCannotTerminateANewSelection
+PASS togglingRendererBeforeAudioOutputDoesNotRenewStartupBudgetOrStealANewSelection
+PASS nativeErrorsAreSeparatedFromLoopbackAndOutputFailures
+PASS backgroundHandoffKeepsProgressAndTraceWithoutSpendingARecovery
+Node repeated
+# tests 31
+# suites 0
+# pass 31
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 187.86494
+QuickJS repeated
+PASS QQ-502
+PASS Migu-mixed
+PASS account-scope
+PASS NetEase-preview
+PASS MusicFree-no-grant
+PASS LX-event
+Isolated renderer diagnostic regression, before clearing media on every bind
+1) switchingRenderersDoesNotBorrowThePreviousOutputsBitrate(app.infinity.mpvz.music.RendererDiagnosticRegression)
+java.lang.AssertionError: expected null, but was:<MusicMediaInfo(container=, codec=aac, output=Media3 AudioSink, sampleRateHz=null, bitrateBps=192000, durationMs=null)>
+Tests run: 1,  Failures: 1
+Isolated regression with new MusicPlaybackTrace.kt
+JUnit version 4.13.2
+.
+Time: 0.321
+
+OK (1 test)
+Android arm64-v8a assembleStandardMediaSpace (isolated test signer)
+BUILD SUCCESSFUL in 51s
+package: name='app.infinity.mpvz.figmapreview' versionCode='26000186' versionName='1.58-multi-select' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+native-code: 'arm64-v8a'
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Signer #1 certificate DN: CN=MPR Local Test Only, O=Android, C=US
+zipalign 16 KiB OK
+ZIP CRC OK
+Required playback libraries ['libass.so', 'libasskt.so', 'libmedia3_subtitle_libass.so', 'libmpv.so', 'libqjs.so', 'libquickjs.so', 'libytdl.so']
+Packaged JS assets match sources
+Three local ARM64 components match by byte
+APK 140828946 3ce26cd3c35832ad6867d5cb6d8cc652f6406d01f6d0c6eabdc580ab6a815cb3

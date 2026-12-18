@@ -67,12 +67,13 @@
 
 ## 构建及覆盖边界
 
-[逐文件变更表](evidence/changed-files.tsv) 列出 95 个修改或新增的源码、测试和工具文件，其中主程序及 MediaSpace 集成 57 个。文件名以 `app/src` 为起点，A 表示新增，M 表示修改。[本机构建与测试记录](evidence/verification.txt) 附原始汇总和三个原生组件的摘要。
+[逐文件变更表](evidence/changed-files.tsv) 列出 96 个修改或新增的源码、测试和工具文件，其中主程序及 MediaSpace 集成 58 个。文件名以 `app/src` 为起点，A 表示新增，M 表示修改。[本机构建与测试记录](evidence/verification.txt) 附原始汇总和三个原生组件的摘要。
 
-- 基线 397 项 JVM 测试通过。本次源码提交 `a87e1ae` 的 `testStandardMediaSpaceUnitTest` 共 478 项通过，失败、错误和跳过均为 0。其中 262 项位于 music 包，另有 3 项 NativeMusicBridge 测试。既有的 5 条 OnlineMusicRepository 编译警告在基线也能看到。
+- 基线 397 项 JVM 测试通过。最终源码提交 `da682ff` 的 `testStandardMediaSpaceUnitTest` 共 481 项通过，失败、错误和跳过均为 0。其中 262 项位于 music 包，另有 6 项 NativeMusicBridge 测试。既有的 5 条 OnlineMusicRepository 编译警告在基线也能看到。
 - 故障测试覆盖鉴权、502、限流、无结果、版本误配、JS 异常、解析超时、无效媒体、Range、取消、恢复限额和自动跳过条件。快速切歌和旧代数用受控并发验证。平台回放将响应交给实际适配器，错误分类和缓存失效有独立断言。
-- 完成对照测量后，最后一轮代码复查补齐了有限 HTTP 有效期。新增测试核查 Age、Date、Expires、max-age、授权截止、重启、回拨及过期后延迟提交。上方对照数据来自该补充之前的运行，未把它算成带宽或耗时收益。
-- 使用 NDK r27d 与 CMake 3.22.1 从源码编译并加入三个 ARM64 组件后，`assembleStandardMediaSpace` 用时 4 分 4 秒，APK 为 140,828,946 字节。包名 `app.infinity.mpvz.figmapreview`、版本 `26000186 / 1.58-multi-select` 不变。v2 测试签名验证、ZIP 校验和 16 KiB 文件对齐检查通过。三个打包脚本和三个自行编译的原生组件均已逐字节比对。仅使用隔离测试证书，不能用来覆盖正式签名版本。没有安装或访问手机数据。
+- 对照测量后补齐了有限 HTTP 有效期。新增测试核查 Age、Date、Expires、max-age、授权截止、重启、回拨及过期后延迟提交。上方对照数据来自这些补充及下面的播放器交接修改之前的运行，未把它们算成带宽或耗时收益。
+- 增补 Media3 到 MPV 交接、同曲重选和媒体元数据隔离的回归测试。独立复现用例中，已切换播放器且还没有新采样时，旧的 AAC 与 192 kbps 仍出现在报告。修订后先清空当前媒体字段，旧值只留在先前事件中。前后断言见[验证记录](evidence/verification.txt)。这项检查使用 JVM 模拟状态输入。
+- 用 NDK r27d 与 CMake 3.22.1 从源码编译并加入三个 ARM64 组件。最终将 JVM 测试、设备测试 Kotlin 编译与 `assembleStandardMediaSpace` 合并执行，增量验证用时 51 秒，APK 为 140,828,946 字节。包名 `app.infinity.mpvz.figmapreview`、版本 `26000186 / 1.58-multi-select` 不变。v2 测试签名验证、ZIP 校验和 16 KiB 文件对齐检查通过。三个打包脚本和三个自行编译的原生组件均已逐字节比对。仅使用隔离测试证书，不能用来覆盖正式签名版本。没有安装或访问手机数据。
 - `compileStandardMediaSpaceAndroidTestKotlin` 编译成功。没有可用的 Android 真机或硬件加速模拟器，未运行设备测试、实机操作日志查看器或验证真实耳机、蓝牙、音频焦点和后台系统回收。软件输出证据不能证明用户实际听到了声音。
 
 ## 仍待验证
