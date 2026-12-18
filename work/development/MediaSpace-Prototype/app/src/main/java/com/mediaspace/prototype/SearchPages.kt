@@ -14,8 +14,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-internal val searchPlatforms=listOf("全部平台","网易云音乐","QQ 音乐","酷狗音乐","酷我音乐","咪咕音乐","哔哩哔哩")
-private val searchLogos=listOf(R.drawable.ms_grid,R.drawable.ms_wy,R.drawable.ms_qq,R.drawable.ms_kg,R.drawable.ms_kw,R.drawable.ms_mg,R.drawable.ms_bili)
+private val searchChoices=listOf(
+  "全部平台" to R.drawable.ms_grid,
+  "网易云音乐" to R.drawable.ms_wy,
+  "QQ 音乐" to R.drawable.ms_qq,
+  "酷狗音乐" to R.drawable.ms_kg,
+  "哔哩哔哩" to R.drawable.ms_bili,
+)
+internal fun visibleSearchPlatform(platform:String):String =
+  platform.takeIf { name -> searchChoices.any { it.first == name } } ?: searchChoices.first().first
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun SearchPlatformSheet(selected:String,onDismiss:()->Unit,onChoose:(String)->Unit) {
@@ -25,9 +32,9 @@ private val searchLogos=listOf(R.drawable.ms_grid,R.drawable.ms_wy,R.drawable.ms
     dragHandle={Box(Modifier.fillMaxWidth().height(24.dp),contentAlignment=Alignment.Center){Box(Modifier.width(32.dp).height(4.dp).background(MusicVisual.divider,RoundedCornerShape(2.dp)))}}) {
     Column(Modifier.fillMaxWidth().padding(horizontal=24.dp)) {
       Box(Modifier.fillMaxWidth().height(56.dp),contentAlignment=Alignment.CenterStart) { MusicLabel("搜索平台",size=20,line=28,weight=700) }
-      searchPlatforms.forEachIndexed { index,label ->
+      searchChoices.forEach { (label,logo) ->
         Row(Modifier.fillMaxWidth().height(48.dp).quietClick { onChoose(label);close() },verticalAlignment=Alignment.CenterVertically) {
-          MusicAsset(searchLogos[index],Modifier.size(24.dp));Spacer(Modifier.width(16.dp));MusicLabel(label,Modifier.weight(1f),size=16,line=24)
+          MusicAsset(logo,Modifier.size(24.dp));Spacer(Modifier.width(16.dp));MusicLabel(label,Modifier.weight(1f),size=16,line=24)
           Box(Modifier.size(20.dp).border(0.7.dp,MusicVisual.secondary,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center) {
             if(label==selected) Box(Modifier.size(10.dp).background(MusicVisual.ink,RoundedCornerShape(5.dp)))
           }

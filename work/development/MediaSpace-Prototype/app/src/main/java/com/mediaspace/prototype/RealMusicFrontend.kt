@@ -89,7 +89,8 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   var menu by remember{mutableStateOf(false)}
   var search by rememberSaveable{mutableStateOf(false)}
   var onlineSearch by rememberSaveable{mutableStateOf(false)}
-  var searchPlatform by rememberSaveable{mutableStateOf("全部平台")}
+  var storedSearchPlatform by rememberSaveable{mutableStateOf("全部平台")}
+  val searchPlatform=visibleSearchPlatform(storedSearchPlatform)
   var searchType by rememberSaveable{mutableIntStateOf(0)}
   var platformPicker by remember{mutableStateOf(false)}
   var sourceSheet by remember{mutableStateOf(false)}
@@ -232,7 +233,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
     }
   }
   if(sourceSheet&&connected!=null)SourceSheet(connected.sources){sourceSheet=false}
-  if(platformPicker)SearchPlatformSheet(searchPlatform,{platformPicker=false}){searchPlatform=it}
+  if(platformPicker)SearchPlatformSheet(searchPlatform,{platformPicker=false}){storedSearchPlatform=it}
   if(sorting)SortSheet(sort,{sort=it;sorting=false},{sorting=false})
   if(creatingPlaylist)MediaDialog("新建歌单","输入歌单名称",{creatingPlaylist=false},"创建",{backend.createMusicPlaylist(playlistName.trim());creatingPlaylist=false},playlistName.isNotBlank()){MediaNameField(playlistName,{playlistName=it},"歌单名称")}
   (state.error?:notice?:if(page!="online")connected?.snapshot?.error else null)?.let{message->MediaDialog("提示",message,{backend.clearError();online?.clearError();notice=null},"知道了",{backend.clearError();online?.clearError();notice=null},showCancel=false){}}

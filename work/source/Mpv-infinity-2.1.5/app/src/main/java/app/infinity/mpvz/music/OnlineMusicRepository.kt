@@ -257,10 +257,13 @@ class OnlineMusicRepository(val context: Context) {
   }
   /** Static inspection only. Initialization requires a separate authorization and explicit enable. */
   suspend fun checkSource(source:MusicSource):MusicSourceCandidate {ensureSourceRecovery();return sourcePreviews.prepare(source,MusicSourceTaskKind.CHECK)}
-  suspend fun search(query:String,platform:String,page:Int=1,playback:Boolean=false,trace:MusicPlaybackTrace?=null):MusicPage=coroutineScope{
-    val q=query.trim().take(200);require(q.isNotEmpty()){"请输入歌曲或歌手"};val cacheKey="$platform/$q/$page"
+  suspend fun search(query:String,platform:String,page:Int=1,playback:Boolean=false,trace:MusicPlaybackTrace?=null,forResolution:Boolean=false):MusicPage=coroutineScope{
+    val q=query.trim().take(200);require(q.isNotEmpty()){"请输入歌曲或歌手"}
+    val requested=if(forResolution)platform else visibleMusicSearchPlatform(platform)
+    val cacheKey="${if(forResolution)"resolve" else "interactive"}/$requested/$q/$page"
     synchronized(pageCache){pageCache[cacheKey]}?.let{return@coroutineScope it}
-    val platforms=if(platform=="all")musicPlatforms.keys.filter{it!="all"} else listOf(platform)
+    val platforms=musicSearchTargets(requested,forResolution)
+    require(platforms.isNotEmpty()){"不支持此搜索平台"}
     val results=platforms.map{p->async {try{
       if(p=="bili") {
         val result=bilibili.search(q,page)
@@ -284,7 +287,12 @@ class OnlineMusicRepository(val context: Context) {
     fun s(vararg keys:String)=keys.firstNotNullOfOrNull{(raw[it] as? JsonPrimitive)?.contentOrNull?.takeIf{v->v.isNotBlank()&&v!="null"}}.orEmpty()
     val id=s("songmid","songId","id","hash","rid","copyrightId");if(id.isBlank())return null
     val interval=s("interval","duration");val secs=if(':' in interval)interval.split(':').fold(0){a,v->a*60+(v.toIntOrNull()?:0)} else (interval.toDoubleOrNull()?:0.0).toInt()
-    val cover=s("img","pic","cover","picUrl","pic_url","artwork","albumPic").let{if(it.startsWith("//"))"https:$it" else it}
+    val cover=s("img","cover","picUrl","pic_url","artwork","albumPic","pic")
+      .let { if(platform=="wy" && !it.startsWith("http://") && !it.startsWith("https://") && !it.startsWith("//")) "" else it }
+      .ifBlank { if(platform=="wy") (raw["al"] as? JsonObject ?: raw["album"] as? JsonObject)
+        ?.get("picUrl")?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty() else "" }
+      .let { if(it.startsWith("//")) "https:$it" else it }
+      .let { if(platform=="wy") MusicArtworkCachePolicy.requestUrl(it) else it }
     return OnlineSong(platform,id,s("name","title"),s("singer","artist"),s("albumName","album"),cover,secs,raw)
   }
   /** Opaque persistent epoch, unrelated to credentials. Rotate before publishing account changes. */
@@ -479,7 +487,7 @@ class OnlineMusicRepository(val context: Context) {
         // No search request is useful when every permitted route on that platform is cooling down.
         if(playback && active.none { source -> source.id !in exclude && musicResolutionQualities(config,source.platforms[p].orEmpty()).take(1).any { q -> routeBackoff.available(MusicResolutionRoute(p,source.id,source.digest,q),manualRetry) } })continue
         val searchTrace=trace?.operation(p)
-        val found=try{searchTrace.measure(MusicPlaybackStage.SEARCH) { search(song.title+" "+song.artist,p,playback=playback,trace=searchTrace).songs }}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
+        val found=try{searchTrace.measure(MusicPlaybackStage.SEARCH) { search(song.title+" "+song.artist,p,playback=playback,trace=searchTrace,forResolution=true).songs }}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
         val match=found.firstOrNull{sameRecording(song,it)} ?: continue
         attempt(match)?.let{return it}
       }

@@ -34,13 +34,14 @@ object MusicArtworkStore {
   private val locks=Array(16){Mutex()}
   private val client=OkHttpClient.Builder().callTimeout(15,TimeUnit.SECONDS).build()
   private fun file(context:Context,url:String):File {
-    val key=MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString(""){"%02x".format(it)}
+    val key=MessageDigest.getInstance("SHA-256").digest(MusicArtworkCachePolicy.requestUrl(url).toByteArray()).joinToString(""){"%02x".format(it)}
     return File(context.filesDir,"music_covers/$key.image")
   }
   fun cached(context:Context,url:String)=file(context,url).takeIf{MusicArtworkCachePolicy.existing(it.path)!=null}?.also{it.setLastModified(System.currentTimeMillis())}
   /** A recoverable address, not a claim that the evictable cache file exists. */
   fun expectedPath(context:Context,url:String):String?=if(url.startsWith("https://")||url.startsWith("http://"))file(context,url).absolutePath else null
-  suspend fun resolve(context:Context,url:String):File?=withContext(Dispatchers.IO){
+  suspend fun resolve(context:Context,coverUrl:String):File?=withContext(Dispatchers.IO){
+    val url=MusicArtworkCachePolicy.requestUrl(coverUrl)
     if(!url.startsWith("https://")&&!url.startsWith("http://"))return@withContext null
     cached(context,url)?.let{return@withContext it}
     locks[(url.hashCode() and Int.MAX_VALUE)%locks.size].withLock{

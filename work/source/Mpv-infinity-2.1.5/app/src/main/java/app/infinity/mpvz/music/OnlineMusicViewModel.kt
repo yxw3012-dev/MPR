@@ -41,7 +41,8 @@ class OnlineMusicViewModel(application:Application):AndroidViewModel(application
     val generation=++requestGeneration;request?.cancel();val q=query.trim();searchError.value=null
     if(q.isBlank()){results.value=emptyList();hasMore.value=false;loading.value=false;searchPending.value=false;return}
     val p=if(more&&q==currentQuery)page+1 else 1;currentQuery=q
-    val selectedPlatform=platform.value
+    val selectedPlatform=visibleMusicSearchPlatform(platform.value)
+    if(selectedPlatform!=platform.value)platform.value=selectedPlatform
     loading.value=true;searchPending.value=false
     request=viewModelScope.launch {try{
       val result=repo.search(q,selectedPlatform,p)

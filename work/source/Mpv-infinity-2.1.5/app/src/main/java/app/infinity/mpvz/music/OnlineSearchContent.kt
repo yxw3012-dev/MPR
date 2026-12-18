@@ -56,11 +56,11 @@ import org.koin.core.context.GlobalContext
     Box(Modifier.weight(1f)){
       TextButton(enabled=online,onClick={menu=true},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),
         colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.onSurface)){
-        Text(musicPlatforms[platform]?:musicPlatforms.getValue("all"),Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
+        Text(musicSearchPlatforms[platform]?:musicSearchPlatforms.getValue("all"),Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
         Icon(Icons.RoundedFilled.KeyboardArrowDown,"选择音乐平台",Modifier.size(20.dp))
       }
       DropdownMenu(expanded=online&&menu,onDismissRequest={menu=false}){
-        musicPlatforms.forEach{(id,name)->DropdownMenuItem(text={Text(name)},trailingIcon={if(platform==id)Icon(Icons.RoundedFilled.Check,null,Modifier.size(18.dp))},onClick={menu=false;if(vm.platform.value!=id){vm.platform.value=id;onChange()}})}
+        musicSearchPlatforms.forEach{(id,name)->DropdownMenuItem(text={Text(name)},trailingIcon={if(platform==id)Icon(Icons.RoundedFilled.Check,null,Modifier.size(18.dp))},onClick={menu=false;if(vm.platform.value!=id){vm.platform.value=id;onChange()}})}
       }
     }
   }

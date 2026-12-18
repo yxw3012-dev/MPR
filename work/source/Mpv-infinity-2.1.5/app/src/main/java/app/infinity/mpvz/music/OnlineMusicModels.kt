@@ -5,6 +5,16 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
 val musicPlatforms = linkedMapOf("all" to "全部平台", "wy" to "网易云", "tx" to "QQ 音乐", "kg" to "酷狗", "kw" to "酷我", "mg" to "咪咕", "bili" to "哔哩哔哩")
+// Search visibility is separate from provider identity and playback compatibility.
+internal val musicSearchPlatforms = musicPlatforms.filterKeys { it !in setOf("kw", "mg") }
+internal fun visibleMusicSearchPlatform(platform: String): String =
+  platform.takeIf { it in musicSearchPlatforms } ?: "all"
+internal fun musicSearchTargets(platform: String, forResolution: Boolean = false): List<String> {
+  val available = if (forResolution) musicPlatforms else musicSearchPlatforms
+  val selected = if (forResolution) platform else visibleMusicSearchPlatform(platform)
+  return if (selected == "all") available.keys.filter { it != "all" }
+    else listOf(selected).filter { it in available }
+}
 @Serializable data class OnlineSong(
   val platform: String, val id: String, val title: String, val artist: String = "", val album: String = "",
   val cover: String = "", val duration: Int = 0, val raw: JsonObject = JsonObject(emptyMap()), val kind:String="song",

@@ -320,7 +320,8 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     }
   }
   override suspend fun search(query:String,platform:Int,more:Boolean,contentType:String) {
-    searchPlatform=platform
+    val requested=visibleMusicSearchPlatform(platforms.getOrNull(platform) ?: "all")
+    searchPlatform=platforms.indexOf(requested)
     searchJob?.cancel();val generation=++searchGeneration
     if(query.isBlank()){mutable.update{it.copy(pages=it.pages-"search",searchHistory=searchHistory[historyKey()].orEmpty())};return}
     val historyScope=historyKey()
@@ -328,7 +329,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     val previous=if(more)state.value.pages["search"]?.tracks.orEmpty() else emptyList()
     searchJob=scope.launch{
       mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,loading=true)))}
-      try{val result=if(contentType=="mv")repo.platformApi.searchMvs(query,if(platform<0)"all" else platforms[platform],next)else repo.search(query,if(platform<0)"all" else platforms[platform],next)
+      try{val result=if(contentType=="mv")repo.platformApi.searchMvs(query,requested,next)else repo.search(query,requested,next)
         if(generation!=searchGeneration||historyScope!=historyKey())return@launch
 
         val tracks=stage(result.songs);if(generation!=searchGeneration||historyScope!=historyKey())return@launch
