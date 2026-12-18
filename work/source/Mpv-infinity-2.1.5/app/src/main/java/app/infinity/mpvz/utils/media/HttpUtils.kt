@@ -123,7 +123,7 @@ object HttpUtils {
         }
         null
       } catch (e: Exception) {
-        Log.w(TAG, "Failed to fetch YouTube oEmbed metadata for $url: ${e.message}")
+        Log.w(TAG, "Failed to fetch YouTube oEmbed metadata: ${e.javaClass.simpleName}")
         null
       } finally {
         connection?.disconnect()
@@ -137,7 +137,6 @@ object HttpUtils {
         if (isYouTubeUrl(uri)) {
           val yt = fetchYouTubeMetadata(url)
           if (yt != null && yt.title.isNotBlank()) {
-            Log.d(TAG, "Extracted YouTube title: ${yt.title}")
             return@withContext yt.title
           }
           val videoId = extractYouTubeVideoId(uri)
@@ -148,14 +147,11 @@ object HttpUtils {
 
         val filenameFromHeaders = getFilenameFromHttpHeaders(url)
         if (filenameFromHeaders != null) {
-          Log.d(TAG, "Extracted filename from headers: $filenameFromHeaders")
           return@withContext filenameFromHeaders
         }
-        val filenameFromUrl = extractFilenameFromUrlPath(uri)
-        Log.d(TAG, "Extracted filename from URL: $filenameFromUrl")
-        return@withContext filenameFromUrl
+        return@withContext extractFilenameFromUrlPath(uri)
       } catch (e: Exception) {
-        Log.e(TAG, "Error extracting filename: ${e.message}")
+        Log.e(TAG, "Error extracting filename: ${e.javaClass.simpleName}")
         null
       }
     }
@@ -186,10 +182,10 @@ object HttpUtils {
 
       return null
     } catch (e: IOException) {
-      Log.e(TAG, "IO error: ${e.message}")
+      Log.e(TAG, "IO error: ${e.javaClass.simpleName}")
       return null
     } catch (e: Exception) {
-      Log.e(TAG, "Error: ${e.message}")
+      Log.e(TAG, "Error: ${e.javaClass.simpleName}")
       return null
     } finally {
       connection?.disconnect()
@@ -215,7 +211,7 @@ object HttpUtils {
 
       return null
     } catch (e: Exception) {
-      Log.e(TAG, "Error parsing Content-Disposition: ${e.message}")
+      Log.e(TAG, "Error parsing Content-Disposition: ${e.javaClass.simpleName}")
       return null
     }
   }
@@ -301,7 +297,7 @@ object HttpUtils {
         "$scheme://$host"
       }
     } catch (e: Exception) {
-      Log.e(TAG, "Error extracting referer domain: ${e.message}")
+      Log.e(TAG, "Error extracting referer domain: ${e.javaClass.simpleName}")
       null
     }
   }

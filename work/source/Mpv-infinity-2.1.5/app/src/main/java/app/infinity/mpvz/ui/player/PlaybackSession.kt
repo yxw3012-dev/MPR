@@ -896,18 +896,34 @@ object PlaybackSession : MPVLib.EventObserver {
     recoverMusicItemLocked(item, owner.ticket, kind)
   }
 
-  /** The native video renderer can hand a failed MV back to the session. The same deadline,
-   * queue identity and logical request survive that handoff. */
-  internal fun recoverNativeMusic(ticket: MusicPlaybackRequests.Ticket, kind: MusicFailureKind, paused: Boolean): Boolean =
-    nativeLock.withLock {
-      val item = _queue.value.currentItem ?: return@withLock false
-      if (!initialized || _state.value.phase == PlaybackPhase.STOPPING || item.originalUri != ticket.identity ||
-        OnlineMusic.get(requireNotNull(applicationContext)).playbackRequests.current(ticket.run) !== ticket
-      ) return@withLock false
-      desiredPaused = paused
-      recoverMusicItemLocked(item, ticket, kind)
-      true
+  /** Media3 relinquishes an MV on a renderer change, background entry or failure. Only the
+   * latter consumes recovery budget. Commit the position with loadfile, never a later seek. */
+  internal fun transferNativeMusic(
+    ticket: MusicPlaybackRequests.Ticket, paused: Boolean, positionMs: Long, failure: MusicFailureKind?,
+  ): Boolean = nativeLock.withLock {
+    val item = _queue.value.currentItem ?: return@withLock false
+    if (!initialized || _state.value.phase == PlaybackPhase.STOPPING || item.originalUri != ticket.identity) {
+      return@withLock false
     }
+    val requests = OnlineMusic.get(requireNotNull(applicationContext)).playbackRequests
+    if (requests.current(ticket.run) !== ticket) return@withLock false
+    if (failure == null && !requests.prepareHandoff(ticket, positionMs, paused)) return@withLock false
+    try {
+      setPropertyBoolean("mute", false)
+      if (failure != null) {
+        desiredPaused = paused
+        recoverMusicItemLocked(item, ticket, failure)
+        true
+      } else {
+        load(item.originalUri, item, initialPositionSeconds = ticket.run.lastPosition,
+          initiallyPaused = paused, musicRun = ticket.run) >= 0
+      }
+    } catch (e: Exception) {
+      ticket.trace.error(MusicPlaybackStage.HANDOFF, e, MusicLayer.PLAYER, MusicFailureKind.PLAYER)
+      ticket.trace.publish(MusicResult.FAILED)
+      false
+    }
+  }
 
   private fun recoverMusicItemLocked(item: PlaybackItem, ticket: MusicPlaybackRequests.Ticket, kind: MusicFailureKind) {
     val run = ticket.run

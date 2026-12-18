@@ -3,8 +3,11 @@ package app.infinity.mpvz.ui.player
 
 import android.content.Context
 import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.core.net.toUri
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import app.infinity.mpvz.music.*
 
@@ -28,7 +31,7 @@ internal class NativeMusicBridge(
   init {
     run.lastPosition = startPositionMs.coerceAtLeast(0L) / 1000.0
     try {
-      uri = Uri.parse(MusicGateway.get(context).startPlayback(identity, run))
+      uri = MusicGateway.get(context).startPlayback(identity, run).toUri()
       ticket = requireNotNull(repo.playbackRequests.current(run))
       val queue = PlaybackSession.queue.value
       trace.bind(ticket.id, queue.currentIndex, queue.items.size,
@@ -48,6 +51,7 @@ internal class NativeMusicBridge(
 
   fun current() = repo.playbackRequests.current(run) === ticket
 
+  @OptIn(UnstableApi::class)
   fun audioStarted(event: AnalyticsListener.EventTime) {
     val timeline = event.timeline
     if (current() && event.windowIndex in 0 until timeline.windowCount &&
@@ -108,6 +112,13 @@ internal class NativeMusicBridge(
       ticket.source?.resolved?.let { run.rejected.failed(it.url) }
     }
     failed(this, kind)
+  }
+
+  fun handoffFailed(message: String, terminal: Boolean) {
+    if (!current()) return
+    trace.error(MusicPlaybackStage.HANDOFF, MusicResolutionException(MusicFailureKind.PLAYER, message), MusicLayer.PLAYER)
+    if (terminal) trace.publish(MusicResult.FAILED)
+    else if (run.played) trace.publish(MusicResult.PLAYING)
   }
 
   fun close() = repo.playbackRequests.cancel(ticket)

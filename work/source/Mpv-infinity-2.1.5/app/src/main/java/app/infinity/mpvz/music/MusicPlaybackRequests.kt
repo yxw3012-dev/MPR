@@ -93,6 +93,18 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
   @Synchronized fun ifCurrent(ticket: Ticket, block: () -> Unit) {
     if (selected === ticket) block()
   }
+  /** A planned renderer change keeps the request and its retry count. A startup that never
+   * reached audio output must not gain extra time by repeatedly toggling the renderer. */
+  @Synchronized fun prepareHandoff(ticket: Ticket, positionMs: Long, paused: Boolean): Boolean {
+    if (selected !== ticket) return false
+    val position = positionMs.coerceAtLeast(0L)
+    ticket.run.lastPosition = position / 1_000.0
+    if (ticket.connected) ticket.run.deadline = null
+    ticket.trace.record(MusicPlaybackStage.HANDOFF, MusicPlaybackOutcome.START,
+      detail = "media3 to mpv positionMs=$position paused=$paused")
+    return true
+  }
+
   @Synchronized fun remaining(ticket: Ticket, budget: Long): Long {
     ensureCurrent(ticket)
     if (ticket.connected) return budget

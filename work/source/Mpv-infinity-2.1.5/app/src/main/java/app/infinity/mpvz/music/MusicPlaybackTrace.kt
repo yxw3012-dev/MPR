@@ -10,7 +10,7 @@ enum class MusicPlaybackStage {
   REQUEST, QUEUE, ROUTE, RESOLVE_QUEUE, RESOLVE, ACCOUNT, SOURCE, SEARCH, MATCH, DETAIL, AUDIO,
   JS_QUEUE, JS_RUN, JS_PREPARE, JS_RESULT, HTTP_DNS, HTTP_CONNECT, HTTP_TLS, HTTP_HEADERS, HTTP_BODY,
   CACHE, CONNECT, FIRST_BYTE, SELECT, PROXY, STREAM, MPV_START, MPV_LOADED, MEDIA3_START, MEDIA3_LOADED, DECODE, AUDIO_OUTPUT,
-  PLAYBACK, BUFFER, INTERRUPT, RETRY, RECOVERY, SKIP, END,
+  PLAYBACK, BUFFER, INTERRUPT, RETRY, RECOVERY, HANDOFF, SKIP, END,
 }
 
 enum class MusicPlaybackOutcome {
@@ -176,7 +176,7 @@ private class MusicTraceState(val sink: MusicReportSink?, val clock: () -> Long)
   private fun MusicEvent.essential() = error != null || when (stage) {
     MusicPlaybackStage.REQUEST, MusicPlaybackStage.QUEUE, MusicPlaybackStage.ROUTE, MusicPlaybackStage.SELECT,
     MusicPlaybackStage.FIRST_BYTE, MusicPlaybackStage.PLAYBACK, MusicPlaybackStage.INTERRUPT,
-    MusicPlaybackStage.RECOVERY, MusicPlaybackStage.SKIP, MusicPlaybackStage.END -> true
+    MusicPlaybackStage.RECOVERY, MusicPlaybackStage.HANDOFF, MusicPlaybackStage.SKIP, MusicPlaybackStage.END -> true
     else -> false
   }
 
@@ -246,10 +246,10 @@ class MusicPlaybackTrace private constructor(
       state.generation = generation
       state.queueIndex = index
       state.queueSize = size
-      if (recovery) {
-        state.recoveries++
-        state.media = null
-      }
+      // A planned Media3 → MPV change has a new output, even with no failed attempts.
+      // Keep earlier observations in the event timeline, never in the new renderer's fields.
+      state.media = null
+      if (recovery) state.recoveries++
     }
     record(MusicPlaybackStage.QUEUE, MusicPlaybackOutcome.START, detail = "generation=$generation index=$index size=$size $mode")
   }

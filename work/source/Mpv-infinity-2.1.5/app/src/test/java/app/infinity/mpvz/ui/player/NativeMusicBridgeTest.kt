@@ -7,6 +7,59 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeMusicBridgeTest {
+  @Test fun switchingRenderersDoesNotBorrowThePreviousOutputsBitrate() {
+    val trace = MusicPlaybackTrace()
+    trace.bind(1, 0, 1, "engine=media3")
+    trace.media(MusicPlayerSample(12.0, output = "Media3 AudioSink", codec = "aac", bitrate = 192000))
+    trace.record(MusicPlaybackStage.AUDIO_OUTPUT, MusicPlaybackOutcome.OK, detail = "Media3 AudioSink")
+    trace.bind(2, 0, 1, "engine=mpv")
+    assertNull(trace.report(MusicResult.READY).media)
+    trace.media(MusicPlayerSample(12.5, output = "audiotrack", codec = "opus"))
+    val report = trace.report(MusicResult.PLAYING)
+    assertEquals("audiotrack", report.media?.output)
+    assertNull(report.media?.bitrateBps)
+    assertEquals(0, report.recoveries)
+    assertTrue(report.events.any { it.detail == "Media3 AudioSink" })
+  }
+
+  @Test fun backgroundHandoffKeepsProgressAndTraceWithoutSpendingARecovery() {
+    var now = 0L
+    val requests = MusicPlaybackRequests { now }
+    val mv = requests.select("lxmusic://wy/mv")
+    requests.remaining(mv, 12_000)
+    requests.connected(mv)
+    now = 60_000
+    assertTrue(requests.prepareHandoff(mv, 59_125L, paused = true))
+    val mpv = requests.select(mv.identity, run = mv.run)
+    requests.cancel(mv)
+    assertEquals(12_000L, requests.remaining(mpv, 12_000))
+    assertEquals(59.125, mpv.run.lastPosition, 0.001)
+    assertEquals(0, mpv.run.retry)
+    assertFalse(requests.prepareHandoff(mv, 1L, paused = false))
+    assertEquals(59.125, mpv.run.lastPosition, 0.001)
+    val report = mpv.trace.report(MusicResult.READY)
+    assertEquals(mv.trace.id, report.traceId)
+    assertEquals(0, report.recoveries)
+    val event = report.events.single { it.stage == MusicPlaybackStage.HANDOFF }
+    assertTrue(event.detail.contains("positionMs=59125 paused=true"))
+  }
+
+  @Test fun togglingRendererBeforeAudioOutputDoesNotRenewStartupBudgetOrStealANewSelection() {
+    var now = 0L
+    val requests = MusicPlaybackRequests { now }
+    val mv = requests.select("lxmusic://wy/mv")
+    requests.remaining(mv, 12_000L)
+    now = 10_000L
+    assertTrue(requests.prepareHandoff(mv, -1L, paused = false))
+    val mpv = requests.select(mv.identity, run = mv.run)
+    assertEquals(2_000L, requests.remaining(mpv, 12_000L))
+    assertEquals(0.0, mpv.run.lastPosition, 0.0)
+    val repeated = requests.select(mv.identity)
+    assertFalse(requests.prepareHandoff(mpv, 5_000L, paused = true))
+    assertSame(repeated, requests.current(repeated.run))
+    assertEquals(0.0, repeated.run.lastPosition, 0.0)
+  }
+
   @Test fun oldOrUnattributedEndCannotTerminateANewSelection() {
     val url = "http://127.0.0.1:54321/fixture/play/2/stub"
     val file = MusicMpvFile(url)

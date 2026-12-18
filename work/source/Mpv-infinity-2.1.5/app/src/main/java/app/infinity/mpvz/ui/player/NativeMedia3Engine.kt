@@ -1,8 +1,5 @@
 package app.infinity.mpvz.ui.player
 
-import app.infinity.mpvz.music.MusicFailureKind
-import app.infinity.mpvz.music.MusicRedaction
-
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -13,7 +10,11 @@ import android.util.Log
 import android.view.View
 import android.view.SurfaceView
 import java.io.File
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import app.infinity.mpvz.R
+import app.infinity.mpvz.music.MusicFailureKind
+import app.infinity.mpvz.music.MusicRedaction
 import androidx.media3.common.C
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.text.CueGroup
@@ -53,6 +54,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.pow
 
+@OptIn(UnstableApi::class)
 private object NativeMedia3Cache {
   @Volatile private var cache: SimpleCache? = null
   @Synchronized
@@ -119,6 +121,7 @@ data class NativeChapter(
 )
 
 /** A source-local Android Media3 playback engine. */
+@OptIn(UnstableApi::class)
 class NativeMedia3Engine(context: Context) {
   private val appContext = context.applicationContext
   private val logTag = "Mpv∞-Media3"
@@ -251,6 +254,7 @@ class NativeMedia3Engine(context: Context) {
   var onEnded: (() -> Unit)? = null
   internal var onMusicFailure: ((NativeMusicBridge, MusicFailureKind) -> Unit)? = null
   private var music: NativeMusicBridge? = null
+  internal val musicBridge: NativeMusicBridge? get() = music
   private fun releaseMusic() {
     music?.close()
     music = null
@@ -340,7 +344,7 @@ class NativeMedia3Engine(context: Context) {
       tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.forEach { group ->
         (0 until group.length).forEach { index ->
           val format = group.getTrackFormat(index)
-          Log.d(logTag, "text track group=${group.mediaTrackGroup.id} index=$index selected=${group.isTrackSelected(index)} mime=${format.sampleMimeType} codecs=${format.codecs} label=${MusicRedaction.clean(format.label)} language=${format.language}")
+          Log.d(logTag, "text track index=$index selected=${group.isTrackSelected(index)} mime=${MusicRedaction.clean(format.sampleMimeType)}")
         }
       }
       restoreSelectedNativeSubtitle(tracks)
