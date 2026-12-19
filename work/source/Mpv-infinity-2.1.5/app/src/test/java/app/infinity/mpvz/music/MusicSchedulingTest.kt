@@ -16,6 +16,85 @@ class MusicSchedulingTest {
       .routes(song, MusicResolutionSnapshot(1, options, scripts, 1), emptySet(), true, null)
   }
 
+  // Model an already-degraded three-slot plan and the ordering of its cold route failures.
+  // The finish gate keeps native permission pending while the same-script transport error arrives.
+  private suspend fun replayScriptAliasAfterError(
+    independent: Boolean, scriptError: MusicResolutionException, aliasUsable: Boolean,
+  ): Pair<List<Pair<MusicProvider, String>>, MusicSelection<String>> {
+    val health = MusicResolutionHealth()
+    val upstreams = MusicUpstreams()
+    val settings = MusicOptions()
+    val track = OnlineSong("tx", "fixture-mid", "Fixture", "Band")
+    val shared = MusicSource("fixture-script", "Offline fixture", "1",
+      platforms = mapOf("tx" to listOf("320k"), "mg" to listOf("320k")), digest = "fixture-digest")
+    repeat(4) { health.record("tx", "account.tx", MusicMetric.RESOLVE, false, MusicFailureKind.PERMISSION) }
+    repeat(3) { health.record("tx", MusicRedaction.source(shared.id, shared.digest), MusicMetric.RESOLVE,
+      false, MusicFailureKind.SERVER) }
+    repeat(2) { health.record("bili", "bilibili", MusicMetric.RESOLVE, false, MusicFailureKind.SERVER) }
+    val plan = MusicSourcePlan(health, upstreams).routes(
+      track, MusicResolutionSnapshot(1, settings, listOf(shared), 1), setOf("tx"), true, null,
+      excluded = if (independent) emptySet() else setOf("bilibili", "mv.wy"),
+    )
+    val originalRoutes = listOf(MusicProvider.ACCOUNT to "tx", MusicProvider.SCRIPT to "tx", MusicProvider.SCRIPT to "mg")
+    assertEquals(originalRoutes, plan.take(3).map { it.provider to it.platform })
+    val releaseAccount = CompletableDeferred<Unit>()
+    val accountFinished = CompletableDeferred<Unit>()
+    val attempted = mutableListOf<Pair<MusicProvider, String>>()
+    val scheduler = MusicSourceScheduler(health, MusicRouteBackoff(), upstreams, hedgeMillis = 1)
+    val selected = scheduler.select(
+      plan, settings, null, true,
+      resolve = { route, _, offer ->
+        attempted += route.provider to route.platform
+        when {
+          route.provider == MusicProvider.ACCOUNT -> try {
+            releaseAccount.await()
+            throw MusicResolutionException(MusicFailureKind.PERMISSION, "Fixture grant denied",
+              httpStatus = 200, businessCode = "104003")
+          } finally {
+            accountFinished.complete(Unit)
+          }
+          route.provider == MusicProvider.SCRIPT && route.platform == "tx" -> throw scriptError
+          else -> {
+            releaseAccount.complete(Unit)
+            accountFinished.await()
+            if (route.provider == MusicProvider.SCRIPT && !aliasUsable) {
+              throw MusicResolutionException(MusicFailureKind.TLS, "Fixture alias transport failed")
+            }
+            offer.offer(ResolvedMusic(track.copy(platform = route.platform), "https://fixture.invalid/${route.platform}",
+              route.source, route.quality))
+          }
+        }
+      },
+      open = { item, _ -> item.song.platform },
+    )
+    assertEquals(settings.attempts, attempted.size)
+    return attempted to selected
+  }
+
+  @Test fun preGrantScriptTransportFailurePrefersAnIndependentThirdRoute() = runBlocking {
+    val carried = MusicHttpFailureEvidence().apply { completed(musicHttpError(502)) }
+      .scriptFailure(MusicResolutionException(MusicFailureKind.PARSE, "Fixture non-JSON body"))
+    assertEquals(MusicFailureKind.SERVER, carried.kind)
+    val (attempts, selected) = replayScriptAliasAfterError(independent = true, scriptError = carried, aliasUsable = false)
+    assertEquals(listOf(MusicProvider.ACCOUNT to "tx", MusicProvider.SCRIPT to "tx",
+      MusicProvider.MV to "wy"), attempts)
+    assertEquals(MusicProvider.MV, selected.route.provider)
+  }
+
+  @Test fun transportFailureKeepsTheSameScriptAliasWhenNoIndependentRouteIsEligible() = runBlocking {
+    val (attempts, selected) = replayScriptAliasAfterError(independent = false, scriptError = musicHttpError(502),
+      aliasUsable = true)
+    assertEquals(MusicProvider.SCRIPT to "mg", attempts.last())
+    assertEquals("mg", selected.media)
+  }
+
+  @Test fun permissionErrorIsNotTreatedAsSharedScriptTransportFailure() = runBlocking {
+    val (attempts, selected) = replayScriptAliasAfterError(independent = true,
+      scriptError = MusicResolutionException(MusicFailureKind.PERMISSION, "Fixture authorization denied"), aliasUsable = true)
+    assertEquals(MusicProvider.SCRIPT to "mg", attempts.last())
+    assertEquals("mg", selected.media)
+  }
+
   @Test fun multipleApiOriginsAreRememberedButCdnOverlapDoesNotProveCorrelation() {
     var time = 0L
     val origins = MusicUpstreams { time }

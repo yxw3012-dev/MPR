@@ -7,10 +7,20 @@ import kotlinx.coroutines.flow.*
 internal val menuOrder = listOf("wy","tx","kg")
 private val playOrder = listOf("tx","wy","kg")
 
+internal const val ORIGINAL_LOOKUP_TIMEOUT_MS = 20_000L
+
+/** Explicit "all platforms" scopes the query itself; the playback fallback switch does not. */
+internal fun originalLookupAllowed(platform: String, crossPlatformPlayback: Boolean): Boolean =
+    platform == "all" || crossPlatformPlayback && platform in setOf("wy", "tx")
+
+internal data class OriginalRecording(val title: String, val artist: String)
+
 /** The resolver must return only verified, equivalent tracks with complete native raw data. */
 internal data class OriginalMatch(
     val songs: List<OnlineSong>,
     val portrait: String = "",
+    // Identity evidence is independent from the anonymous catalog's playback grant flags.
+    val recording: OriginalRecording? = null,
 )
 
 internal fun interface OriginalResolver {
@@ -59,7 +69,7 @@ internal class OriginalSearch(private val scope: CoroutineScope) {
         val id = epoch
         job = scope.launch {
             val match = try {
-                withTimeoutOrNull(15000L) {
+                withTimeoutOrNull(ORIGINAL_LOOKUP_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) { resolver.resolve(q,platform) }
                 }
             } catch (e: CancellationException) { throw e }
@@ -111,7 +121,7 @@ internal class OriginalLookupCache(
             currentCoroutineContext().ensureActive()
             synchronized(lock) {
                 if (flights[key] === flight && !flight.stored) {
-                    val ttlMs = if (match==null) 60_000L else 30L*60_000L
+                    val ttlMs = if (match==null || match.songs.isEmpty()) 60_000L else 30L*60_000L
                     values[key] = CacheValue(nowMs()+ttlMs, match)
                     flight.stored = true
                 }

@@ -36,6 +36,7 @@ data class ResolvedMusic(val song: OnlineSong, val url: String, val source: Stri
   val contextRevision: Long = -1, val sourceDigest: String = "", val expiresAtMillis: Long? = null,
   val clipStartSeconds:Double?=null,val clipEndSeconds:Double?=null)
 data class MusicPage(val songs: List<OnlineSong>, val hasMore: Boolean, val warnings: List<String> = emptyList()) {
+  val incompleteWithoutResults: Boolean get() = songs.isEmpty() && warnings.isNotEmpty()
   val searchWarning: String? get() = warnings.takeIf { it.isNotEmpty() }?.joinToString("；", prefix="部分平台暂不可用：")
 }
 

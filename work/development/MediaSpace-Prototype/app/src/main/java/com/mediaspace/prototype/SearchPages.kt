@@ -105,16 +105,20 @@ internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv"
   val queue=remember(card,selected,page.tracks){if(card!=null&&selected!=null)card.playbackQueue(selected,page.tracks) else page.tracks}
   val rows=page.tracks
   val entities=if(type==1||type==2)page.entities else emptyList()
+  val originalNotice=snapshot.originalNotice?.takeIf{current && candidate==null && it.appliesTo(key,page)}
   LazyColumn(modifier.fillMaxWidth().pointerInput(key){
     try{awaitPointerEventScope{while(true)pointerDown=awaitPointerEvent(PointerEventPass.Initial).changes.any{it.pressed}}}
     finally{pointerDown=false}
   },state=listState,contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=16.dp)) {
     if(type==0)item(key="original:header",contentType="original"){
-      androidx.compose.animation.AnimatedVisibility(visible=card!=null,enter=androidx.compose.animation.expandVertically(expandFrom=Alignment.Top)+androidx.compose.animation.fadeIn(),exit=androidx.compose.animation.ExitTransition.None){
-        if(card!=null)binding.backend.SearchOriginalCard(card,chosen,{id->if(id in ids)chosen=id},
-          {id->binding.onSearchChoose?.invoke(id,if(id==selected)queue else card.playbackQueue(id,rows))},
-          binding.backend::favorite,snapshot.favorites){p,m->
-          MusicAsset(when(p){0->R.drawable.ms_wy;1->R.drawable.ms_qq;else->R.drawable.ms_kg},m)
+      // A zero-height lazy item stops being the top anchor before a late card arrives.
+      Box(Modifier.fillMaxWidth().heightIn(min=1.dp)){
+        androidx.compose.animation.AnimatedVisibility(visible=card!=null,enter=androidx.compose.animation.expandVertically(expandFrom=Alignment.Top)+androidx.compose.animation.fadeIn(),exit=androidx.compose.animation.ExitTransition.None){
+          if(card!=null)binding.backend.SearchOriginalCard(card,chosen,{id->if(id in ids)chosen=id},
+            {id->binding.onSearchChoose?.invoke(id,if(id==selected)queue else card.playbackQueue(id,rows))},
+            binding.backend::favorite,snapshot.favorites){p,m->
+            MusicAsset(when(p){0->R.drawable.ms_wy;1->R.drawable.ms_qq;else->R.drawable.ms_kg},m)
+          }
         }
       }
     }
@@ -142,7 +146,23 @@ internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv"
     }
     if(page.loading)item{MusicLabel("加载中…",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
     else if(page.error!=null)item{QuietTextButton({scope.launch{binding.backend.search(query,key.platform,page.completedPages>0,key.type)}}){MusicLabel("加载失败，点击重试",size=13,line=20,color=MusicVisual.secondary)}}
+    else if(page.warning!=null)item(key="ordinary:partial"){
+      QuietTextButton({scope.launch{binding.backend.search(query,key.platform,contentType=key.type)}}){
+        MusicLabel(if(rows.isEmpty()&&entities.isEmpty())"部分平台未返回结果，点击重试" else "部分平台暂不可用，点击重试",
+          size=13,line=20,color=MusicVisual.secondary)
+      }
+    }
     else if(card==null&&((type==0||type==3)&&rows.isEmpty()||type in 1..2&&entities.isEmpty()))item{MusicLabel("暂无相关内容",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
+    if(originalNotice!=null)item(key="original:status") {
+      val message=when(originalNotice.reason){
+        OnlineOriginalReason.NOT_VERIFIED->"这次没有确认原唱"
+        OnlineOriginalReason.NO_AVAILABLE_SOURCE->"已确认原唱：${originalNotice.artist}《${originalNotice.title}》，暂无已核实的播放来源"
+        OnlineOriginalReason.TIMED_OUT->"原唱核验超时，可重新搜索"
+        OnlineOriginalReason.TEMPORARILY_UNAVAILABLE->"原唱信息暂未查到，可重新搜索"
+        OnlineOriginalReason.SOURCE_SCOPE->"当前只搜索这个平台，未跨平台核验原唱"
+      }
+      MusicLabel(message,Modifier.padding(top=8.dp,bottom=8.dp),size=13,line=20,color=MusicVisual.secondary)
+    }
     if(page.more&&!page.loading&&page.error==null)item{Box(Modifier.fillMaxWidth().height(48.dp).quietClick{scope.launch{binding.backend.search(query,key.platform,true,key.type)}},contentAlignment=Alignment.Center){MusicLabel("加载更多",size=13,line=20,color=MusicVisual.secondary)}}
   }
 }

@@ -17,6 +17,12 @@ internal fun musicStartupBudgetMillis(options: MusicOptions): Long {
   return MUSIC_STARTUP_MS
 }
 
+/** Give multi-step installed resolvers room to finish while leaving time to open the
+ * media inside the scheduler's existing eight-second route budget. Account and catalog
+ * request deadlines are unchanged. */
+internal fun musicInstalledSourcePlaybackTimeoutSeconds(options: MusicOptions, playback: Boolean): Int =
+  if (playback) minOf(7, options.timeoutSeconds) else options.timeoutSeconds
+
 internal fun musicResolutionQualities(options: MusicOptions, supported: List<String>): List<String> {
   val ladder = listOf("hires", "flac24bit", "flac", "320k", "128k")
   val preference = if (options.downgrade) ladder.drop(ladder.indexOf(options.quality).coerceAtLeast(0)) else listOf(options.quality)

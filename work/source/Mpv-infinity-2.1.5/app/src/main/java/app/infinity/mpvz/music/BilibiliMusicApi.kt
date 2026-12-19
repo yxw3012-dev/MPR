@@ -16,7 +16,42 @@ import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.Jsoup
+
+private enum class BiliHttpPhase(private val label: String) {
+  VISITOR("B站访客初始化"), SEARCH("B站搜索接口"), VIDEO_API("B站视频接口");
+
+  fun failure(response: Response): MusicResolutionException {
+    val error = musicHttpError(response.code, response.header("Retry-After"))
+    return when (response.code) {
+      301, 302, 303, 307, 308 -> MusicResolutionException(error.kind,
+        "$label：HTTP ${response.code}，未跟随跳转（${biliRedirectTarget(response).label}）",
+        error.retryAfterMillis, httpStatus = error.httpStatus)
+      else -> error
+    }
+  }
+}
+
+private enum class BiliRedirectTarget(val label: String) {
+  NO_LOCATION("未提供跳转目标"), UNCLASSIFIED("目标无法归类"),
+  SAME_ORIGIN("同一 HTTPS 源，用途未知"), OTHER_ORIGIN("不同 HTTPS 源，用途未知"),
+}
+
+/** Trace a closed category only. Do not retain the destination or use this to permit a request. */
+private fun biliRedirectTarget(response: Response): BiliRedirectTarget {
+  val values = response.headers.values("Location")
+  if (values.isEmpty()) return BiliRedirectTarget.NO_LOCATION
+  val raw = values.singleOrNull()?.takeIf { it.length <= 2048 } ?: return BiliRedirectTarget.UNCLASSIFIED
+  if (raw.isBlank()) return BiliRedirectTarget.NO_LOCATION
+  if (raw.any { it <= ' ' || it == '\u007f' || it == '\\' }) return BiliRedirectTarget.UNCLASSIFIED
+  val origin = response.request.url
+  val target = origin.resolve(raw) ?: return BiliRedirectTarget.UNCLASSIFIED
+  if (!target.isHttps || target.encodedUsername.isNotEmpty() || target.encodedPassword.isNotEmpty())
+    return BiliRedirectTarget.UNCLASSIFIED
+  return if (origin.isHttps && target.host == origin.host && target.port == origin.port)
+    BiliRedirectTarget.SAME_ORIGIN else BiliRedirectTarget.OTHER_ORIGIN
+}
 
 /** Public video metadata and audio streams. Protocol reference in assets/music/PLATFORM-NOTICE.txt. */
 class BilibiliMusicApi(
@@ -42,7 +77,7 @@ class BilibiliMusicApi(
     val call = client.musicCall(request, trace?.httpRequest(url.host))
     call.timeout().timeout(if (trace == null) 10 else 3, TimeUnit.SECONDS)
     call.awaitResponse().use { r ->
-      if (!r.isSuccessful) throw musicHttpError(r.code, r.header("Retry-After"))
+      if (!r.isSuccessful) throw BiliHttpPhase.VISITOR.failure(r)
       val target = "https://api.bilibili.com/".toHttpUrl()
       val wallTime = System.currentTimeMillis()
       val allowed = Cookie.parseAll(url, r.headers).filter { it.matches(target) && it.expiresAt > wallTime }
@@ -54,6 +89,7 @@ class BilibiliMusicApi(
 
   private suspend fun request(
     path: String, query: Map<String, String>, trace: MusicPlaybackTrace?,
+    phase: BiliHttpPhase = BiliHttpPhase.VIDEO_API,
   ): JsonObject {
     if (now() < blockedUntil) throw MusicResolutionException(MusicFailureKind.RATE_LIMIT, "B站限流冷却中")
     try {
@@ -61,7 +97,7 @@ class BilibiliMusicApi(
         .apply { query.forEach { (key, value) -> addQueryParameter(key, value) } }.build()
       val request = Request.Builder().url(url).header("Referer", "https://www.bilibili.com/")
         .header("User-Agent", USER_AGENT).header("Cookie", visitor(trace)).build()
-      val result = client.musicJson(request, json, trace, if (trace == null) 15_000 else 3500)
+      val result = client.musicJson(request, json, trace, if (trace == null) 15_000 else 3500, phase::failure)
       val code = result.biliText("code")
       // nav can provide the public visitor key without a signed-in account.
       if (code != "0" && !(path.endsWith("/nav") && code == "-101" && result["data"] is JsonObject)) {
@@ -81,7 +117,7 @@ class BilibiliMusicApi(
     val data = request("x/web-interface/search/type", mapOf(
       "search_type" to "video", "keyword" to keyword.trim().take(200), "page" to page.toString(),
       "page_size" to "20", "highlight" to "0",
-    ), trace)
+    ), trace, BiliHttpPhase.SEARCH)
     val results = data["result"]
     if (results !is JsonArray && !(results in listOf(null, JsonNull) && data.biliText("numResults") == "0")) {
       throw MusicResolutionException(MusicFailureKind.PARSE, "B站搜索结果结构异常")

@@ -40,11 +40,26 @@ class ConnectedOriginalPresentationTest {
         assertTrue(card.admittedFor(query, OnlinePageData(completedPages=1)))
     }
 
-    @Test fun preserveConfirmedCardOnlyOnLaterPageErrorOrRetry() {
+    @Test fun independentlyVerifiedOriginalSurvivesOrdinaryFailureWithoutAdmittingStaleCards() {
         val partial=OnlinePageData(tracks=listOf(cover), error="page 1 failed")
-        assertFalse(card.admittedFor(query, partial))
+        assertTrue(card.admittedFor(query, partial))
+        assertTrue(card.admittedFor(query, partial.copy(tracks=emptyList(), completedPages=0)))
         assertTrue(card.admittedFor(query, partial.copy(completedPages=1, error="page 2 failed")))
         assertTrue(card.admittedFor(query, partial.copy(completedPages=1, error=null, loading=true)))
+        assertFalse(card.admittedFor(query.copy(query="新歌曲"), partial))
+        assertFalse(card.admittedFor(query.copy(platform=1), partial))
+        assertFalse(card.admittedFor(query, OnlinePageData(loading=true)))
+    }
+
+    @Test fun originalNoticesNeverActAsAPlayableSourceOrOutliveSearchContext() {
+        val empty=OnlinePageData(completedPages=1)
+        val notice=OnlineOriginalNotice(query, OnlineOriginalReason.NO_AVAILABLE_SOURCE, "我们俩", "郭顶")
+        assertTrue(notice.appliesTo(query,empty))
+        assertFalse(notice.appliesTo(query.copy(query="新歌曲"),empty))
+        assertFalse(notice.appliesTo(query.copy(platform=1),empty))
+        assertFalse(notice.appliesTo(query,empty.copy(loading=true)))
+        assertFalse(notice.appliesTo(query,empty.copy(error="普通搜索失败")))
+        assertTrue(OnlineSnapshot(originalNotice=notice).original==null)
     }
 
     @Test fun querySourceAndContentTypeMustStillMatch() {

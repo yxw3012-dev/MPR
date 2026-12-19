@@ -180,7 +180,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     }}
     scope.launch{
       repo.sourceConfiguration.map{it.revision}.distinctUntilChanged().drop(1).collect{
-        originalJob?.cancel();originalEpoch++;mutable.update{s->s.copy(original=null)}
+        originalJob?.cancel();originalEpoch++;mutable.update{s->s.copy(original=null,originalNotice=null)}
       }
     }
     scope.launch{combine(repo.sources,repo.options){sources,options->sources to options}.collect{(sources,options)->
@@ -338,7 +338,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   override fun cancelSearch(){
     searchGeneration++;originalEpoch++;searchJob?.cancel();originalJob?.cancel()
     searchJob=null;originalJob=null;searchContext=null;searchPage=0
-    mutable.update{it.copy(pages=it.pages-"search",searchRequest=null,original=null)}
+    mutable.update{it.copy(pages=it.pages-"search",searchRequest=null,original=null,originalNotice=null)}
   }
 
   // Main-confined registration. Search results are transient: do not serialize the entire
@@ -427,24 +427,42 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     fun current()=searchGeneration==generation&&key==searchContext&&account==repo.platformAccountRevision.value&&historyScope==historyKey()
     if(!append){
       searchPage=0;originalJob?.cancel();val epoch=++originalEpoch
-      mutable.update{it.copy(searchRequest=key,original=null,pages=it.pages+("search" to previous.copy(loading=true)))}
-      if(contentType=="song"&&requested in setOf("all","tx","wy","kg")){
+      mutable.update{it.copy(searchRequest=key,original=null,originalNotice=null,pages=it.pages+("search" to previous.copy(loading=true)))}
+      if(contentType=="song" && requested in setOf("all","tx","wy")){
         val config=repo.sourceConfiguration.value.revision
-        originalJob=scope.launch{
+        fun originalCurrent()=epoch==originalEpoch && searchContext==key &&
+          account==repo.platformAccountRevision.value && historyScope==historyKey() &&
+          config==repo.sourceConfiguration.value.revision
+        fun notice(reason:OnlineOriginalReason, recording:OriginalRecording?=null) {
+          if(originalCurrent())mutable.update{it.copy(originalNotice=OnlineOriginalNotice(
+            key,reason,recording?.title.orEmpty(),recording?.artist.orEmpty()))}
+        }
+        if(!originalLookupAllowed(requested,repo.options.value.crossPlatform)){
+          notice(OnlineOriginalReason.SOURCE_SCOPE)
+        }else originalJob=scope.launch{
           try{
-            val match=withTimeoutOrNull(15_000){repo.resolveOriginal(q,requested)}?:return@launch
-            if(epoch!=originalEpoch||searchContext!=key||account!=repo.platformAccountRevision.value||
-              historyScope!=historyKey()||config!=repo.sourceConfiguration.value.revision)return@launch
+            // Wrap a legitimate null so deadline expiry is distinguishable from unconfirmed evidence.
+            val completed=withTimeoutOrNull(ORIGINAL_LOOKUP_TIMEOUT_MS){listOf(repo.resolveOriginal(q,requested))}
+            if(!originalCurrent())return@launch
+            if(completed==null){notice(OnlineOriginalReason.TIMED_OUT);return@launch}
+            val match=completed.single()
+            if(match==null){notice(OnlineOriginalReason.NOT_VERIFIED);return@launch}
             val valid=match.songs.filter{it.kind=="song"&&it.platform in listOf("wy","tx","kg")&&
               (requested=="all"||it.platform==requested)&&it.id.isNotBlank()&&it.title.isNotBlank()&&it.artist.isNotBlank()}
               .distinctBy{it.key}.sortedBy{platforms.indexOf(it.platform)}
-            if(valid.isEmpty()||valid.size!=valid.distinctBy{it.platform}.size)return@launch
+            if(valid.isEmpty()){
+              if(match.recording!=null)notice(OnlineOriginalReason.NO_AVAILABLE_SOURCE,match.recording)
+              else notice(OnlineOriginalReason.NOT_VERIFIED)
+              return@launch
+            }
+            if(valid.size!=valid.distinctBy{it.platform}.size){notice(OnlineOriginalReason.NOT_VERIFIED);return@launch}
             val ids=stageSearchRows(valid,preferKnown=true)
-            mutable.update{it.copy(original=OnlineOriginalData(key,epoch,ids,match.portrait,account,config))}
-          }catch(e:CancellationException){throw e}catch(_:Exception){/* unavailable evidence never fails ordinary search */}
+            mutable.update{it.copy(original=OnlineOriginalData(key,epoch,ids,match.portrait,account,config),originalNotice=null)}
+          }catch(e:CancellationException){throw e}
+           catch(_:Exception){notice(OnlineOriginalReason.TEMPORARILY_UNAVAILABLE)}
         }
       }
-    }else mutable.update{it.copy(pages=it.pages+("search" to previous.copy(loading=true,error=null)))}
+    }else mutable.update{it.copy(pages=it.pages+("search" to previous.copy(loading=true,error=null,warning=null)))}
     val running=scope.launch{
       try{
         val seen=linkedSetOf<String>()
@@ -476,7 +494,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         searchHistory[historyScope]=(listOf(q)+searchHistory[historyScope].orEmpty().filterNot{it==q}).take(20)
         searchPage=next;mutable.update{s->s.copy(searchHistory=searchHistory[historyScope].orEmpty(),
           entities=s.entities+entities.associateBy{it.id},pages=s.pages+("search" to OnlinePageData(
-            (previous.tracks+tracks).distinct(),(previous.entities+entities.map{it.id}).distinct(),more=result.hasMore,completedPages=next)),error=result.searchWarning)}
+            (previous.tracks+tracks).distinct(),(previous.entities+entities.map{it.id}).distinct(),more=result.hasMore,completedPages=next,warning=result.searchWarning)))}
         persist()
       }catch(e:CancellationException){
         // Catalog clear/config rebind can invalidate a live request without a new query.

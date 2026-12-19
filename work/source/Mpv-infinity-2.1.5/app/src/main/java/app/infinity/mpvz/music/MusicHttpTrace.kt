@@ -94,6 +94,7 @@ internal fun OkHttpClient.musicCall(request: Request, trace: MusicPlaybackTrace?
 /** Small JSON APIs only. Never apply this body guard to a streaming response handed to MPV. */
 internal suspend fun OkHttpClient.musicJson(
   request: Request, json: Json, trace: MusicPlaybackTrace?, timeoutMs: Long = 15_000,
+  httpFailure: (Response) -> MusicResolutionException = { musicHttpError(it.code, it.header("Retry-After")) },
 ): JsonObject = withContext(Dispatchers.IO) {
   val origin = request.url.let { "${it.scheme}://${it.host}:${it.port}" }
   musicSharedHttpRateLimits.remaining(origin).takeIf { it > 0 }?.let {
@@ -107,7 +108,7 @@ internal suspend fun OkHttpClient.musicJson(
       val start = System.nanoTime()
       try {
         if (!response.isSuccessful) {
-          val error = musicHttpError(response.code, response.header("Retry-After"))
+          val error = httpFailure(response)
           if (error.kind == MusicFailureKind.RATE_LIMIT || error.retryAfterMillis != null) {
             musicSharedHttpRateLimits.limited(origin, error.retryAfterMillis)
           }

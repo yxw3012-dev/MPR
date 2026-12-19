@@ -70,22 +70,22 @@ class OnlineMusicRepository(val context: Context) {
   private val catalog = MusicCatalogSearch({ platformAccountRevision.value }, resolutionHealth, ::fetchPage)
   internal val resolver = MusicPlaybackResolver(this, resolutionState, catalog, resolutionHealth)
   private val catalogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private val originalMetadata by lazy { OriginalMetadata(this) }
+  private val originalMetadata by lazy { OriginalMetadata(json, ::normalize) }
   private val originalCache by lazy { OriginalLookupCache(catalogScope) }
 
   /** This route never calls search(), opens media, refreshes an account or writes search history. */
   internal suspend fun resolveOriginal(query:String, platform:String):OriginalMatch? {
     val raw = query.trim()
-    // V4 relies on evidence from both services. With cross-provider queries disabled,
-    // do not issue speculative calls, even if the ordinary search spans several sources.
-    if (raw.isEmpty() || raw.length > 200 || platform !in setOf("all","wy","tx") || !options.value.crossPlatform) return null
+    // ALL already authorizes searching the displayed catalog providers. A fixed-platform
+    // search still does not query the other provider if the existing opt-out is set.
+    if (raw.isEmpty() || raw.length > 200 || !originalLookupAllowed(platform, options.value.crossPlatform)) return null
     val title = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
       .trim().lowercase(java.util.Locale.ROOT)
     val key = OriginalCacheKey(title, platform, platformAccountRevision.value,
       sourceConfiguration.value.revision, java.util.Locale.getDefault().toLanguageTag())
     val match = originalCache.get(key) { originalMetadata.resolve(raw, platform) }
     currentCoroutineContext().ensureActive()
-    if (!options.value.crossPlatform || platformAccountRevision.value!=key.accountRevision ||
+    if (!originalLookupAllowed(platform, options.value.crossPlatform) || platformAccountRevision.value!=key.accountRevision ||
         sourceConfiguration.value.revision!=key.configRevision ||
         java.util.Locale.getDefault().toLanguageTag()!=key.locale) return null
     return match
@@ -284,9 +284,15 @@ class OnlineMusicRepository(val context: Context) {
     trace.record(MusicPlaybackStage.SEARCH, MusicPlaybackOutcome.START, detail = kind)
     return try {
       val result = block(trace)
-      trace.record(MusicPlaybackStage.SEARCH, if (result.songs.isEmpty()) MusicPlaybackOutcome.EMPTY else MusicPlaybackOutcome.OK,
-        count = result.songs.size)
-      trace.publish(MusicResult.SEARCHED)
+      if (result.incompleteWithoutResults) {
+        trace.error(MusicPlaybackStage.SEARCH, MusicResolutionException(
+          MusicFailureKind.SEARCH_FAILED, "部分平台未返回结果，不能确认无匹配"))
+        trace.publish(MusicResult.FAILED)
+      } else {
+        trace.record(MusicPlaybackStage.SEARCH, if (result.songs.isEmpty()) MusicPlaybackOutcome.EMPTY else MusicPlaybackOutcome.OK,
+          count = result.songs.size)
+        trace.publish(MusicResult.SEARCHED)
+      }
       result
     } catch (e: Exception) {
       trace.error(MusicPlaybackStage.SEARCH, e, default = MusicFailureKind.SEARCH_FAILED)

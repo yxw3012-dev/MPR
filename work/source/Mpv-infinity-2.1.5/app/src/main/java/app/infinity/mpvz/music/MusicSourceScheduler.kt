@@ -32,7 +32,7 @@ internal class MusicSourceScheduler(
   private val upstreams: MusicUpstreams,
   private val hedgeMillis: Long = 350,
 ) {
-  private data class Completion(val route: MusicRoute, val failure: Throwable?, val lastMedia: Boolean)
+  private data class Completion(val route: MusicRoute, val failure: Throwable?, val lastMedia: Boolean, val offered: Boolean)
 
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
   suspend fun <T : Any> select(
@@ -64,10 +64,18 @@ internal class MusicSourceScheduler(
         var last: Throwable? = null
         val mediaFailure = AtomicReference<Throwable?>()
 
-        // Never spend the second slot concurrently on another quality or alias of an active
-        // upstream. Leave it pending so an unavailable tier can still fall through sequentially.
-        fun eligibleIndex() = pending.indexOfFirst { candidate ->
-          active.none { running -> upstreams.related(candidate, running) }
+        // Leave related active routes pending. On a pre-grant transport failure, use any
+        // independent eligible route before spending another slot on the same script family.
+        // This is a per-request ordering preference, not a prohibition on a configured source.
+        val failedScriptGroups = mutableSetOf<String>()
+        fun eligibleIndex(): Int {
+          var deferred = -1
+          for ((index, candidate) in pending.withIndex()) {
+            if (active.any { running -> upstreams.related(candidate, running) }) continue
+            if (candidate.provider != MusicProvider.SCRIPT || candidate.group !in failedScriptGroups) return index
+            if (deferred < 0) deferred = index
+          }
+          return deferred
         }
 
         fun start(retry: Boolean = false): Boolean {
@@ -230,7 +238,7 @@ internal class MusicSourceScheduler(
                     if (!cached && (!offered || kind != MusicFailureKind.AUTH)) backoff.failed(route.key, error)
                   }
                 }
-                completed.trySend(Completion(route, error, lastMedia))
+                completed.trySend(Completion(route, error, lastMedia, offered))
               }
             }.also { job -> job.invokeOnCompletion { backoff.released(permit) } }
             return true
@@ -258,7 +266,15 @@ internal class MusicSourceScheduler(
               continue
             }
             active.remove(event.route)
-            event.failure?.let { last = it }
+            event.failure?.let {
+              last = it
+              if (playback && event.route.provider == MusicProvider.SCRIPT && !event.offered &&
+                musicFailure(it) in setOf(
+                  MusicFailureKind.DNS, MusicFailureKind.TCP, MusicFailureKind.TLS, MusicFailureKind.NETWORK,
+                  MusicFailureKind.TIMEOUT, MusicFailureKind.RATE_LIMIT, MusicFailureKind.SERVER,
+                )
+              ) failedScriptGroups += event.route.group
+            }
             if (event.lastMedia) break
             accelerate = true
             if (selected.get() == null && (active.isEmpty() || playback)) start(retry = true)

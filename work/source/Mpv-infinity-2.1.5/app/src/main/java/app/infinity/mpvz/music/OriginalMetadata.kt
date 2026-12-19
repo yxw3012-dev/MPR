@@ -21,16 +21,18 @@ import java.util.concurrent.TimeUnit
  * audio. Platform failures propagate to the independent resolver; they are not negative evidence.
  */
 internal class OriginalMetadata(
-    private val repo: OnlineMusicRepository,
+    private val json: Json,
+    private val normalize: (String, JsonObject) -> OnlineSong?,
     private val allowVersionRelations: Boolean = true,
+    private val client: OkHttpClient = OkHttpClient.Builder().callTimeout(6, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private data class Track(
         val evidence: OTrack, val raw: JsonObject, val available: Boolean,
         val portrait: String = "",
     )
     private data class WySearch(val refs: List<ORef>, val originals: List<Track>)
-    private val client = OkHttpClient.Builder().callTimeout(6, TimeUnit.SECONDS)
-        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
 
     companion object {
         private val permits = Semaphore(2)
@@ -66,7 +68,7 @@ internal class OriginalMetadata(
     }
 
     private suspend fun get(endpoint: String, vararg query: Pair<String, String>): JsonObject =
-        permits.withPermit {
+        permits.withPermit { withContext(ioDispatcher) {
             val url = endpoint.toHttpUrl().newBuilder()
                 .apply { query.forEach { (key, value) -> addQueryParameter(key, value) } }.build()
             val origin = "${url.scheme}://${url.host}:${url.port}"
@@ -93,10 +95,10 @@ internal class OriginalMetadata(
                         if (bytes.size() + n > LIMIT) schema()
                         bytes.write(buffer, 0, n)
                     }
-                    repo.json.parseToJsonElement(bytes.toString("UTF-8")) as? JsonObject ?: schema()
+                    json.parseToJsonElement(bytes.toString("UTF-8")) as? JsonObject ?: schema()
                 }
             }
-        }
+        } }
 
     private fun wyTrack(song: JsonObject, role: String, privilege: JsonObject?): Track? {
         val id = str(song, "id").takeIf(idFormat::matches) ?: return null
@@ -231,9 +233,10 @@ internal class OriginalMetadata(
         return Track(OTrack(id,effective,artist,albumName,seconds),raw,allowed,portrait)
     }
 
-    private suspend fun rpc(ids: List<String>, versions: Boolean): Map<String,JsonObject> {
-        val result=linkedMapOf<String,JsonObject>()
-        ids.distinct().chunked(5).forEach { batch ->
+    private suspend fun rpc(ids: List<String>, versions: Boolean): Map<String,JsonObject> = coroutineScope {
+        // Batches complete concurrently under the existing process-wide two-call HTTP cap.
+        // Await in seed order; an incomplete batch is not evidence that its candidates lost.
+        val batches=ids.distinct().chunked(5).map { batch -> async {
             val payload=buildJsonObject {
                 batch.forEachIndexed { index, mid ->
                     put("s$index",buildJsonObject {
@@ -244,12 +247,12 @@ internal class OriginalMetadata(
                 }
             }
             val reply=data(get(QQ_MUSIC,"data" to payload.toString()),0)
-            batch.forEachIndexed { index, mid ->
+            batch.mapIndexed { index, mid ->
                 val row=data(obj(reply,"s$index") ?: schema(),0)
-                result[mid]=obj(row,"data") ?: schema()
+                mid to (obj(row,"data") ?: schema())
             }
-        }
-        return result
+        } }.awaitAll()
+        batches.flatten().toMap(LinkedHashMap())
     }
 
     private suspend fun detailQq(ids: List<String>, title: String): List<Track> =
@@ -295,19 +298,29 @@ internal class OriginalMetadata(
         val seed=(primary.filter{norm(it.title)==norm(title)}+secondary).map{it.id}.distinct()
         if(seed.isEmpty()) return@coroutineScope null
         if(seed.size>15) throw IOException("Original metadata: candidate budget exceeded")
-        val qq=detailQq(seed,title).associateByTo(linkedMapOf()) {it.evidence.id}
+        val primaryIds=OriginalRules.primaryDetailIds(wy.refs,secondary)
+        val first=seed.filter{it in primaryIds}.ifEmpty{seed}
+        val qq=detailQq(first,title).associateByTo(linkedMapOf()) {it.evidence.id}
         val wyList=(detail.await()+wy.originals)
         fun evidence(graph: List<OEdge> = emptyList())=OriginalEvidence(title,wy.refs,
             wyList.map{it.evidence},qq.values.map{it.evidence},primary,secondary,graph)
         fun result(d: ODecision): OriginalMatch? {
             val rows = buildList {
                 if(platform!="tx" && d.wyId!=null) wyList.firstOrNull{it.evidence.id==d.wyId && it.available}
-                    ?.let {repo.normalize("wy",it.raw)}?.let(::add)
-                if(platform!="wy") qq[d.qqId]?.takeIf{it.available}?.let{repo.normalize("tx",it.raw)}?.let(::add)
+                    ?.let {normalize("wy",it.raw)}?.let(::add)
+                if(platform!="wy") qq[d.qqId]?.takeIf{it.available}?.let{normalize("tx",it.raw)}?.let(::add)
             }
-            return if(rows.isEmpty()) null else OriginalMatch(rows, qq[d.qqId]?.portrait.orEmpty())
+            val qqRecording = qq[d.qqId]
+            val recording = qqRecording?.evidence?.let { OriginalRecording(it.title, it.artist) }
+            return OriginalMatch(rows, qqRecording?.portrait.orEmpty(), recording)
         }
         OriginalRules.primary(evidence())?.let {return@coroutineScope result(it)}
+        // Only pay for other exact-title candidates if the strict primary check did not decide.
+        // Any failure among still-necessary candidates leaves the whole decision unconfirmed.
+        if(first.size!=seed.size){
+            detailQq(seed.filterNot { it in first },title).forEach { qq[it.evidence.id]=it }
+            OriginalRules.primary(evidence())?.let {return@coroutineScope result(it)}
+        }
         val forward=if(allowVersionRelations) edges(seed) else emptyList()
         // Only a tag-11 target absent from the seed needs its own reverse edge and full detail.
         val extra=forward.filter{it.tag==11 && it.to !in seed}.map{it.to}.distinct()

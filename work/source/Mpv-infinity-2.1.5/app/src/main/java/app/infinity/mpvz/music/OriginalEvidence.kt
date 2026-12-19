@@ -85,6 +85,15 @@ internal object OriginalRules {
         }
     }
 
+    /** Only these IDs could satisfy mainPairs: same artist as the unique official reference
+     * and corroborated in the second search. Unknown metadata for other singers is irrelevant
+     * to the primary decision, not evidence for a fallback decision. */
+    fun primaryDetailIds(refs: List<ORef>, secondary: List<OHint>): Set<String> {
+        val artist = refs.map { key(it.artist) }.distinct().singleOrNull()?.takeIf { it.isNotBlank() }
+            ?: return emptySet()
+        return secondary.filter { key(it.artist) == artist }.mapTo(linkedSetOf()) { it.id }
+    }
+
     /** Calling this first lets the adapter skip relation and credit requests on a clean hit. */
     fun primary(e: OriginalEvidence): ODecision? = Context(e).run { if (blocked()) null else mainMatch() }
 

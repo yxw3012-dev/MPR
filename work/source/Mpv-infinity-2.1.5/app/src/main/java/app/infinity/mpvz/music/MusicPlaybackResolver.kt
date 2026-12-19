@@ -110,7 +110,7 @@ internal class MusicPlaybackResolver(
               val raw = code(script)
               val link = child.measure(MusicPlaybackStage.SOURCE, MusicLayer.SCRIPT, MusicFailureKind.SCRIPT) {
                 val response = repo.runtime.runInstalledSource(
-                  script.id, raw, actual, route.quality, timeout(snapshot.options, playback), playback, child,
+                  script.id, raw, actual, route.quality, musicInstalledSourcePlaybackTimeoutSeconds(snapshot.options, playback), playback, child,
                 )
                 scriptResult(script, actual, route.quality, response)
               }
