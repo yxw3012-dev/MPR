@@ -257,22 +257,31 @@ class OnlineMusicRepository(val context: Context) {
   }
   /** Static inspection only. Initialization requires a separate authorization and explicit enable. */
   suspend fun checkSource(source:MusicSource):MusicSourceCandidate {ensureSourceRecovery();return sourcePreviews.prepare(source,MusicSourceTaskKind.CHECK)}
-  suspend fun search(query:String,platform:String,page:Int=1,playback:Boolean=false,trace:MusicPlaybackTrace?=null,forResolution:Boolean=false):MusicPage=coroutineScope{
+  suspend fun search(query:String,platform:String,page:Int=1,playback:Boolean=false,trace:MusicPlaybackTrace?=null,forResolution:Boolean=false):MusicPage =
+    searchPage(query,platform,page,playback,trace,forResolution,null)
+
+  internal suspend fun searchPage(
+    query:String,platform:String,page:Int,playback:Boolean,trace:MusicPlaybackTrace?,forResolution:Boolean=false,
+    onPartial:((List<OnlineSong>)->Unit)?
+  ):MusicPage=withContext(Dispatchers.Default){
+    val preview=onPartial.takeIf{page==1 && !playback && !forResolution}
     val q=query.trim().take(200);require(q.isNotEmpty()){"请输入歌曲或歌手"}
     val requested=if(forResolution)platform else visibleMusicSearchPlatform(platform)
-    val cacheKey="${if(forResolution)"resolve" else "interactive"}/$requested/$q/$page"
-    synchronized(pageCache){pageCache[cacheKey]}?.let{return@coroutineScope it}
+    val cacheScope=if(forResolution)"resolve" else if(preview!=null)"progress" else "interactive"
+    val cacheKey="$cacheScope/$requested/$q/$page"
+    synchronized(pageCache){pageCache[cacheKey]}?.let{if(preview!=null)status.value="";return@withContext it}
     val platforms=musicSearchTargets(requested,forResolution)
     require(platforms.isNotEmpty()){"不支持此搜索平台"}
-    val results=platforms.map{p->async {try{
+    val results=collectSearchBatches(platforms,preview) worker@{p->try{
       if(p=="bili") {
         val result=bilibili.search(q,page)
-        return@async Triple(result.songs,result.hasMore,null as String?)
+        return@worker Triple(result.songs,result.hasMore,null as String?)
       }
       val raw=runtime.run("","__lxSearch(${JsonPrimitive(p)},${JsonPrimitive(q)},$page)",options.value.timeoutSeconds,true,cookie(p),p,playback=playback,trace=trace).jsonObject
       val list=(raw["list"] as? JsonArray).orEmpty().mapNotNull{normalize(p,it as? JsonObject ?: return@mapNotNull null)}
       Triple(list,raw["allPage"]?.jsonPrimitive?.intOrNull?.let{page<it} ?: (list.size>=30),null as String?)
-    }catch(e:CancellationException){throw e}catch(e:Exception){Triple(emptyList<OnlineSong>(),false,"${musicPlatforms[p]}：${safeMessage(e)}")}}}.awaitAll()
+    }catch(e:CancellationException){throw e}catch(e:Exception){Triple(emptyList<OnlineSong>(),false,"${musicPlatforms[p]}：${safeMessage(e)}")}}
+    currentCoroutineContext().ensureActive()
     val failures=results.mapNotNull{it.third};val list=results.flatMap{it.first}.distinctBy{it.key}
     if(list.isEmpty()&&failures.size==platforms.size)error(failures.joinToString("；"))
     val warning=failures.takeIf{it.isNotEmpty()}?.joinToString("；",prefix="部分平台暂不可用：")

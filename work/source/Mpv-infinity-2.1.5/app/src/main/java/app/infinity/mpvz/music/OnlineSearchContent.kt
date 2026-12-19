@@ -72,7 +72,14 @@ import org.koin.core.context.GlobalContext
   val actionProgress by vm.actionProgress.collectAsState()
   val pending by vm.searchPending.collectAsState();val error by vm.searchError.collectAsState();val platform by vm.platform.collectAsState()
   val isLoading=loading||pending
-  val visibleSongs=if(error!=null&&!isLoading)emptyList()else songs.filter{platform=="all"||it.platform==platform}
+  val favoriteSet=remember(favorites){ favorites.toHashSet() }
+  val visibleSongs=remember(songs,platform,pending,error,isLoading){
+    when {
+      pending || (error!=null && !isLoading) -> emptyList()
+      platform=="all" -> songs
+      else -> songs.filter{it.platform==platform}
+    }
+  }
   val bottom=LocalNavigationBarHeight.current
   val parts by vm.biliParts.collectAsState()
   parts?.let{list->AlertDialog(onDismissRequest={vm.biliParts.value=null},title={Text("选择视频分集")},text={LazyColumn{items(list,key={it.key}){part->ListItem(headlineContent={Text(part.title,maxLines=2)},modifier=Modifier.clickable{vm.chooseBiliPart(part)})}}},confirmButton={TextButton(onClick={vm.biliParts.value=null}){Text("取消")}})}
@@ -92,7 +99,7 @@ import org.koin.core.context.GlobalContext
           TextButton(onClick={vm.search(query)}){Text("重试")}
         }}
         else if(!isLoading&&visibleSongs.isEmpty())item(key="search-empty"){SearchEmptyState(true)}
-        items(visibleSongs,key={it.key}){song->OnlineSongRow(song,vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favorites,!busy&&!isLoading,{vm.play(song)},{vm.favorite(song)},{vm.download(song)},searchStyle=true)}
+        items(visibleSongs,key={it.key},contentType={"song"}){song->OnlineSongRow(song,vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favoriteSet,!busy&&!pending,{vm.play(song)},{vm.favorite(song)},{vm.download(song)},searchStyle=true)}
         if(more&&error==null)item{TextButton(enabled=!isLoading,onClick={vm.search(query,true)},modifier=Modifier.fillMaxWidth()){Text(if(isLoading)"加载中…" else "加载更多")}}
       }
     }
@@ -105,11 +112,14 @@ import org.koin.core.context.GlobalContext
     Box{IconButton(enabled=enabled,onClick={menu=true},modifier=if(searchStyle)Modifier.size(48.dp)else Modifier){Icon(Icons.RoundedFilled.MoreVert,"歌曲操作",modifier=if(searchStyle)Modifier.size(20.dp)else Modifier)};DropdownMenu(expanded=menu,onDismissRequest={menu=false}){DropdownMenuItem(text={Text("播放")},enabled=enabled,onClick={menu=false;onPlay()});DropdownMenuItem(text={Text("下载")},enabled=enabled,onClick={menu=false;onDownload()})}}
   }
   if(searchStyle){
+    // Render text and a fixed-size placeholder before resolving the artwork.
+    var showCover by remember(song.key){ mutableStateOf(false) }
+    LaunchedEffect(song.key){ withFrameNanos { }; showCover=true }
     Column { Box {
     MusicSearchResultRow(song.title,listOf(song.artist,musicPlatforms[song.platform].orEmpty()).filter{it.isNotBlank()}.joinToString(" · "),
       favorite,onFavorite=if(selectionMode)null else onFavorite,onClick=onPlay,onLongClick=onLongClick?:{menu=true},onMore={menu=true},
-      artwork={MusicCover(song.cover,Modifier.fillMaxSize(),song.title)},enabled=enabled,selected=isSelected,showMore=false)
-    DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+      artwork={if(showCover) MusicCover(song.cover,Modifier.fillMaxSize(),song.title)},enabled=enabled,selected=isSelected,showMore=false)
+    if(menu) DropdownMenu(expanded=true,onDismissRequest={menu=false}) {
       DropdownMenuItem(text={Text("播放")},enabled=enabled,onClick={menu=false;onPlay()})
       DropdownMenuItem(text={Text("下载")},enabled=enabled,onClick={menu=false;onDownload()})
       DropdownMenuItem(text={Text(if(favorite)"取消收藏" else "收藏")},enabled=enabled,onClick={menu=false;onFavorite()})

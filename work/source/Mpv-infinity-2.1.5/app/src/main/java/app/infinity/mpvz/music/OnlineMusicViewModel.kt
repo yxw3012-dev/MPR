@@ -43,11 +43,22 @@ class OnlineMusicViewModel(application:Application):AndroidViewModel(application
     val p=if(more&&q==currentQuery)page+1 else 1;currentQuery=q
     val selectedPlatform=visibleMusicSearchPlatform(platform.value)
     if(selectedPlatform!=platform.value)platform.value=selectedPlatform
+    if(p==1){results.value=emptyList();hasMore.value=false}
     loading.value=true;searchPending.value=false
     request=viewModelScope.launch {try{
-      val result=repo.search(q,selectedPlatform,p)
+      val result=repo.searchPage(q,selectedPlatform,p,false,null) { snapshot ->
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+          if(generation==requestGeneration && loading.value && platform.value==selectedPlatform &&
+             snapshot.size>results.value.size) results.value=snapshot
+        }
+      }
       if(generation!=requestGeneration)return@launch
-      results.value=if(p==1)result.songs else (results.value+result.songs).distinctBy{it.key};page=p;hasMore.value=result.hasMore
+      val previous=results.value
+      val merged=if(p==1) result.songs else withContext(Dispatchers.Default) {
+        (previous+result.songs).distinctBy{it.key}
+      }
+      if(generation!=requestGeneration || platform.value!=selectedPlatform)return@launch
+      results.value=merged;page=p;hasMore.value=result.hasMore
     }catch(e:CancellationException){throw e}catch(e:Exception){
       if(generation==requestGeneration){hasMore.value=false;searchError.value=OnlineMusicRepository.safeMessage(e);message.value=searchError.value}
     }finally{if(generation==requestGeneration)loading.value=false}}
