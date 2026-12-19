@@ -60,10 +60,11 @@ private fun SourcePicker(ui: OriginalUi, choose: (String)->Unit,
                          brand: @Composable (String,Modifier)->Unit) {
     var opened by remember(ui.generation) { mutableStateOf(false) }
     val reduce = AppMotion.shouldReduceMotion()
-    val many = ui.sources.size>1
+    val options = ui.sourceOptions
+    val many = options.size>1
     val active = ui.current.platform
     val compact = ui.chosen!=null
-    val xSpan by animateDpAsState(if(compact) 0.dp else (ui.sources.size-1)*14.dp,
+    val xSpan by animateDpAsState(if(compact) 0.dp else (options.size-1)*14.dp,
         tween(if(reduce) 0 else 190),label="source-width")
     Box {
         Row(Modifier.height(48.dp).widthIn(min=48.dp).clip(RoundedCornerShape(12.dp))
@@ -71,7 +72,7 @@ private fun SourcePicker(ui: OriginalUi, choose: (String)->Unit,
             .clickable(enabled=many,role=Role.Button,onClickLabel="选择来源"){opened=true},
             verticalAlignment=Alignment.CenterVertically) {
             Box(Modifier.width(22.dp+xSpan).height(22.dp)) {
-                ui.sources.forEachIndexed { i,s -> key(s.platform) {
+                options.forEachIndexed { i,option -> val s=option.song; key(s.platform) {
                     val on = active==s.platform
                     val alpha by animateFloatAsState(if(compact && !on) 0f else 1f,
                         tween(if(reduce) 0 else 155),label="source-alpha")
@@ -88,8 +89,16 @@ private fun SourcePicker(ui: OriginalUi, choose: (String)->Unit,
             }
         }
         DropdownMenu(expanded=opened && many,onDismissRequest={opened=false}) {
-            ui.sources.forEach { s ->
-                DropdownMenuItem(text={Text(musicPlatforms.getValue(s.platform))},
+            options.forEach { option ->
+                val s=option.song
+                DropdownMenuItem(text={
+                    Column {
+                        Text(musicPlatforms.getValue(s.platform))
+                        if(option.availability!=OriginalAvailability.PLAYABLE)
+                            Text(option.availability.label,style=MaterialTheme.typography.bodySmall,
+                                color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
                     leadingIcon={brand(s.platform,Modifier.size(22.dp))},
                     trailingIcon={if(s.platform==active) Icon(Icons.RoundedFilled.Check,"当前来源",Modifier.size(18.dp))},
                     onClick={opened=false;choose(s.platform)})
@@ -105,6 +114,7 @@ internal fun OriginalCard(
     brand: @Composable (String,Modifier)->Unit = { id,m -> PlatformMark(id,m) }
 ) {
     val song=ui.current
+    val canPlay=enabled && ui.canPlayCurrent
     val dark=Color(0xFF141416)
     val gold=Color(0xFFFFDF91)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp)
@@ -117,7 +127,7 @@ internal fun OriginalCard(
             key(url) { MusicCover(url,Modifier.width(imageWidth).fillMaxHeight(),null) }
             Box(Modifier.width(imageWidth).fillMaxHeight().background(
                 Brush.horizontalGradient(0f to Color.Transparent,.55f to dark.copy(alpha=.06f),1f to dark)))
-            Box(Modifier.matchParentSize().clickable(enabled=enabled,role=Role.Button,
+            Box(Modifier.matchParentSize().clickable(enabled=canPlay,role=Role.Button,
                 onClickLabel="播放原唱",onClick=onPlay))
         }
         Row(Modifier.fillMaxWidth().heightIn(min=136.dp).padding(
@@ -130,6 +140,8 @@ internal fun OriginalCard(
                     fontSize=if(compact) 17.sp else 20.sp,lineHeight=24.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Text(song.artist,style=MaterialTheme.typography.bodyMedium,color=Color(0xFFD1D1D3),
                     maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(!ui.canPlayCurrent)Text(ui.selectedSource.availability.label,
+                    color=Color(0xFFD1D1D3),fontSize=11.sp,lineHeight=15.sp)
                 SourcePicker(ui,onChoose,brand)
             }
             val heart: @Composable ()->Unit = {
@@ -140,9 +152,9 @@ internal fun OriginalCard(
                 }
             }
             val play: @Composable ()->Unit = {
-                IconButton(enabled=enabled,onClick=onPlay) {
+                IconButton(enabled=canPlay,onClick=onPlay) {
                     Canvas(Modifier.size(36.dp).semantics { contentDescription="播放"+song.title }) {
-                        drawCircle(Color.White)
+                        drawCircle(if(canPlay) Color.White else Color(0xFF66666A))
                         val u=size.width
                         drawPath(Path().apply {
                             moveTo(.40f*u,.30f*u);lineTo(.72f*u,.50f*u);lineTo(.40f*u,.70f*u);close()

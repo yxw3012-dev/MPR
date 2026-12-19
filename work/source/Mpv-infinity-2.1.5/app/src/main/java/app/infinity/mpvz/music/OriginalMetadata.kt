@@ -29,10 +29,12 @@ internal class OriginalMetadata(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private data class Track(
-        val evidence: OTrack, val raw: JsonObject, val available: Boolean,
+        val evidence: OTrack, val raw: JsonObject, val availability: OriginalAvailability,
         val portrait: String = "",
     )
-    private data class WySearch(val refs: List<ORef>, val originals: List<Track>)
+    private data class WySearch(val refs: List<ORef>, val originals: List<Track>,
+        val relatedOfficialOrigins: List<OTrack>, val directComplete: Boolean)
+    private data class HintPage(val rows: List<OHint>, val directComplete: Boolean)
 
     companion object {
         private val permits = Semaphore(2)
@@ -52,11 +54,9 @@ internal class OriginalMetadata(
     private fun jsonObject(e: JsonElement) = e as? JsonObject
     private fun norm(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC)
         .filterNot(Char::isWhitespace).lowercase(Locale.ROOT)
-    private fun names(a: JsonArray?): String {
-        if (a.isNullOrEmpty()) return ""
-        val pieces = a.map { str(it as? JsonObject, "name") }
-        return if (pieces.any(String::isEmpty)) "" else pieces.joinToString("/")
-    }
+    private fun members(a: JsonArray?): List<String> =
+        a.orEmpty().map { str(it as? JsonObject, "name") }.takeUnless { it.any(String::isEmpty) }.orEmpty()
+    private fun names(a: JsonArray?): String = members(a).joinToString("/")
     private fun interval(seconds: Double): String {
         val t=seconds.toInt()
         return "%d:%02d".format(Locale.ROOT,t/60,t%60)
@@ -104,7 +104,8 @@ internal class OriginalMetadata(
         val id = str(song, "id").takeIf(idFormat::matches) ?: return null
         val title = str(song,"name")
         val artists = arr(song,"ar") ?: arr(song,"artists")
-        val singer = names(artists)
+        val billing = members(artists)
+        val singer = billing.joinToString("/")
         val album = obj(song, "al") ?: obj(song,"album")
         val sec = (str(song, "dt").ifEmpty { str(song, "duration") }.toDoubleOrNull() ?: return null) / 1000
         if (title.isEmpty() || singer.isEmpty() || sec !in 0.001..86400.0) return null
@@ -134,10 +135,16 @@ internal class OriginalMetadata(
                 put("qualitys",types);put("_qualitys",sizes)
             })
         }
-        // Even a geographically unavailable recording may establish authorship; don't offer it.
-        val allowed = str(privilege,"st").toIntOrNull()?.let { it >= 0 } == true &&
-            str(privilege,"pl").toLongOrNull()?.let { it > 0 } == true
-        return Track(OTrack(id,title,singer,albumName,sec,role),raw,allowed)
+        // A restriction in anonymous metadata is not proof about the signed-in app account.
+        // Keep the verified ID, but do not expose playback without a positive qualifying result.
+        val st = str(privilege,"st").toIntOrNull()
+        val pl = str(privilege,"pl").toLongOrNull()
+        val availability = when {
+            st != null && st < 0 || pl != null && pl <= 0L -> OriginalAvailability.UNAVAILABLE
+            st != null && pl != null -> OriginalAvailability.PLAYABLE
+            else -> OriginalAvailability.UNVERIFIED
+        }
+        return Track(OTrack(id,title,singer,albumName,sec,role,billing),raw,availability)
     }
 
     private suspend fun searchWy(title: String): WySearch {
@@ -145,6 +152,9 @@ internal class OriginalMetadata(
         val result = obj(root,"result") ?: schema()
         val songs = arr(result,"songs") ?: if (str(result,"songCount")=="0") JsonArray(emptyList()) else schema()
         val refs = mutableListOf<ORef>(); val originals = mutableListOf<Track>()
+        val related = mutableListOf<OTrack>()
+        var directComplete = str(result,"songCount").toIntOrNull()?.takeIf { it >= 0 }
+            ?.let { songs.size == minOf(it,20) } == true
         songs.take(20).forEach { entry ->
             val song = jsonObject(entry) ?: schema()
             val r = obj(song,"originSongSimpleData")
@@ -153,11 +163,19 @@ internal class OriginalMetadata(
                 if (!idFormat.matches(id) || artist.isBlank()) schema() // incomplete ambiguity is not confirmation
                 refs += ORef(id,artist,str(obj(r,"albumMeta"),"name"))
             }
-            if (str(song,"originCoverType") == "1" && norm(str(song,"name")) == norm(title)) {
-                wyTrack(song,"original",obj(song,"privilege"))?.let(originals::add)
+            if (str(song,"originCoverType") == "1") {
+                val name=str(song,"name")
+                val exact=norm(name)==norm(title)
+                val adjacent=OriginalRules.relatedTitle(name,title)
+                if(exact || adjacent) {
+                    val track=wyTrack(song,"original",obj(song,"privilege"))
+                    if(track==null) directComplete=false
+                    else if(exact) originals+=track
+                    else related+=track.evidence
+                }
             }
         }
-        return WySearch(refs,originals)
+        return WySearch(refs,originals,related,directComplete)
     }
 
     private suspend fun detailWy(refs: List<ORef>, title: String): List<Track> {
@@ -176,15 +194,17 @@ internal class OriginalMetadata(
                      (r.album.isEmpty() || norm(r.album)==norm(t.evidence.album)) } }
     }
 
-    private suspend fun hints(key: String): List<OHint> {
+    private suspend fun hints(key: String): HintPage {
         val root = data(get(QQ_SEARCH,"format" to "json","key" to key),0)
         val group = obj(obj(root,"data"),"song") ?: schema()
-        val rows = arr(group,"itemlist") ?: if (str(group,"count")=="0") JsonArray(emptyList()) else schema()
-        return rows.mapNotNull(::jsonObject).mapNotNull { s ->
+        val count = str(group,"count").toIntOrNull()
+        val rows = arr(group,"itemlist") ?: if (count==0) JsonArray(emptyList()) else schema()
+        val hints = rows.mapNotNull(::jsonObject).mapNotNull { s ->
             val id=str(s,"mid"); val title=str(s,"name"); val artist=str(s,"singer")
             if (!midFormat.matches(id) || title.isEmpty() || artist.isEmpty()) null
             else OHint(id,title,artist)
         }
+        return HintPage(hints,count==rows.size && hints.size==rows.size)
     }
 
     private fun qqTrack(s: JsonObject, expectedTitle: String): Track? {
@@ -194,7 +214,8 @@ internal class OriginalMetadata(
         // Keep alternate versions as evidence for a graph edge but never clean their suffix off.
         // If the two title fields disagree, do not let a sanitised short field qualify as original.
         val effective=if(norm(title)==norm(expectedTitle) && norm(name)!=norm(expectedTitle)) name else title
-        val artist=names(arr(s,"singer"))
+        val billing=members(arr(s,"singer"))
+        val artist=billing.joinToString("/")
         val album=obj(s,"album"); val albumName=str(album,"name"); val albumMid=str(album,"mid")
         val seconds=str(s,"interval").toDoubleOrNull() ?: return null
         if (artist.isBlank() || seconds !in 0.001..86400.0) return null
@@ -222,15 +243,18 @@ internal class OriginalMetadata(
             }})
             put("typeUrl",buildJsonObject {})
         }
-        // Do not display a catalog match known unavailable or missing native playback identifiers.
-        val pay=obj(s,"pay")
-        val paid=str(pay,"pay_play").toIntOrNull()
-        val allowed=sid!=null && sid>0 && midFormat.matches(media) &&
-            str(s,"status")=="0" && paid==0
+        // An album, file size or visible search row does not grant playback.
+        val paid=str(obj(s,"pay"),"pay_play").toIntOrNull()
+        val status=str(s,"status").toIntOrNull()
+        val availability=when {
+            status != null && status != 0 || paid != null && paid != 0 -> OriginalAvailability.UNAVAILABLE
+            sid != null && sid > 0 && midFormat.matches(media) && status == 0 && paid == 0 -> OriginalAvailability.PLAYABLE
+            else -> OriginalAvailability.UNVERIFIED
+        }
         val artistMid=str(arr(s,"singer")?.singleOrNull() as? JsonObject,"mid")
         val portrait=if(midFormat.matches(artistMid))
             "https://y.gtimg.cn/music/photo_new/T001R500x500M000${artistMid}.jpg" else ""
-        return Track(OTrack(id,effective,artist,albumName,seconds),raw,allowed,portrait)
+        return Track(OTrack(id,effective,artist,albumName,seconds,billedArtists=billing),raw,availability,portrait)
     }
 
     private suspend fun rpc(ids: List<String>, versions: Boolean): Map<String,JsonObject> = coroutineScope {
@@ -287,14 +311,15 @@ internal class OriginalMetadata(
         val title=query.trim().takeIf{it.isNotEmpty() && it.length<=200} ?: return@coroutineScope null
         if(platform !in setOf("all","wy","tx")) return@coroutineScope null
         val wyTask=async {searchWy(title)}
-        val primary=hints(title)
+        val primaryPage=hints(title)
+        val primary=primaryPage.rows
         val wy=wyTask.await()
         val artists=wy.refs.distinctBy{norm(it.artist)}.map{it.artist}
         if(artists.size>1) return@coroutineScope null
         if(wy.refs.size==1 && primary.firstOrNull()?.let{norm(it.title)==norm(title) && norm(it.artist)!=norm(wy.refs[0].artist)}==true)
             return@coroutineScope null
         val detail=async {detailWy(wy.refs,title)}
-        val secondary=artists.singleOrNull()?.let { hints("$title $it").filter{h->norm(h.title)==norm(title)} }.orEmpty()
+        val secondary=artists.singleOrNull()?.let { hints("$title $it").rows.filter{h->norm(h.title)==norm(title)} }.orEmpty()
         val seed=(primary.filter{norm(it.title)==norm(title)}+secondary).map{it.id}.distinct()
         if(seed.isEmpty()) return@coroutineScope null
         if(seed.size>15) throw IOException("Original metadata: candidate budget exceeded")
@@ -303,16 +328,30 @@ internal class OriginalMetadata(
         val qq=detailQq(first,title).associateByTo(linkedMapOf()) {it.evidence.id}
         val wyList=(detail.await()+wy.originals)
         fun evidence(graph: List<OEdge> = emptyList())=OriginalEvidence(title,wy.refs,
-            wyList.map{it.evidence},qq.values.map{it.evidence},primary,secondary,graph)
+            wyList.map{it.evidence},qq.values.map{it.evidence},primary,secondary,graph,
+            ODirectCatalog(wy.directComplete && primaryPage.directComplete && qq.keys.containsAll(seed),
+                wy.relatedOfficialOrigins))
         fun result(d: ODecision): OriginalMatch? {
-            val rows = buildList {
-                if(platform!="tx" && d.wyId!=null) wyList.firstOrNull{it.evidence.id==d.wyId && it.available}
-                    ?.let {normalize("wy",it.raw)}?.let(::add)
-                if(platform!="wy") qq[d.qqId]?.takeIf{it.available}?.let{normalize("tx",it.raw)}?.let(::add)
+            val verified = buildList<OriginalSource> {
+                fun addTrack(provider: String, track: Track) {
+                    normalize(provider, track.raw)?.takeIf { it.kind == "song" && it.id == track.evidence.id }
+                        ?.let { add(OriginalSource(it, track.availability)) }
+                }
+                if(platform!="tx" && d.wyId!=null) {
+                    val candidates = wyList.filter { it.evidence.id == d.wyId }
+                    // Do not turn a denial into a grant by choosing the other anonymous response.
+                    val track = candidates.firstOrNull { it.availability == OriginalAvailability.UNAVAILABLE }
+                        ?: candidates.firstOrNull { it.availability == OriginalAvailability.PLAYABLE }
+                        ?: candidates.firstOrNull()
+                    if (track != null) addTrack("wy", track)
+                }
+                if(platform!="wy") qq[d.qqId]?.let { addTrack("tx", it) }
             }
             val qqRecording = qq[d.qqId]
             val recording = qqRecording?.evidence?.let { OriginalRecording(it.title, it.artist) }
-            return OriginalMatch(rows, qqRecording?.portrait.orEmpty(), recording)
+            val playable = verified.filter { it.availability == OriginalAvailability.PLAYABLE }.map { it.song }
+            return OriginalMatch(playable, qqRecording?.portrait.orEmpty(), recording,
+                verified.filter { it.availability != OriginalAvailability.PLAYABLE })
         }
         OriginalRules.primary(evidence())?.let {return@coroutineScope result(it)}
         // Only pay for other exact-title candidates if the strict primary check did not decide.
@@ -321,6 +360,7 @@ internal class OriginalMetadata(
             detailQq(seed.filterNot { it in first },title).forEach { qq[it.evidence.id]=it }
             OriginalRules.primary(evidence())?.let {return@coroutineScope result(it)}
         }
+        OriginalRules.directOriginal(evidence())?.let {return@coroutineScope result(it)}
         val forward=if(allowVersionRelations) edges(seed) else emptyList()
         // Only a tag-11 target absent from the seed needs its own reverse edge and full detail.
         val extra=forward.filter{it.tag==11 && it.to !in seed}.map{it.to}.distinct()

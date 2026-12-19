@@ -4,17 +4,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.flow.first
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -81,6 +88,40 @@ internal fun visibleSearchPlatform(platform:String):String =
 
 internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv";else->"song"}
 
+// Only ordinary search content has the 24 dp gutter. The OriginalCard already owns its 16 dp inset.
+private val ConnectedSearchRowInset = 24.dp
+private fun Modifier.connectedSearchRowWidth() = fillMaxWidth().padding(horizontal=ConnectedSearchRowInset)
+private fun LazyListScope.connectedSearchInsetItem(key:Any?=null,content:@Composable ()->Unit) {
+  item(key=key){Box(Modifier.connectedSearchRowWidth()){content()}}
+}
+
+// The bundled QQ artwork is opaque. Its 96px source includes a white app tile;
+// follow the yellow disc and the note tip without recoloring or redrawing the logo.
+private val QqOriginalBadgeShape=GenericShape { size,_ ->
+  fun x(px:Float)=size.width*px/96f
+  fun y(px:Float)=size.height*px/96f
+  val disc=Path().apply { addOval(Rect(x(10f),y(10.7f),x(86f),y(86f))) }
+  val tip=Path().apply {
+    moveTo(x(57f),y(15f))
+    quadraticTo(x(64.8f),y(13f),x(69.2f),y(10f))
+    quadraticTo(x(69.9f),y(14.6f),x(70.3f),y(17.9f))
+    lineTo(x(65.3f),y(20.1f))
+    close()
+  }
+  addPath(Path.combine(PathOperation.Union,disc,tip))
+}
+
+@Composable private fun OriginalSourceBadge(platform:Int,modifier:Modifier) {
+  val asset=when(platform){0->R.drawable.ms_wy;1->R.drawable.ms_qq;2->R.drawable.ms_kg;else->return}
+  val qq=platform==1
+  MusicAsset(asset,modifier.graphicsLayer {
+    shape=if(qq)QqOriginalBadgeShape else CircleShape
+    clip=true
+    // The cropped artwork occupies about four fifths of the QQ bitmap.
+    if(qq){scaleX=1.18f;scaleY=1.18f}
+  })
+}
+
 @Composable private fun ConnectedSearchResults(query:String,type:Int,platform:String,modifier:Modifier,binding:ConnectedOnlineBinding,onQuery:(String)->Unit) {
   val scope=rememberCoroutineScope()
   val snapshot=binding.snapshot
@@ -100,7 +141,7 @@ internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv"
   }}
   val card=candidate?.takeIf{displayed}
   var chosen by remember(candidate?.epoch,key){mutableStateOf<String?>(null)}
-  val ids=remember(candidate){candidate?.ids.orEmpty().toSet()}
+  val ids=remember(candidate){candidate?.selectableIds.orEmpty().toSet()}
   val selected=card?.selected(chosen,snapshot.tracks)
   val queue=remember(card,selected,page.tracks){if(card!=null&&selected!=null)card.playbackQueue(selected,page.tracks) else page.tracks}
   val rows=page.tracks
@@ -109,15 +150,15 @@ internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv"
   LazyColumn(modifier.fillMaxWidth().pointerInput(key){
     try{awaitPointerEventScope{while(true)pointerDown=awaitPointerEvent(PointerEventPass.Initial).changes.any{it.pressed}}}
     finally{pointerDown=false}
-  },state=listState,contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=16.dp)) {
+  },state=listState,contentPadding=PaddingValues(bottom=16.dp)) {
     if(type==0)item(key="original:header",contentType="original"){
       // A zero-height lazy item stops being the top anchor before a late card arrives.
       Box(Modifier.fillMaxWidth().heightIn(min=1.dp)){
         androidx.compose.animation.AnimatedVisibility(visible=card!=null,enter=androidx.compose.animation.expandVertically(expandFrom=Alignment.Top)+androidx.compose.animation.fadeIn(),exit=androidx.compose.animation.ExitTransition.None){
           if(card!=null)binding.backend.SearchOriginalCard(card,chosen,{id->if(id in ids)chosen=id},
-            {id->binding.onSearchChoose?.invoke(id,if(id==selected)queue else card.playbackQueue(id,rows))},
+            {id->if(card.canPlay(id))binding.onSearchChoose?.invoke(id,if(id==selected)queue else card.playbackQueue(id,rows))},
             binding.backend::favorite,snapshot.favorites){p,m->
-            MusicAsset(when(p){0->R.drawable.ms_wy;1->R.drawable.ms_qq;else->R.drawable.ms_kg},m)
+            OriginalSourceBadge(p,m)
           }
         }
       }
@@ -125,35 +166,36 @@ internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv"
     if(type==0||type==3)itemsIndexed(rows,key={_,id->id},contentType={_,_->"track"}){_,id->
       val track=snapshot.tracks[id]?:return@itemsIndexed
       if((track.kind=="mv")!=(type==3))return@itemsIndexed
-      val hidden=card!=null&&id in ids
+      val hidden=card?.hidesRow(id,selected)==true
       val row:@Composable ()->Unit={
         LaunchedEffect(track.id){withFrameNanos{};binding.backend.requestSearchArtwork(track.id)}
         Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
-          Row(Modifier.weight(1f).quietClick{if(!hidden)binding.onSearchChoose?.invoke(id,queue)},verticalAlignment=Alignment.CenterVertically) {
+          Row(Modifier.weight(1f).quietClick{if(!hidden)binding.onSearchChoose?.invoke(id,if(id in queue)queue else rows)},verticalAlignment=Alignment.CenterVertically) {
             MusicCover(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=track.artwork);Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)){MusicTrackTitle(track.title);MusicTrackArtist(track.artist+" · "+platformNames[track.platform]+if(type==3)" · "+musicTime(track.durationMs/1000)else "")}
           }
           FavoriteButton(id in snapshot.favorites,id,visualScale=.8f){if(!hidden)binding.backend.favorite(id)}
         }
       }
-      if(type==0)FavoriteCollapsingRow(hidden,showDivider=false){row()} else row()
+      if(type==0)FavoriteCollapsingRow(hidden,modifier=Modifier.padding(horizontal=ConnectedSearchRowInset),showDivider=false){row()}
+      else Box(Modifier.connectedSearchRowWidth()){row()}
     } else itemsIndexed(entities,key={_,id->id},contentType={_,_->"entity"}){_,id->
       val entity=snapshot.entities[id]?:return@itemsIndexed
-      Row(Modifier.fillMaxWidth().height(59.dp).quietClick{binding.onSearchEntity?.invoke(entity)},verticalAlignment=Alignment.CenterVertically){
+      Row(Modifier.connectedSearchRowWidth().height(59.dp).quietClick{binding.onSearchEntity?.invoke(entity)},verticalAlignment=Alignment.CenterVertically){
         if(type==1)MusicAsset(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=entity.artwork) else MusicCover(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=entity.artwork);Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)){MusicTrackTitle(entity.name);MusicTrackArtist(platformNames[entity.platform])};MusicAsset(R.drawable.ms_chevron_black,Modifier.size(20.dp))
       }
     }
-    if(page.loading)item{MusicLabel("加载中…",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
-    else if(page.error!=null)item{QuietTextButton({scope.launch{binding.backend.search(query,key.platform,page.completedPages>0,key.type)}}){MusicLabel("加载失败，点击重试",size=13,line=20,color=MusicVisual.secondary)}}
-    else if(page.warning!=null)item(key="ordinary:partial"){
+    if(page.loading)connectedSearchInsetItem{MusicLabel("加载中…",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
+    else if(page.error!=null)connectedSearchInsetItem{QuietTextButton({scope.launch{binding.backend.search(query,key.platform,page.completedPages>0,key.type)}}){MusicLabel("加载失败，点击重试",size=13,line=20,color=MusicVisual.secondary)}}
+    else if(page.warning!=null)connectedSearchInsetItem(key="ordinary:partial"){
       QuietTextButton({scope.launch{binding.backend.search(query,key.platform,contentType=key.type)}}){
         MusicLabel(if(rows.isEmpty()&&entities.isEmpty())"部分平台未返回结果，点击重试" else "部分平台暂不可用，点击重试",
           size=13,line=20,color=MusicVisual.secondary)
       }
     }
-    else if(card==null&&((type==0||type==3)&&rows.isEmpty()||type in 1..2&&entities.isEmpty()))item{MusicLabel("暂无相关内容",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
-    if(originalNotice!=null)item(key="original:status") {
+    else if(card==null&&((type==0||type==3)&&rows.isEmpty()||type in 1..2&&entities.isEmpty()))connectedSearchInsetItem{MusicLabel("暂无相关内容",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
+    if(originalNotice!=null)connectedSearchInsetItem(key="original:status") {
       val message=when(originalNotice.reason){
         OnlineOriginalReason.NOT_VERIFIED->"这次没有确认原唱"
         OnlineOriginalReason.NO_AVAILABLE_SOURCE->"已确认原唱：${originalNotice.artist}《${originalNotice.title}》，暂无已核实的播放来源"
@@ -163,6 +205,6 @@ internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv"
       }
       MusicLabel(message,Modifier.padding(top=8.dp,bottom=8.dp),size=13,line=20,color=MusicVisual.secondary)
     }
-    if(page.more&&!page.loading&&page.error==null)item{Box(Modifier.fillMaxWidth().height(48.dp).quietClick{scope.launch{binding.backend.search(query,key.platform,true,key.type)}},contentAlignment=Alignment.Center){MusicLabel("加载更多",size=13,line=20,color=MusicVisual.secondary)}}
+    if(page.more&&!page.loading&&page.error==null)connectedSearchInsetItem{Box(Modifier.fillMaxWidth().height(48.dp).quietClick{scope.launch{binding.backend.search(query,key.platform,true,key.type)}},contentAlignment=Alignment.Center){MusicLabel("加载更多",size=13,line=20,color=MusicVisual.secondary)}}
   }
 }

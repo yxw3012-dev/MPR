@@ -14,6 +14,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.TransactionTooLargeException
 import android.widget.Toast
 import java.nio.charset.StandardCharsets
@@ -70,6 +71,20 @@ object SafeClipboard {
         throw error
       }
     }
+  }
+
+  /** For structured data: one complete clipboard write, without a truncated retry. */
+  internal fun copyCompletePlainText(context: Context, label: String, text: String, sensitive: Boolean) {
+    require(text.toByteArray(StandardCharsets.UTF_8).size <= MAX_CLIPBOARD_BYTES)
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: error("Clipboard service unavailable")
+    val clip = ClipData.newPlainText(label, text)
+    if (sensitive) {
+      clip.description.extras = PersistableBundle().apply {
+        // The documented key also works on devices built before the API 33 constant.
+        putBoolean("android.content.extra.IS_SENSITIVE", true)
+      }
+    }
+    clipboard.setPrimaryClip(clip)
   }
 
   fun truncateUtf8(

@@ -1,0 +1,366 @@
+name: MPR P167 original diagnostics ARM64 build
+
+on:
+  push:
+    branches: [build/mpr-p167-original-diagnostics-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: ${{ github.repository == 'yxw3012-dev/MPR' && github.event.repository.private == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      ANDROID_PROJECT: work/source/Mpv-infinity-2.1.5
+      P165_NATIVE_REFERENCE: 46abbee5362e45000d8109e4d02a2059efbd4576
+      P166_BASE: 0890dbb39d0aac78bd562ef878b54dd5aaf971fd
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.6.0'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0'
+
+      - name: Verify exact checkout, preserved lyrics, and prebuilt compatibility
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$P165_NATIVE_REFERENCE" HEAD
+          git merge-base --is-ancestor "$P166_BASE" HEAD
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, subprocess
+
+          root = os.environ["ANDROID_PROJECT"]
+          base = os.environ["P165_NATIVE_REFERENCE"]
+          app_gradle = root + "/app/build.gradle.kts"
+
+          # P165 verified the P163 prebuilts. Refuse to reuse them after an unreviewed
+          # native, JNI, runtime asset, packaging, or dependency change.
+          subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], check=True)
+          changed = subprocess.check_output([
+              "git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD",
+              "--", ".gitmodules", root
+          ]).split(b"\0")
+          blocked = []
+          for raw in filter(None, changed):
+              file = os.fsdecode(raw)
+              if file == app_gradle:
+                  continue  # Separately require the two exact version-only substitutions.
+              rel = file.removeprefix(root + "/")
+              if rel in ("app/src/test/playback/lab.gradle", "app/src/test/playback/instrumentation.gradle"):
+                  continue  # Standalone test harnesses; not evaluated by the Android build.
+              parts = pathlib.PurePosixPath(rel).parts
+              if (
+                  file == ".gitmodules"
+                  or rel.startswith(("gradle/", "app/libs/", "subtitle-libass/"))
+                  or rel.startswith(("app/src/main/assets/ffmpeg/", "app/src/main/assets/ytdl/"))
+                  or any(x in parts for x in ("cpp", "jni", "jniLibs", "cmake", "ndk", "native"))
+                  or pathlib.PurePosixPath(file).name in (
+                      "AndroidManifest.xml", "CMakeLists.txt", "Android.mk", "Application.mk",
+                      "Cargo.toml", "Cargo.lock", "gradle.properties", "gradlew", "gradlew.bat",
+                      "gradle.lockfile", "libs.versions.toml", ".gitmodules"
+                  )
+                  or file.endswith((
+                      ".so", ".aar", ".jar", ".a", ".c", ".cc", ".cpp", ".cxx",
+                      ".h", ".hpp", ".rs", ".cmake", ".gradle", ".gradle.kts"
+                  ))
+              ):
+                  blocked.append(file)
+          if blocked:
+              raise SystemExit("Native/prebuilt input changed; rebuild or review separately: " + ", ".join(blocked))
+          reference = subprocess.check_output(["git", "show", base + ":" + app_gradle])
+          for old, new in [
+              (b'"mediaSpace") 26000193 else', b'"mediaSpace") 26000195 else'),
+              (b'output.versionName.set("1.65-audio-lyrics-original-search")',
+               b'output.versionName.set("1.67-original-diagnostics")')
+          ]:
+              if reference.count(old) != 1:
+                  raise SystemExit("Unexpected reference version stanza")
+              reference = reference.replace(old, new, 1)
+          if pathlib.Path(app_gradle).read_bytes() != reference:
+              raise SystemExit("App build logic differs beyond the P167 version-only change; review native inputs")
+
+          sdk = pathlib.Path(root, "app/src/main/assets/music/sdk.js").read_bytes()
+          modules = list(re.finditer(rb'^"([^"\r\n]+)":function\(module,exports\)\{', sdk, re.MULTILINE))
+          expected = {
+              b"utils/musicSdk/wy/lyric": (736, "e636d827afc1140a0d0123b55eb8610402b5d23b371a2f6d4119c2d3c9049a3a"),
+              b"utils/musicSdk/tx/lyric": (1338, "b71a02cf14ded0b4b1f02d4007dd49fba6102031e4ffb9126f9230514d877da6"),
+          }
+          for module, pair in expected.items():
+              indices = [i for i, m in enumerate(modules) if m.group(1) == module]
+              if len(indices) != 1 or indices[0] + 1 >= len(modules):
+                  raise SystemExit("Missing or duplicate recovered lyric module: " + module.decode())
+              i = indices[0]
+              block = sdk[modules[i].start():modules[i+1].start()]
+              if (len(block), hashlib.sha256(block).hexdigest()) != pair:
+                  raise SystemExit("Recovered P163 lyric module changed: " + module.decode())
+          print("Original WY/QQ lyric blocks match the verified P163 APK. This does not establish the full P163 source tree.")
+          PY
+          git log -1 --format='Build commit %H; source tree %T'
+
+      - name: Fetch and verify pinned native inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          app="$ANDROID_PROJECT/app"
+          mkdir -p "$RUNNER_TEMP/mpr-prior" "$RUNNER_TEMP/mpr-delivery" "$app/libs"
+          gh release download v1.63.0-p163-apk --repo "$GITHUB_REPOSITORY" \
+            --pattern MPR-P163-audio-lyrics-arm64.apk --dir "$RUNNER_TEMP/mpr-prior"
+          prior="$RUNNER_TEMP/mpr-prior/MPR-P163-audio-lyrics-arm64.apk"
+          echo "17f2adba24a438b61cc326b0f6888563835cd8cba26299a2aa2aa1e10ef9e341  $prior" | sha256sum --check
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --print-certs "$prior" > "$RUNNER_TEMP/mpr-prior/cert.txt"
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: a3ed331934b572bb24da42d720f66187c33ddee8ed78f938e804d7f3e023a4a1' "$RUNNER_TEMP/mpr-prior/cert.txt"
+          upstream=https://raw.githubusercontent.com/ZHINFINITY/Mpv-infinity/v2.1.5/app/libs
+          curl --fail --location --retry 3 "$upstream/mpvlib.aar" --output "$app/libs/mpvlib.aar"
+          curl --fail --location --retry 3 "$upstream/quickjs-kt-android-1.0.5-nuvio.aar" --output "$app/libs/quickjs-kt-android-1.0.5-nuvio.aar"
+          (cd "$app"; sha256sum --check <<'CHECKSUMS'
+          ec92e628586ebdc854bee571600ee43e8b41a89801dd539a6064bd4e74fbaa85  libs/mpvlib.aar
+          7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab  libs/quickjs-kt-android-1.0.5-nuvio.aar
+          CHECKSUMS
+          )
+
+          # The released APK supplies only the six verified native outputs and
+          # non-source runtime support assets, never DEX files or assets/music.
+          python3 - "$prior" "$RUNNER_TEMP/mpr-native" "$app/src/main/assets" "$RUNNER_TEMP/mpr-prior/restored-runtime.json" <<'PY'
+          import json, pathlib, sys, zipfile
+
+          apk, native, assets, report = map(pathlib.Path, sys.argv[1:])
+          assets = assets.resolve()
+          restored = []
+          with zipfile.ZipFile(apk) as src:
+              for folder, name in [
+                  ("app", "libytdl.so"), ("app", "libqjs.so"),
+                  ("app", "libffmpeg_exec.so"), ("app", "libffprobe_exec.so"),
+                  ("app", "libpython.so"), ("subtitle", "libmedia3_subtitle_libass.so")
+              ]:
+                  dest = native / folder / "arm64-v8a" / name
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  with dest.open("xb") as out:
+                      out.write(src.read("lib/arm64-v8a/" + name))
+              for item in src.infolist():
+                  if item.is_dir() or not item.filename.startswith(("assets/ffmpeg/", "assets/ytdl/")):
+                      continue
+                  relative = pathlib.PurePosixPath(item.filename).relative_to("assets")
+                  if ".." in relative.parts:
+                      raise SystemExit("Invalid prior runtime path")
+                  dest = assets.joinpath(*relative.parts)
+                  if not dest.resolve().is_relative_to(assets):
+                      raise SystemExit("Prior runtime path escapes assets")
+                  if not dest.exists():
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      with dest.open("xb") as out:
+                          out.write(src.read(item))
+                      restored.append(item.filename)
+          report.write_text(json.dumps(restored), encoding="utf-8")
+          PY
+
+      - name: Run all checked-in offline JavaScript suites
+        run: |
+          set -euo pipefail
+          suite="$ANDROID_PROJECT/app/src/test/js"
+          test -f "$suite/provider-search.test.cjs"
+          test -f "$suite/music-adapters.test.mjs"
+          test -f "$suite/music-lyrics.test.mjs"
+          mapfile -d '' -t tests < <(find "$suite" -type f \( -name '*.test.cjs' -o -name '*.test.mjs' -o -name '*.test.js' \) -print0 | sort -z)
+          js_logs="$RUNNER_TEMP/mpr-delivery/offline-js-tests.tap"
+          node --test --test-reporter=tap "${tests[@]}" | tee "$js_logs"
+          grep -Fxq '# fail 0' "$js_logs"
+          passed="$(sed -nE 's/^# pass ([0-9]+)$/\1/p' "$js_logs" | tail -n 1)"
+          test -n "$passed" && test "$passed" -ge 43
+
+      - name: Run full JVM tests on the MediaSpace variant
+        run: |
+          set -euo pipefail
+          gradle -p "$ANDROID_PROJECT" :app:testStandardMediaSpaceUnitTest \
+            "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-native" -PtargetAbi=arm64-v8a \
+            -PprototypeUnsigned=true -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false \
+            -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
+
+      - name: Require the cold playback regressions in the JVM results
+        run: |
+          set -euo pipefail
+          report="$ANDROID_PROJECT/app/build/test-results/testStandardMediaSpaceUnitTest/TEST-app.infinity.mpvz.music.MusicColdStartByteSmokeTest.xml"
+          python3 - "$report" <<'PY'
+          from pathlib import Path
+          import sys, xml.etree.ElementTree as ET
+
+          report = Path(sys.argv[1])
+          required = {
+              "coldDenialNeverOpensMediaOrInventsAnAuthorizedRoute",
+              "fourthRouteCanDeliverFirstBytesAndRangeWithoutAnyCacheAfterThe502",
+              "graceAppliesOnlyToInstalledSourcesAndRemainsBelowTheRouteBudget",
+          }
+          if not report.is_file():
+              raise SystemExit("Cold playback integration tests did not run in the MediaSpace JVM suite.")
+          root = ET.parse(report).getroot()
+          passed = set()
+          for case in root.iter("testcase"):
+              name = case.get("name", "").removesuffix("()")
+              if name not in required:
+                  continue
+              if case.get("classname") != "app.infinity.mpvz.music.MusicColdStartByteSmokeTest":
+                  raise SystemExit("Cold playback testcase came from an unexpected class: " + name)
+              if any(case.find(kind) is not None for kind in ("skipped", "failure", "error")):
+                  raise SystemExit("Cold playback testcase was not successful: " + name)
+              passed.add(name)
+          if not required.issubset(passed):
+              raise SystemExit("Missing cold playback testcase(s): " + ", ".join(sorted(required - passed)))
+          print("Verified cold playback JVM integration smoke: all three required cases passed.")
+          PY
+
+      - name: Require original matching, source action and bulk diagnostics JVM regressions
+        run: |
+          set -euo pipefail
+          reports="$ANDROID_PROJECT/app/build/test-results/testStandardMediaSpaceUnitTest"
+          python3 - "$reports" <<'PY'
+          from pathlib import Path
+          import sys, xml.etree.ElementTree as ET
+
+          reports = Path(sys.argv[1])
+          required = {
+              "app.infinity.mpvz.music.P165OriginalLookupRegressionTest": {
+                  "exactOriginalSourceKeepsItsIdentityWithoutBecomingPlayable",
+                  "officialOriginalFlagPlusIndependentFullDetailsCanConfirmASeparateRecording",
+                  "bareTitleDoesNotPromoteFollowAndKeepsCompetingOriginalsDistinct",
+              },
+              "app.infinity.mpvz.music.OriginalDirectCatalogTest": {
+                  "unresolvedLinkedAlternateTitleAndMultipleSameBillingOfficialIdsStayAmbiguous",
+                  "matchingCoverAndAcousticAlbumsCannotBecomeAnOriginalByAgreementAlone",
+              },
+              "app.infinity.mpvz.integration.ConnectedOriginalPresentationTest": {
+                  "metadataOnlySourceIsSelectableForExactLocalFavoriteButIsNeverInTheCardPlaybackQueue",
+              },
+              "app.infinity.mpvz.music.MusicDiagnosticBulkExportTest": {
+                  "clipboardIncludesEveryRetainedReportEvenWhenAllAreHiddenByFilters",
+                  "legacyStoredReportsAreRedactedAgainForClipboardAndJsonFile",
+                  "capIsUtf8AndNoPartialClipboardPayloadIsReturned",
+                  "defaultClipboardCapStillAllowsOneCompleteFileExport",
+              },
+          }
+          total = 0
+          for classname, methods in required.items():
+              report = reports / f"TEST-{classname}.xml"
+              if not report.is_file():
+                  raise SystemExit("Required MediaSpace JVM tests did not run: " + classname)
+              root = ET.parse(report).getroot()
+              if root.tag != "testsuite" or root.get("name") != classname:
+                  raise SystemExit("Unexpected JUnit report class: " + classname)
+              passed = set()
+              for case in root.iter("testcase"):
+                  name = case.get("name", "").removesuffix("()")
+                  if name not in methods:
+                      continue
+                  if case.get("classname") != classname:
+                      raise SystemExit(f"Unexpected testcase class in {classname}: {name}")
+                  if name in passed:
+                      raise SystemExit(f"Duplicate MediaSpace JVM testcase: {classname}.{name}")
+                  if any(case.find(kind) is not None for kind in ("skipped", "failure", "error")):
+                      raise SystemExit(f"Required MediaSpace JVM testcase did not pass: {classname}.{name}")
+                  passed.add(name)
+              if methods != passed:
+                  raise SystemExit(f"Missing MediaSpace JVM testcase(s) in {classname}: " + ", ".join(sorted(methods - passed)))
+              total += len(passed)
+          print(f"Verified P167 original matching, source action gating and complete diagnostics export: {total} required JVM cases passed.")
+          PY
+
+      - name: Assemble and validate unsigned P167 ARM64
+        run: |
+          set -euo pipefail
+          gradle -p "$ANDROID_PROJECT" :app:assembleStandardMediaSpace \
+            "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-native" -PtargetAbi=arm64-v8a \
+            -PprototypeUnsigned=true -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          mapfile -d '' -t apks < <(find "$ANDROID_PROJECT/app/build/outputs/apk/standard/mediaSpace" -type f -name '*.apk' -print0)
+          test "${#apks[@]}" -eq 1
+          apk="$RUNNER_TEMP/mpr-delivery/MPR-P167-original-diagnostics-arm64-unsigned.apk"
+          cp "${apks[0]}" "$apk"
+          if "$bt/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo 'Expected unsigned APK; refusing a signed export.' >&2
+            exit 1
+          fi
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/aapt2" dump badging "$apk" > "$RUNNER_TEMP/mpr-delivery/badging.txt"
+          grep -Fq "package: name='app.infinity.mpvz.figmapreview' versionCode='26000195' versionName='1.67-original-diagnostics'" "$RUNNER_TEMP/mpr-delivery/badging.txt"
+          grep -Fxq "native-code: 'arm64-v8a'" "$RUNNER_TEMP/mpr-delivery/badging.txt"
+
+          python3 - "$RUNNER_TEMP/mpr-prior/MPR-P163-audio-lyrics-arm64.apk" "$apk" "$RUNNER_TEMP/mpr-prior/restored-runtime.json" <<'PY'
+          import io, json, pathlib, struct, sys, zipfile
+
+          old_apk, new_apk, restored = map(pathlib.Path, sys.argv[1:])
+          with new_apk.open("rb") as raw:
+              size = raw.seek(0, io.SEEK_END)
+              raw.seek(max(0, size - 65557))
+              tail = raw.read()
+              eocd = tail.rfind(b"PK\x05\x06")
+              if eocd < 0 or eocd + 22 > len(tail):
+                  raise SystemExit("APK ZIP central directory not found")
+              directory = struct.unpack_from("<I", tail, eocd + 16)[0]
+              if directory < 16 or directory > size:
+                  raise SystemExit("APK ZIP has an invalid central directory")
+              raw.seek(directory - 16)
+              if raw.read(16) == b"APK Sig Block 42":
+                  raise SystemExit("Unexpected signing block in unsigned APK")
+
+          with zipfile.ZipFile(old_apk) as old, zipfile.ZipFile(new_apk) as new:
+              names = new.namelist()
+              if len(names) != len(set(names)):
+                  raise SystemExit("APK contains duplicate ZIP entry names")
+              for path in names:
+                  if (
+                      path.upper().startswith("META-INF/") and path.upper().endswith((".RSA", ".DSA", ".EC", ".SF"))
+                      or path.lower().endswith((".keystore", ".jks", ".p12", ".pfx", ".pk8"))
+                      or pathlib.PurePosixPath(path).name in ("local.properties", ".env")
+                  ):
+                      raise SystemExit("Unexpected signature or key container in unsigned APK")
+              prior_libs = {n for n in old.namelist() if n.startswith("lib/arm64-v8a/") and not n.endswith("/")}
+              missing = prior_libs - set(names)
+              if missing:
+                  raise SystemExit("P163 native libraries missing from result: " + ", ".join(sorted(missing)))
+              for name in (
+                  "libytdl.so", "libqjs.so", "libffmpeg_exec.so", "libffprobe_exec.so",
+                  "libpython.so", "libmedia3_subtitle_libass.so"
+              ):
+                  entry = "lib/arm64-v8a/" + name
+                  if old.read(entry) != new.read(entry):
+                      raise SystemExit("Reused native component changed: " + entry)
+              prior_assets = {n for n in old.namelist() if n.startswith(("assets/ffmpeg/", "assets/ytdl/")) and not n.endswith("/")}
+              if not prior_assets.issubset(names):
+                  raise SystemExit("Missing required P163 runtime assets")
+              for entry in json.loads(restored.read_text(encoding="utf-8")):
+                  if old.read(entry) != new.read(entry):
+                      raise SystemExit("Restored runtime asset changed: " + entry)
+              if new.testzip() is not None:
+                  raise SystemExit("APK ZIP CRC verification failed")
+          PY
+          sha256sum "$apk"
+          {
+            echo 'Verified unsigned P167 ARM64'
+            git log -1 --format='Build commit %H; source tree %T'
+            sha256sum "$apk" | cut -d ' ' -f 1
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mpr-p167-original-diagnostics-arm64
+          path: ${{ runner.temp }}/mpr-delivery/MPR-P167-original-diagnostics-arm64-unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

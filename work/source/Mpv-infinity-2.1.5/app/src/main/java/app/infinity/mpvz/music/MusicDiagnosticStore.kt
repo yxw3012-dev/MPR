@@ -3,6 +3,7 @@ package app.infinity.mpvz.music
 
 import java.io.File
 import java.io.IOException
+import java.io.Writer
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +96,17 @@ internal class MusicDiagnosticStore(
     }.sortedByDescending { it.timeMillis }
   }
 
+  /** Take an unfiltered snapshot of the retained on-device reports. */
+  fun copyAll(maxUtf8Bytes: Int = MusicDiagnosticArchive.CLIPBOARD_BYTES): MusicDiagnosticClipboard =
+    MusicDiagnosticArchive.clipboard(read(), maxUtf8Bytes)
+
+  /** The Android picker must supply the writer. Do not open it if nothing is retained. */
+  fun exportAll(openWriter: () -> Writer): Int {
+    val retained = read()
+    if (retained.isNotEmpty()) openWriter().use { MusicDiagnosticArchive.write(retained, it) }
+    return retained.size
+  }
+
   internal suspend fun close() {
     reports.close()
     writer.join()
@@ -104,7 +116,7 @@ internal class MusicDiagnosticStore(
     private const val MAX_REPORT_BYTES = 768L * 1024
     private val codec = Json { ignoreUnknownKeys = true }
     private val printable = Json { prettyPrint = true; encodeDefaults = true }
-    fun export(report: MusicDiagnosticReport): String = printable.encodeToString(report.indexed())
-    fun copy(report: MusicDiagnosticReport): String = codec.encodeToString(report.indexed())
+    fun export(report: MusicDiagnosticReport): String = printable.encodeToString(report.safeForDiagnosticExport())
+    fun copy(report: MusicDiagnosticReport): String = codec.encodeToString(report.safeForDiagnosticExport())
   }
 }

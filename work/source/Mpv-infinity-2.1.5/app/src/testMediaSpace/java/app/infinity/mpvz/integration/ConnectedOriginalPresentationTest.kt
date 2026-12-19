@@ -34,6 +34,22 @@ class ConnectedOriginalPresentationTest {
         assertEquals(listOf(cover, tx, otherOwner, wy, kg), ids)
     }
 
+    @Test fun metadataOnlySourceIsSelectableForExactLocalFavoriteButIsNeverInTheCardPlaybackQueue() {
+        val partial=card.copy(ids=listOf(tx), metadataOnly=mapOf(wy to OnlineOriginalMetadataAccess.UNAVAILABLE))
+        val rows=listOf(cover,wy,otherOwner,tx)
+        assertEquals(setOf(tx,wy),partial.selectableIds.toSet())
+        assertEquals(tx,partial.selected(null,tracks))
+        assertEquals(wy,partial.selected(wy,tracks))
+        assertEquals(tx,partial.selected(otherOwner,tracks))
+        assertTrue(partial.canPlay(tx))
+        assertFalse(partial.canPlay(wy))
+        assertTrue(partial.hidesRow(tx,tx))
+        assertFalse(partial.hidesRow(wy,tx))
+        assertFalse(partial.hidesRow(tx,wy))
+        assertEquals(listOf(tx,cover,otherOwner),partial.playbackQueue(tx,rows))
+        assertEquals(rows,partial.playbackQueue(wy,rows))
+    }
+
     @Test fun waitForFirstRealRowsOrFinishedEmptyPage() {
         assertFalse(card.admittedFor(query, OnlinePageData(loading=true)))
         assertTrue(card.admittedFor(query, OnlinePageData(loading=true, tracks=listOf(cover))))

@@ -398,15 +398,22 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     onPlay:(String)->Unit,onLike:(String)->Unit,favorites:Set<String>,brand:@Composable (Int,Modifier)->Unit){
     val rows=value.ids.mapNotNull{rawSongs[it]}
     if(rows.isEmpty()||rows.size!=value.ids.size)return
+    val metadataOnly=value.metadataOnly.mapNotNull{(id,availability)->
+      rawSongs[id]?.let{song->OriginalSource(song,when(availability){
+        OnlineOriginalMetadataAccess.UNAVAILABLE->OriginalAvailability.UNAVAILABLE
+        OnlineOriginalMetadataAccess.UNVERIFIED->OriginalAvailability.UNVERIFIED
+      })}
+    }
     val ui=OriginalUi(value.epoch,value.request.query,platforms.getOrNull(value.request.platform)?:"all",rows,
-      value.portrait,selected?.takeIf{it in value.ids}?.let{rawSongs[it]?.platform})
-    // Always use the ID captured under the original owner; never re-key stale artwork
-    // or provider payloads to the account that happens to be current when the user taps.
-    val id=value.ids.firstOrNull{rawSongs[it]?.key==ui.current.key}?:return
+      value.portrait,selected?.takeIf{it in value.selectableIds}?.let{rawSongs[it]?.platform},metadataOnly)
+    // Keep the exact owner-scoped ID even for a source that can only be saved locally.
+    val id=value.selectableIds.firstOrNull{rawSongs[it]?.key==ui.current.key}?:return
     fun actionable()=searchContext==value.request&&mutable.value.original?.epoch==value.epoch&&
       value.accountRevision==repo.platformAccountRevision.value&&value.configRevision==repo.sourceConfiguration.value.revision&&visible(id)
-    OriginalCard(ui,id in favorites,true,onPlay={if(actionable())onPlay(id)},onFavorite={if(actionable())onLike(id)},
-      onChoose={code->if(actionable())value.ids.firstOrNull{rawSongs[it]?.platform==code}?.let(onChoose)},
+    OriginalCard(ui,id in favorites,true,
+      onPlay={if(actionable() && value.canPlay(id) && ui.canPlayCurrent)onPlay(id)},
+      onFavorite={if(actionable())onLike(id)},
+      onChoose={code->if(actionable())value.selectableIds.firstOrNull{visible(it)&&rawSongs[it]?.platform==code}?.let(onChoose)},
       brand={code,modifier->brand(platforms.indexOf(code),modifier)})
   }
 
@@ -457,7 +464,14 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
             }
             if(valid.size!=valid.distinctBy{it.platform}.size){notice(OnlineOriginalReason.NOT_VERIFIED);return@launch}
             val ids=stageSearchRows(valid,preferKnown=true)
-            mutable.update{it.copy(original=OnlineOriginalData(key,epoch,ids,match.portrait,account,config),originalNotice=null)}
+            val metadata=originalMetadataOptions(match.metadataOnly,valid,requested)
+            // Stage only metadata in the transient catalog. A heart uses the existing owner-scoped
+            // local favorite path; source selection alone must never invoke a resolver.
+            val metadataIds=stageSearchRows(metadata.map{it.song},preferKnown=true).zip(metadata).associate{(id,entry)->
+              id to if(entry.availability==OriginalAvailability.UNAVAILABLE)OnlineOriginalMetadataAccess.UNAVAILABLE
+                else OnlineOriginalMetadataAccess.UNVERIFIED
+            }
+            mutable.update{it.copy(original=OnlineOriginalData(key,epoch,ids,match.portrait,account,config,metadataIds),originalNotice=null)}
           }catch(e:CancellationException){throw e}
            catch(_:Exception){notice(OnlineOriginalReason.TEMPORARILY_UNAVAILABLE)}
         }

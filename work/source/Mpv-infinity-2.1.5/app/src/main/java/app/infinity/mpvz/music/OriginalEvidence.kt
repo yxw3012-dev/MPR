@@ -10,14 +10,19 @@ internal data class ORef(val id: String, val artist: String, val album: String)
 internal data class OTrack(
     val id: String, val title: String, val artist: String, val album: String,
     val seconds: Double, val role: String = "",
+    // Ordered display strings are separate from the full billing taken from native singer arrays.
+    val billedArtists: List<String> = emptyList(),
 )
 internal data class OHint(val id: String, val title: String, val artist: String)
 internal data class OEdge(val from: String, val to: String, val tag: Int)
+/** Complete means the bounded, requested candidate pages/batches were inspectable, not the entire catalog. */
+internal data class ODirectCatalog(val complete: Boolean, val relatedOfficialOrigins: List<OTrack> = emptyList())
 internal data class OriginalEvidence(
     val title: String,
     val refs: List<ORef> = emptyList(), val wy: List<OTrack> = emptyList(),
     val qq: List<OTrack> = emptyList(), val primary: List<OHint> = emptyList(),
     val secondary: List<OHint> = emptyList(), val edges: List<OEdge> = emptyList(),
+    val directCatalog: ODirectCatalog? = null,
 )
 
 /** A null wyId deliberately means that the QQ performance is not safe to merge across sources. */
@@ -35,6 +40,40 @@ internal object OriginalRules {
     private fun OTrack.complete() = id.isNotBlank() && artist.isNotBlank() && title.isNotBlank() &&
         album.isNotBlank() && seconds.isFinite() && seconds > 0 && !isVariant(album)
     private fun recordedTitle(t: String, requested: String) = key(t) == key(requested) && !isVariant(t)
+    /** A suffix can warn of another official work; it never acts as positive title equivalence. */
+    internal fun relatedTitle(t: String, requested: String): Boolean {
+        val exact = key(requested)
+        val form = key(t)
+        if (exact.isBlank() || !form.startsWith(exact) || form == exact) return false
+        val suffix = form.removePrefix(exact)
+        return (suffix.startsWith("(") && suffix.endsWith(")")) ||
+            (suffix.startsWith("[") && suffix.endsWith("]")) ||
+            (suffix.startsWith("-") && isVariant(suffix))
+    }
+    private val versionLabel = Regex(
+        """(?:现场|演唱会|伴奏|重制|重录|重生版|翻唱|纯音乐|dj版|不插电|清唱|cover|acoustic|unplugged|piano|orchestral|demo|radioedit|spedup|slowed|live|remix|remaster(?:ed)?|instrumental|karaoke)(?:版|version|edit|ver\.?)?""",
+        RegexOption.IGNORE_CASE,
+    )
+    /** A declared suffix marks a non-original edition in this *new* proof channel only. */
+    private val versionTail=Regex("""(?:\(([^()]*)\)|\[([^\[\]]*)\]|-([^-]+))$""")
+    private fun declaredEdition(value:String):Boolean = versionTail.find(key(value))?.groupValues
+        ?.drop(1)?.firstOrNull(String::isNotBlank)?.let(versionLabel::matches) == true
+
+    private fun markedAlternate(t:String, requested:String):Boolean {
+        val exact=key(requested)
+        val form=key(t)
+        if (exact.isBlank() || !form.startsWith(exact)) return false
+        val suffix=form.removePrefix(exact)
+        val label=when {
+            suffix.startsWith("(") && suffix.endsWith(")") -> suffix.substring(1,suffix.length-1)
+            suffix.startsWith("[") && suffix.endsWith("]") -> suffix.substring(1,suffix.length-1)
+            suffix.startsWith("-") -> suffix.drop(1)
+            else -> return false
+        }
+        return versionLabel.matches(label)
+    }
+    private fun OTrack.billing(): Set<String>? = billedArtists.map(::key)
+        .takeIf { it.isNotEmpty() && it.none(String::isBlank) }?.toSet()
     private fun sameAlbum(a: String, b: String) = a.isNotBlank() && b.isNotBlank() && albumKey(a) == albumKey(b)
     private fun OTrack.corroboratedBy(refs: List<ORef>) = role == "ref" && refs.any {
         it.id == id && key(it.artist) == key(artist) && (it.album.isBlank() || sameAlbum(it.album, album))
@@ -73,6 +112,34 @@ internal object OriginalRules {
             matches
         }
         fun mainMatch(): ODecision? = mainPairs.singleOrNull()?.let { ODecision(it.first, it.second, "cross_detail") }
+        val directRows get() = e.wy.filter { it.role == "original" && recordedTitle(it.title, e.title) }
+        fun officialOriginsConflict(): Boolean = refs.isEmpty() && e.directCatalog != null &&
+            (directRows + e.directCatalog.relatedOfficialOrigins).mapNotNull { it.billing() }.distinct().size > 1
+
+        fun directMatch(): ODecision? {
+            val coverage = e.directCatalog?.takeIf { it.complete } ?: return null
+            if (refs.isNotEmpty() || officialOriginsConflict() ||
+                directRows.map { it.id }.distinct().singleOrNull() == null) return null
+            val artist = directRows.map { it.billing() }.distinct().singleOrNull() ?: return null
+            if (declaredEdition(e.title) || directRows.any { !it.complete() || declaredEdition(it.album) } ||
+                coverage.relatedOfficialOrigins.any { it.billing() != artist }) return null
+            val hints = e.primary.filter { key(it.title) == key(e.title) }.map { it.id }.distinct()
+            if (hints.isEmpty() || hints.any { it !in qq }) return null
+            val details = hints.map { qq.getValue(it) }
+            // An exact hint may carry a shortened title. Only a known version annotation makes
+            // a disagreeing full title noncompetitive; localized names and unrelated details
+            // cannot silently disappear from the candidate set.
+            if (details.any { !recordedTitle(it.title, e.title) && !markedAlternate(it.title, e.title) }) return null
+            val exact = details.filter { recordedTitle(it.title, e.title) }
+            if (exact.isEmpty() || exact.any { !it.complete() || declaredEdition(it.album) || it.billing() != artist }) return null
+            val pairs = linkedSetOf<Pair<String,String>>()
+            for (w in wy) {
+                if (w.role != "original" || w.billing() != artist) continue
+                for (q in exact) if (sameAlbum(q.album,w.album) && q.near(w,2.0)) pairs += q.id to w.id
+            }
+            return pairs.singleOrNull()?.let { ODecision(it.first,it.second,"official_flag_and_cross_detail") }
+        }
+
         fun reciprocal(): Set<String> {
             val edges = e.edges.toSet()
             return edges.mapNotNullTo(linkedSetOf()) { edge ->
@@ -97,6 +164,8 @@ internal object OriginalRules {
     /** Calling this first lets the adapter skip relation and credit requests on a clean hit. */
     fun primary(e: OriginalEvidence): ODecision? = Context(e).run { if (blocked()) null else mainMatch() }
 
+    fun directOriginal(e: OriginalEvidence): ODecision? = Context(e).run { if (blocked()) null else directMatch() }
+
     suspend fun resolve(
         e: OriginalEvidence,
         allowVersionRelations: Boolean = true,
@@ -105,6 +174,10 @@ internal object OriginalRules {
         val c = Context(e)
         if (c.blocked()) return null
         c.mainMatch()?.let { return it }
+        c.directMatch()?.let { return it }
+        // Without explicit reference evidence, don't let an empirical link choose between
+        // different known official works under the same requested or associated title.
+        if (c.officialOriginsConflict()) return null
         // An empirical edge must never break a tie between two independently matched QQ recordings.
         if (c.mainPairs.map { it.first }.distinct().size > 1) return null
         val linked = if (allowVersionRelations) c.reciprocal() else emptySet()

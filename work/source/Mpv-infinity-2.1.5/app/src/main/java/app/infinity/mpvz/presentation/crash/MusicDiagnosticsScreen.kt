@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val ALL_REPORTS_EXPORT = "all-reports"
 private val displayTime = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
 private val periods = linkedMapOf("0" to "全部时间", "1" to "近 1 小时", "24" to "近 24 小时", "72" to "近 3 天")
 private val failureLabels = mapOf(
@@ -84,6 +85,8 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
   var health by rememberSaveable { mutableStateOf(false) }
   var selectedId by rememberSaveable { mutableStateOf("") }
   var pendingExport by rememberSaveable { mutableStateOf("") }
+  var bulkCopyPrompt by rememberSaveable { mutableStateOf("") }
+  var copyingAll by remember { mutableStateOf(false) }
   val list = rememberLazyListState()
 
   LaunchedEffect(Unit) {
@@ -109,15 +112,25 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
   val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
     val id = pendingExport
     pendingExport = ""
-    if (uri != null) scope.launch {
+    if (uri != null && id.isNotEmpty()) scope.launch {
       try {
-        withContext(Dispatchers.IO) {
-          val report = data?.reports?.find { it.traceId == id }
-            ?: OnlineMusic.get(context).diagnostics.read().first { it.traceId == id }
-          val text = MusicDiagnosticStore.export(report)
-          requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(text) }
+        val count = withContext(Dispatchers.IO) {
+          val store = OnlineMusic.get(context).diagnostics
+          fun writer() = requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter()
+          if (id == ALL_REPORTS_EXPORT) {
+            store.exportAll(::writer)
+          } else {
+            val report = data?.reports?.find { it.traceId == id } ?: store.read().first { it.traceId == id }
+            val text = MusicDiagnosticStore.export(report)
+            writer().use { it.write(text) }
+            1
+          }
         }
-        message("已导出完整报告")
+        message(when {
+          count == 0 -> "当前没有可导出的诊断报告"
+          id == ALL_REPORTS_EXPORT -> "已导出 $count 份完整报告"
+          else -> "已导出完整报告"
+        })
       } catch (e: CancellationException) { throw e }
         catch (_: Exception) { message("导出失败，请检查文件位置和剩余空间") }
     }
@@ -130,6 +143,27 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
         val result = SafeClipboard.copyPlainText(context, "音源诊断", text, showToast = false)
         message(if (result.truncated) "剪贴板容量不足，请导出完整报告" else "已复制完整报告")
       } catch (_: RuntimeException) { message("无法复制，请导出完整报告") }
+    }
+  }
+
+  fun copyAll() {
+    if (copyingAll) return
+    copyingAll = true
+    scope.launch {
+      try {
+        val complete = withContext(Dispatchers.IO) { OnlineMusic.get(context).diagnostics.copyAll() }
+        when (complete) {
+          MusicDiagnosticClipboard.Empty -> message("当前没有可复制的诊断报告")
+          MusicDiagnosticClipboard.TooLarge -> bulkCopyPrompt = "报告太大，无法完整复制。可以导出为一个 JSON 文件。"
+          is MusicDiagnosticClipboard.Complete -> try {
+            SafeClipboard.copyCompletePlainText(context, "音源诊断：全部报告", complete.text, sensitive = true)
+            message("已复制 ${complete.count} 份完整报告")
+          } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { bulkCopyPrompt = "无法完整复制。可以导出为一个 JSON 文件。" }
+        }
+      } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { message("暂时无法读取诊断报告，请重试") }
+        finally { copyingAll = false }
     }
   }
 
@@ -182,8 +216,15 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
           Options(kind, mapOf("" to "全部错误") + failureLabels.mapKeys { it.key.name }) { kind = it }
         }
         val dropped = data?.dropped ?: 0
-        Text("${rows.size} 份报告 · 最多保留 7 天" + (if (dropped > 0) " · 未写入 $dropped 份快照" else ""),
-          Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+          Text("${rows.size} 份报告 · 最多保留 7 天" + (if (dropped > 0) " · 未写入 $dropped 份快照" else ""),
+            Modifier.weight(1f).padding(end = 4.dp), style = MaterialTheme.typography.labelMedium)
+          TextButton(onClick = ::copyAll, enabled = !copyingAll && !data?.reports.isNullOrEmpty()) {
+            Icon(Icons.RoundedFilled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("复制全部报告")
+          }
+        }
         if (rows.isEmpty()) {
           DiagnosticsHint(Modifier.fillMaxSize(), if (data?.reports.isNullOrEmpty()) "搜索或播放在线音乐后，报告会显示在这里" else "没有符合条件的记录")
         } else {
@@ -205,6 +246,19 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
         }
       }
     }
+  }
+  if (bulkCopyPrompt.isNotEmpty()) {
+    AlertDialog(
+      onDismissRequest = { bulkCopyPrompt = "" },
+      title = { Text("导出全部报告") },
+      text = { Text("$bulkCopyPrompt\n包含曲名、搜索词和已脱敏的故障详情，不受列表筛选影响。") },
+      confirmButton = { TextButton(onClick = {
+        bulkCopyPrompt = ""
+        pendingExport = ALL_REPORTS_EXPORT
+        export.launch("MPR-音源诊断-全部报告.json")
+      }) { Text("选择保存位置") } },
+      dismissButton = { TextButton(onClick = { bulkCopyPrompt = "" }) { Text("取消") } },
+    )
   }
 }
 

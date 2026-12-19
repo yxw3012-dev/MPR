@@ -128,7 +128,7 @@ import org.koin.core.context.GlobalContext
             if(card!=null) {
               val song=card.current
               OriginalCard(card,vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favoriteSet,!busy&&!pending,
-                onPlay={if(vm.isCurrentOriginal(card.generation))vm.play(song,queue)},
+                onPlay={if(card.canPlayCurrent && vm.isCurrentOriginal(card.generation))vm.play(song,queue)},
                 onFavorite={if(vm.isCurrentOriginal(card.generation))vm.favorite(song)},
                 onChoose={if(vm.isCurrentOriginal(card.generation))vm.originalSearch.choose(card.generation,it)})
             }
@@ -144,7 +144,7 @@ import org.koin.core.context.GlobalContext
           val hidden=card?.keys?.contains(song.key)==true
           PromotableSong(hidden) {
             OnlineSongRow(song,vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favoriteSet,!busy&&!pending&&!hidden,
-              {vm.play(song,queue)},{vm.favorite(song)},{vm.download(song)},searchStyle=true)
+              {vm.play(song,if(queue.any{it.key==song.key})queue else visibleSongs)},{vm.favorite(song)},{vm.download(song)},searchStyle=true)
           }
         }
         if(moreError!=null)item(key="search-more-error"){Text("下一页暂时加载失败："+moreError.orEmpty(),

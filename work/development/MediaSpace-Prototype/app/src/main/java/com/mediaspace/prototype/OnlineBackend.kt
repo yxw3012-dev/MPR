@@ -11,16 +11,22 @@ data class OnlineOriginalNotice(val request:OnlineSearchRequest,val reason:Onlin
   fun appliesTo(current:OnlineSearchRequest,page:OnlinePageData):Boolean =
     current==request && current.type=="song" && !page.loading && page.error==null
 }
+enum class OnlineOriginalMetadataAccess { UNAVAILABLE, UNVERIFIED }
 data class OnlineOriginalData(val request:OnlineSearchRequest,val epoch:Long,val ids:List<String>,val portrait:String="",
-  val accountRevision:Long=0,val configRevision:Long=0) {
+  val accountRevision:Long=0,val configRevision:Long=0,
+  /** Owner-scoped exact source identities that may be selected and saved locally, not played here. */
+  val metadataOnly:Map<String,OnlineOriginalMetadataAccess> = emptyMap()) {
+  val selectableIds:List<String> get() = (ids+metadataOnly.keys).distinct()
+  fun canPlay(id:String?):Boolean = id in ids
+  fun hidesRow(id:String,selected:String?):Boolean = canPlay(selected) && canPlay(id)
   fun admittedFor(current:OnlineSearchRequest,page:OnlinePageData):Boolean =
     // A verified card is independent of the ordinary provider outcome. Preserve visible
     // rows/error controls and allow it only after rows arrive or the first attempt ends.
     request==current && current.type=="song" && (page.tracks.isNotEmpty() || !page.loading)
   fun selected(chosen:String?,tracks:Map<String,OnlineTrackData>):String? =
-    chosen?.takeIf{it in ids} ?: listOf(1,0,2).firstNotNullOfOrNull{p->ids.firstOrNull{tracks[it]?.platform==p}}
+    chosen?.takeIf{it in selectableIds} ?: listOf(1,0,2).firstNotNullOfOrNull{p->ids.firstOrNull{tracks[it]?.platform==p}}
   fun playbackQueue(selected:String,rows:List<String>):List<String> =
-    listOf(selected)+rows.filterNot{it in ids}.distinct()
+    if(!canPlay(selected))rows else listOf(selected)+rows.filterNot{it in selectableIds}.distinct()
 }
 data class OnlineTrackData(val id:String,val platform:Int,val title:String,val artist:String,val durationMs:Long,val artwork:String?=null,val kind:String="song")
 data class OnlineEntityData(val id:String,val platform:Int,val name:String,val subtitle:String="",val kind:String="playlist",val artwork:String?=null,val owned:Boolean=false)

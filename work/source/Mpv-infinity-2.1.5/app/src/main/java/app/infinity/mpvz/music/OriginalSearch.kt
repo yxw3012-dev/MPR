@@ -15,12 +15,33 @@ internal fun originalLookupAllowed(platform: String, crossPlatformPlayback: Bool
 
 internal data class OriginalRecording(val title: String, val artist: String)
 
+internal enum class OriginalAvailability(val label: String) {
+    PLAYABLE(""), UNAVAILABLE("暂不可播放"), UNVERIFIED("播放资格待核实"),
+}
+
+internal data class OriginalSource(val song: OnlineSong, val availability: OriginalAvailability)
+
+/** A known identity can stay in the picker without authorizing playback or replacing ordinary results. */
+internal fun originalMetadataOptions(
+    metadataOnly: List<OriginalSource>, playable: List<OnlineSong>, platform: String,
+): List<OriginalSource> = metadataOnly
+    .filter { candidate ->
+        val song = candidate.song
+        candidate.availability != OriginalAvailability.PLAYABLE && song.kind == "song" &&
+            song.platform in menuOrder && (platform == "all" || song.platform == platform) &&
+            song.id.isNotBlank() && song.title.isNotBlank() && song.artist.isNotBlank() &&
+            playable.none { it.platform == song.platform }
+    }
+    .groupBy { it.song.platform }.values.mapNotNull { it.distinct().singleOrNull() }
+    .sortedBy { menuOrder.indexOf(it.song.platform) }
+
 /** The resolver must return only verified, equivalent tracks with complete native raw data. */
 internal data class OriginalMatch(
     val songs: List<OnlineSong>,
     val portrait: String = "",
     // Identity evidence is independent from the anonymous catalog's playback grant flags.
     val recording: OriginalRecording? = null,
+    val metadataOnly: List<OriginalSource> = emptyList(),
 )
 
 internal fun interface OriginalResolver {
@@ -29,21 +50,34 @@ internal fun interface OriginalResolver {
 
 internal data class OriginalUi(
     val generation: Long, val query: String, val platform: String,
-    val sources: List<OnlineSong>, val portrait: String, val chosen: String? = null
+    val sources: List<OnlineSong>, val portrait: String, val chosen: String? = null,
+    val metadataOnly: List<OriginalSource> = emptyList(),
 ) {
-    val current: OnlineSong get() = sources.firstOrNull { it.platform==chosen }
-        ?: sources.minBy { playOrder.indexOf(it.platform) }
-    val keys = sources.mapTo(hashSetOf()) { it.key }
-    /** Keep the full provider-specific raw payload already used in the normal results. */
+    init { require(sources.isNotEmpty()) { "An original card needs at least one playable source" } }
+
+    val sourceOptions = (sources.map { OriginalSource(it, OriginalAvailability.PLAYABLE) } +
+        originalMetadataOptions(metadataOnly, sources, platform))
+        .sortedBy { menuOrder.indexOf(it.song.platform) }
+    val selectedSource: OriginalSource get() = sourceOptions.firstOrNull { it.song.platform == chosen }
+        ?: sourceOptions.filter { it.availability == OriginalAvailability.PLAYABLE }
+            .minBy { playOrder.indexOf(it.song.platform) }
+    val current: OnlineSong get() = selectedSource.song
+    val canPlayCurrent: Boolean get() = selectedSource.availability == OriginalAvailability.PLAYABLE
+    val keys: Set<String> get() = if (canPlayCurrent) sources.mapTo(hashSetOf()) { it.key } else emptySet()
+    /** Prefer the exact ordinary row payload without ever upgrading metadata-only playability. */
     fun withNativeRows(rows: List<OnlineSong>): OriginalUi {
-        if (rows.isEmpty()) return this
-        val matches = rows.asSequence().filter { it.kind=="song" && it.key in keys }.associateBy { it.key }
+        val confirmedKeys = sourceOptions.mapTo(hashSetOf()) { it.song.key }
+        val matches = rows.asSequence().filter { it.kind == "song" && it.key in confirmedKeys }.associateBy { it.key }
         if (matches.isEmpty()) return this
-        return copy(sources = sources.map { matches[it.key] ?: it })
+        return copy(sources = sources.map { matches[it.key] ?: it },
+            metadataOnly = metadataOnly.map { it.copy(song = matches[it.song.key] ?: it.song) })
     }
-    fun queue(rows: List<OnlineSong>) =
-        listOf(rows.firstOrNull { it.kind=="song" && it.key==current.key } ?: current) +
-                rows.filterNot { it.key in keys }
+    fun queue(rows: List<OnlineSong>): List<OnlineSong> {
+        if (!canPlayCurrent) return rows
+        val cardKeys = sourceOptions.mapTo(hashSetOf()) { it.song.key }
+        return listOf(rows.firstOrNull { it.kind == "song" && it.key == current.key } ?: current) +
+            rows.filterNot { it.key in cardKeys }
+    }
 }
 
 /** Called on Main; a separate lifetime from page requests and playback jobs. */
@@ -60,7 +94,7 @@ internal class OriginalSearch(private val scope: CoroutineScope) {
     }
     fun choose(generation: Long, platform: String) {
         val old = state.value ?: return
-        if (generation==epoch && old.sources.any { it.platform==platform })
+        if (generation==epoch && old.sourceOptions.any { it.song.platform==platform })
             state.value = old.copy(chosen=platform)
     }
     fun start(q: String, platform: String, resolver: OriginalResolver?) {
@@ -82,7 +116,7 @@ internal class OriginalSearch(private val scope: CoroutineScope) {
             }.distinctBy { it.key }
             if (candidates.isEmpty() || candidates.distinctBy { it.platform }.size != candidates.size) return@launch
             val sorted = candidates.sortedBy { menuOrder.indexOf(it.platform) }
-            state.value = OriginalUi(id,q,platform,sorted,match.portrait)
+            state.value = OriginalUi(id,q,platform,sorted,match.portrait,metadataOnly=match.metadataOnly)
         }
     }
 }
