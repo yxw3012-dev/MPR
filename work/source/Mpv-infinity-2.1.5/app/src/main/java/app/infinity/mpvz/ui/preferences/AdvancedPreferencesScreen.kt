@@ -69,7 +69,6 @@ import app.infinity.mpvz.ui.preferences.components.SwitchPreference
 import app.infinity.mpvz.ui.utils.LocalBackStack
 import app.infinity.mpvz.ui.utils.LocalShowSettingsBackArrow
 import app.infinity.mpvz.ui.utils.popSafely
-import app.infinity.mpvz.utils.clipboard.SafeClipboard
 import app.infinity.mpvz.utils.history.RecentlyPlayedOps
 import app.infinity.mpvz.utils.media.PlaybackStateEvents
 import kotlinx.coroutines.Dispatchers
@@ -1113,16 +1112,8 @@ object AdvancedPreferencesScreen : Screen {
                     )
                   },
                   onClick = {
-                    scope.launch(Dispatchers.IO) {
-                      val deviceInfo = CrashActivity.collectDeviceInfo()
-                      val logcat = CrashActivity.collectLogcat()
-
-                      SafeClipboard.copyPlainText(
-                        context = context,
-                        label = "Mpv∞_logs",
-                        text = CrashActivity.concatLogs(deviceInfo, null, logcat),
-                      )
-                      CrashActivity.shareLogs(deviceInfo, null, logcat, activity)
+                    scope.launch {
+                      CrashActivity.shareLogs("", null, "", activity)
                     }
                   },
                 )

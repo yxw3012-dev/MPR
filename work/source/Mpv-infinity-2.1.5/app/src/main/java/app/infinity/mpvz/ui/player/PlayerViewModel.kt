@@ -97,6 +97,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import app.infinity.mpvz.music.hasDisplayableLyricText
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -995,6 +996,7 @@ class PlayerViewModel : ViewModel(),
   private var lyricsLoadJob: Job? = null
   private var lyricsTranslateJob: Job? = null
   private var lastLyricsLoadRequest: LyricsLoadRequest? = null
+  private var lyricsLoadGeneration = 0L
 
   fun setEqualizerEnabled(enabled: Boolean) {
     equalizerState.value = equalizerState.value.copy(isEnabled = enabled)
@@ -1052,9 +1054,12 @@ class PlayerViewModel : ViewModel(),
 
     val duration = if(host.isNativeEngineActive()) host.nativePlaybackDurationSeconds().toInt() else PlaybackSession.getPropertyInt("duration") ?: playingItem?.durationSeconds ?: 0
     val request = LyricsLoadRequest(path, title, artist, duration)
-    if (!forceRefresh && request == lastLyricsLoadRequest) return
+    if (app.infinity.mpvz.music.suppressDuplicateLyricsLoad(
+        forceRefresh, request == lastLyricsLoadRequest, lyricsLoadJob?.isActive == true,
+        lyricsUiState.value.lyrics?.hasDisplayableLyricText() == true)) return
     val changedTrack=lastLyricsLoadRequest?.path!=path
     lastLyricsLoadRequest = request
+    val generation = ++lyricsLoadGeneration
     if(changedTrack)lyricsUiState.value=LyricsUiState()
     lyricsUiState.value = lyricsUiState.value.copy(isLoading = true, errorMessage = null, syncOffsetMs = savedLyricsOffset(path))
 
@@ -1064,20 +1069,16 @@ class PlayerViewModel : ViewModel(),
     lyricsLoadJob?.cancel()
     lyricsTranslateJob?.cancel()
 
-    lyricsLoadJob = viewModelScope.launch(Dispatchers.IO) {
-      val result = lyricsRepository.loadLyricsForTrack(
-        mediaPath = path,
-        title = title,
-        artist = artist,
-        durationSeconds = duration,
-        forceRefresh = forceRefresh,
-      )
+    lyricsLoadJob = viewModelScope.launch {
+      // The repository switches to IO; all player UI state stays on the owner dispatcher.
+      val result = try {
+        lyricsRepository.loadLyricsForTrack(mediaPath = path, title = title, artist = artist,
+          durationSeconds = duration, forceRefresh = forceRefresh)
+      } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { app.infinity.mpvz.repository.lyrics.LyricsResult() }
 
-      // The track may have changed again while this fetch was in-flight; only apply the
-      // result if we're still on the same track (extra guard on top of job cancellation).
-      val stillCurrentPath = PlaybackSession.state.value.currentItem?.originalUri?.takeIf { it.startsWith("lxmusic://") }
-        ?: PlaybackSession.getPropertyString("path") ?: PlaybackSession.getPropertyString("stream-open-filename")
-      if (stillCurrentPath != path) return@launch
+      currentCoroutineContext().ensureActive()
+      if (generation != lyricsLoadGeneration || lyricsIdentity() != path) return@launch
 
       val activeIndex = app.infinity.mpvz.utils.media.LyricsUtils.getActiveLineIndex(
         syncedLines = result.activeLyrics?.synced,

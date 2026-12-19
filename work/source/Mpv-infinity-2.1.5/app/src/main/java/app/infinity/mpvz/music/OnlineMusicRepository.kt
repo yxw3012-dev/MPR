@@ -15,18 +15,6 @@ import java.io.File
 import java.util.UUID
 import java.security.MessageDigest
 
-/** Ordinary search can depend on the signed-in provider. A late response must never be
- * read as data from the new account. Only the monotonically increasing revision is stored.
- */
-internal class AccountSearchPages<V>(private val revision:()->Long) {
-  private val pages=object:LinkedHashMap<Pair<Long,String>,V>(24,.75f,true) {
-    override fun removeEldestEntry(e:MutableMap.MutableEntry<Pair<Long,String>,V>?)=size>24
-  }
-  @Synchronized fun get(account:Long,key:String):V?=if(account==revision())pages[account to key] else null
-  @Synchronized fun admit(account:Long,key:String,value:V){if(account==revision())pages[account to key]=value}
-  @Synchronized fun clear()=pages.clear()
-}
-
 class OnlineMusicRepository(val context: Context) {
   val json=Json { ignoreUnknownKeys=true; encodeDefaults=true }
   private val prefs=EncryptedSharedPreferences.create(context,"online_music_v6",MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
@@ -39,7 +27,8 @@ class OnlineMusicRepository(val context: Context) {
   val sourceCandidateStorageState:StateFlow<MusicSourceCandidateStorageState> get()=sourceImports.storageState
   @Volatile private var sourceRecoveryComplete=false
   val sourceTaskStates:StateFlow<List<MusicSourceTaskState>> = sourceTasks.states
-  internal val runtime=LxRuntime(context) { id -> sources.value.firstOrNull {
+  internal val resolutionHealth = MusicResolutionHealth()
+  internal val runtime=LxRuntime(context, resolutionHealth) { id -> sources.value.firstOrNull {
     it.id==id && sourceRecoveryComplete && !sourceStorage.state.value.requiresRestart && !sourceTasks.blocked(id)
   } }
   val bilibili=BilibiliMusicApi()
@@ -47,7 +36,7 @@ class OnlineMusicRepository(val context: Context) {
   val kugou=KugouAccountApi({cookie("kg")},{kgDevice})
   val platformApi=PlatformMusicApi(this)
   val platformLists by lazy { PlatformPlaylistCache(File(context.noBackupFilesDir, "music_platform_lists_v13"), json) }
-  val platformAccountRevision = MutableStateFlow(0L)
+  val platformAccountRevision = MutableStateFlow(prefs.getLong("music_account_revision", 0L))
   suspend fun platformCacheOwner(platform: String, requiresAccount: Boolean): String {
     val saved = cookie(platform).isNotBlank()
     if (!saved) {
@@ -75,14 +64,11 @@ class OnlineMusicRepository(val context: Context) {
   val history=MutableStateFlow(read<List<String>>("searches") ?: emptyList())
   val accountLabels=MutableStateFlow(listOf("wy","tx","kg").associateWith{prefs.getString("account.$it","").orEmpty()})
   private val lock=Mutex()
-  private val pageCache=AccountSearchPages<MusicPage>{platformAccountRevision.value}
   private val resolutionState = MusicResolutionState()
   internal val playbackRequests = MusicPlaybackRequests()
-  private val resolutionHealth = MusicResolutionHealth()
-  private val failedPlaybackLinks = MusicFailedLinks()
-  private val routeBackoff = MusicRouteBackoff()
-  private val failedResolutions = MusicResolutionCooldown<MusicPlaybackFailureKey>(15_000)
-  private val resolutionLocks = Array(32) { Mutex() }
+  internal val diagnostics = MusicDiagnosticStore(File(context.noBackupFilesDir, "music_diagnostics"))
+  private val catalog = MusicCatalogSearch({ platformAccountRevision.value }, resolutionHealth, ::fetchPage)
+  internal val resolver = MusicPlaybackResolver(this, resolutionState, catalog, resolutionHealth)
   private val catalogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val originalMetadata by lazy { OriginalMetadata(this) }
   private val originalCache by lazy { OriginalLookupCache(catalogScope) }
@@ -155,7 +141,7 @@ class OnlineMusicRepository(val context: Context) {
       sourceRecoveryComplete=true
     }
   }}
-  private fun resetResolutionHints() { resolutionHealth.clear();failedPlaybackLinks.clear();routeBackoff.retainSources(sources.value.associate{it.id to it.digest}+listOf("account.wy","account.tx").associateWith{platformAccountRevision.value.toString()});failedResolutions.clear() }
+  private fun resetResolutionHints() = resolver.reset()
   private fun persistSourceConfiguration(state:MusicSourceConfigurationState) {
     sourceStorage.commit{
       check(prefs.edit().putString("sources",json.encodeToString(state.sources)).putString("options",json.encodeToString(state.options))
@@ -279,7 +265,7 @@ class OnlineMusicRepository(val context: Context) {
     run{ensureSourceRecovery();sourceManager.remove(id,unlockLockedSource)}.let{it.copy(cleanupPending=cleanupStoppedCandidates(id)||it.cleanupPending)}
   /** Extension audio connections use the same granted destination boundary as script requests. */
   internal fun sourcePlaybackClient(resolved:ResolvedMusic,base:okhttp3.OkHttpClient):okhttp3.OkHttpClient {
-    if(musicSourceUsesBuiltinTransport(resolved.source))return base
+    if (musicSourceUsesBuiltinTransport(resolved.source)) return base.builtinMediaClient(resolved.source)
     require(sourceRecoveryComplete){"音源版本恢复尚未完成，请稍后重试"}
     sourceStorage.requireWritable()
     val source=sources.value.firstOrNull{it.id==resolved.source} ?: error("音源已移除")
@@ -290,60 +276,82 @@ class OnlineMusicRepository(val context: Context) {
   }
   /** Static inspection only. Initialization requires a separate authorization and explicit enable. */
   suspend fun checkSource(source:MusicSource):MusicSourceCandidate {ensureSourceRecovery();return sourcePreviews.prepare(source,MusicSourceTaskKind.CHECK)}
-  suspend fun search(query:String,platform:String,page:Int=1,playback:Boolean=false,trace:MusicPlaybackTrace?=null,forResolution:Boolean=false):MusicPage =
-    searchPage(query,platform,page,playback,trace,forResolution,null)
-
-  internal suspend fun searchPage(
-    query:String,platform:String,page:Int,playback:Boolean,trace:MusicPlaybackTrace?,forResolution:Boolean=false,
-    onPartial:((List<OnlineSong>)->Unit)?
-  ):MusicPage=withContext(Dispatchers.Default){
-    val account=platformAccountRevision.value
-    fun ensureSearchOwner(){if(platformAccountRevision.value!=account)throw CancellationException("搜索账号已切换")}
-    val preview=onPartial.takeIf{page==1 && !playback && !forResolution}?.let { publish ->
-      { rows:List<OnlineSong> -> ensureSearchOwner(); publish(rows) }
-    }
-    val q=query.trim().take(200);require(q.isNotEmpty()){"请输入歌曲或歌手"}
-    val requested=if(forResolution)platform else visibleMusicSearchPlatform(platform)
-    val cacheScope=if(forResolution)"resolve" else if(preview!=null)"progress" else "interactive"
-    val cacheKey="$cacheScope/$requested/$q/$page"
-    pageCache.get(account,cacheKey)?.let{ensureSearchOwner();if(preview!=null)status.value="";return@withContext it}
-    val platforms=musicSearchTargets(requested,forResolution)
-    require(platforms.isNotEmpty()){"不支持此搜索平台"}
-    val results=collectSearchBatches(platforms,preview) worker@{p->try{
-      if(p=="bili") {
-        val result=bilibili.search(q,page)
-        return@worker Triple(result.songs,result.hasMore,null as String?)
-      }
-      val raw=runtime.run("","__lxSearch(${JsonPrimitive(p)},${JsonPrimitive(q)},$page)",options.value.timeoutSeconds,true,cookie(p),p,playback=playback,trace=trace).jsonObject
-      val list=(raw["list"] as? JsonArray).orEmpty().mapNotNull{normalize(p,it as? JsonObject ?: return@mapNotNull null)}
-      Triple(list,raw["allPage"]?.jsonPrimitive?.intOrNull?.let{page<it} ?: (list.size>=30),null as String?)
-    }catch(e:CancellationException){
-      // A provider's own timeout/cancel must not erase another provider's result.
-      // A cancelled search still stops promptly and never becomes a cached warning.
-      currentCoroutineContext().ensureActive()
-      Triple(emptyList<OnlineSong>(),false,"${musicPlatforms[p]}：请求中止")
-    }catch(e:Exception){Triple(emptyList<OnlineSong>(),false,"${musicPlatforms[p]}：${safeMessage(e)}")}}
-    currentCoroutineContext().ensureActive()
-    ensureSearchOwner()
-    val failures=results.mapNotNull{it.third};val list=results.flatMap{it.first}.distinctBy{it.key}
-    if(list.isEmpty()&&failures.size==platforms.size)error(failures.joinToString("；"))
-    val warning=failures.takeIf{it.isNotEmpty()}?.joinToString("；",prefix="部分平台暂不可用：")
-    status.value=warning.orEmpty()
-    if(page==1 && !forResolution && !playback)withContext(Dispatchers.IO){
-      try {lock.withLock{ensureSearchOwner();val h=(listOf(q)+history.value.filterNot{it==q}).take(20);save("searches",h);history.value=h}}
-      catch(e:CancellationException){throw e}
-      catch(_:Exception){/* History is optional: search results remain usable if the write fails. */}
-    }
-    MusicPage(list,results.any{it.second},searchWarning=warning).also{result->
-      // Do not keep a transient platform failure as the cached search answer.
-      ensureSearchOwner()
-      if(result.searchWarning==null)pageCache.admit(account,cacheKey,result)
+  internal suspend fun tracedSearch(
+    query: String, platform: String, kind: String, block: suspend (MusicPlaybackTrace) -> MusicPage,
+  ): MusicPage {
+    val trace = MusicPlaybackTrace(diagnostics)
+    trace.identify(OnlineSong(platform, "search", query))
+    trace.record(MusicPlaybackStage.SEARCH, MusicPlaybackOutcome.START, detail = kind)
+    return try {
+      val result = block(trace)
+      trace.record(MusicPlaybackStage.SEARCH, if (result.songs.isEmpty()) MusicPlaybackOutcome.EMPTY else MusicPlaybackOutcome.OK,
+        count = result.songs.size)
+      trace.publish(MusicResult.SEARCHED)
+      result
+    } catch (e: Exception) {
+      trace.error(MusicPlaybackStage.SEARCH, e, default = MusicFailureKind.SEARCH_FAILED)
+      trace.publish(if (e is CancellationException && e !is TimeoutCancellationException) MusicResult.CANCELLED else MusicResult.FAILED)
+      throw e
     }
   }
+
+  suspend fun search(
+    query: String, platform: String, page: Int = 1, playback: Boolean = false,
+    trace: MusicPlaybackTrace? = null, forResolution: Boolean = false,
+  ): MusicPage = searchPage(query, platform, page, playback, trace, forResolution, null)
+
+  /** Catalog caching and diagnostics stay in one route; only the normal song first page can stream. */
+  internal suspend fun searchPage(
+    query: String, platform: String, page: Int, playback: Boolean, trace: MusicPlaybackTrace?,
+    forResolution: Boolean = false, onPartial: ((List<OnlineSong>) -> Unit)?,
+  ): MusicPage = withContext(Dispatchers.Default) {
+    val account = platformAccountRevision.value
+    fun ensureOwner() {
+      if (platformAccountRevision.value != account) throw CancellationException("搜索账号已切换")
+    }
+    val requested = if (forResolution) platform else visibleMusicSearchPlatform(platform)
+    val q = query.trim().take(200)
+    val partial = if (page == 1 && !playback && !forResolution) onPartial else null
+    suspend fun fetch(request: MusicPlaybackTrace?) = catalog.search(
+      q, requested, page, playback, request, forResolution = forResolution,
+      onPartial = partial?.let { publish -> { rows -> ensureOwner(); publish(rows) } },
+    ).also { ensureOwner() }
+    if (playback || trace != null || forResolution) return@withContext fetch(trace)
+    tracedSearch(q, requested, "songs") { request ->
+      val result = fetch(request)
+      if (page == 1) withContext(Dispatchers.IO) {
+        try {
+          lock.withLock {
+            ensureOwner()
+            val h = (listOf(q) + history.value.filterNot { it == q }).take(20)
+            if (h != history.value) { save("searches", h); history.value = h }
+          }
+        } catch (e: CancellationException) { throw e }
+          catch (_: Exception) { /* History is optional, including during a write failure. */ }
+      }
+      ensureOwner()
+      status.value = result.searchWarning.orEmpty()
+      result
+    }
+  }
+
+  private suspend fun fetchPage(
+    platform: String, query: String, page: Int, playback: Boolean, trace: MusicPlaybackTrace?,
+  ): MusicPage {
+    if (platform == "bili") return bilibili.search(query, page, trace)
+    val raw = runtime.run("", "__lxSearch(${JsonPrimitive(platform)},${JsonPrimitive(query)},$page)",
+      if (playback) 5 else options.value.timeoutSeconds, true, cookie(platform), platform, playback, trace).jsonObject
+    val rows = raw["list"] as? JsonArray
+      ?: throw MusicResolutionException(MusicFailureKind.PARSE, "平台未返回歌曲列表")
+    val list = rows.mapNotNull { normalize(platform, it as? JsonObject ?: return@mapNotNull null) }
+    if (rows.isNotEmpty() && list.isEmpty()) throw MusicResolutionException(MusicFailureKind.PARSE, "歌曲元数据无效")
+    return MusicPage(list, raw["allPage"]?.jsonPrimitive?.intOrNull?.let { page < it } ?: (list.size >= 30))
+  }
+
   fun normalize(platform:String,raw:JsonObject):OnlineSong?{
     fun s(vararg keys:String)=keys.firstNotNullOfOrNull{(raw[it] as? JsonPrimitive)?.contentOrNull?.takeIf{v->v.isNotBlank()&&v!="null"}}.orEmpty()
     val id=s("songmid","songId","id","hash","rid","copyrightId");if(id.isBlank())return null
-    val interval=s("interval","duration");val secs=if(':' in interval)interval.split(':').fold(0){a,v->a*60+(v.toIntOrNull()?:0)} else (interval.toDoubleOrNull()?:0.0).toInt()
+    val secs=musicDurationSeconds(s("interval","duration"))
     val cover=s("img","cover","picUrl","pic_url","artwork","albumPic","pic")
       .let { if(platform=="wy" && !it.startsWith("http://") && !it.startsWith("https://") && !it.startsWith("//")) "" else it }
       .ifBlank { if(platform=="wy") (raw["al"] as? JsonObject ?: raw["album"] as? JsonObject)
@@ -352,74 +360,48 @@ class OnlineMusicRepository(val context: Context) {
       .let { if(platform=="wy") MusicArtworkCachePolicy.requestUrl(it) else it }
     return OnlineSong(platform,id,s("name","title"),s("singer","artist"),s("albumName","album"),cover,secs,raw)
   }
-  /** Opaque persistent epoch, unrelated to credentials. Rotate before publishing account changes. */
+  /** Opaque persistent cache epoch; never shares credentials. */
   private fun audioCacheEpoch():String? =
     prefs.getString("audio_cache_scope_v2",null)?.takeIf{it.isNotBlank()}
       ?: UUID.randomUUID().toString().takeIf{prefs.edit().putString("audio_cache_scope_v2",it).commit()}
-  private fun rotateAudioCacheEpoch() {
-    check(prefs.edit().putString("audio_cache_scope_v2",UUID.randomUUID().toString()).commit()){"无法更新音乐缓存范围"}
-  }
   internal fun resolutionSnapshot() = resolutionState.snapshot({ options.value }, { sources.value }, { platformAccountRevision.value }) {
-    audioCacheEpoch()?.let{MusicAudioCacheScope(it,mutableConfiguration.value.revision,options.value.quality,options.value.lockedSource.isNotBlank())}
+    audioCacheEpoch()?.let { MusicAudioCacheScope(it, mutableConfiguration.value.revision, options.value.quality, options.value.lockedSource.isNotBlank()) }
   }
-  internal fun ifPlaybackContextCurrent(snapshot:MusicResolutionSnapshot,ticket:MusicPlaybackRequests.Ticket?,publish:()->Unit):Boolean {
-    var accepted=false
-    resolutionState.ifCurrent(snapshot.revision) {
-      if(ticket==null){publish();accepted=true} else accepted=playbackRequests.ifCurrent(ticket,publish)
-    }
+  internal fun ifPlaybackContextCurrent(snapshot: MusicResolutionSnapshot, ticket: MusicPlaybackRequests.Ticket?, publish: () -> Unit): Boolean {
+    if (ticket == null) return resolutionState.ifCurrent(snapshot.revision, publish)
+    var accepted = false
+    // The scheduler takes these guards in the same order. Never take resolution then ticket.
+    playbackRequests.ifCurrent(ticket) { accepted = resolutionState.ifCurrent(snapshot.revision, publish) }
     return accepted
   }
   internal suspend fun <T> usingResolution(snapshot: MusicResolutionSnapshot, block: suspend () -> T): T = resolutionState.using(snapshot, block)
-  internal suspend fun <T> usingPlaybackAlternatives(song:OnlineSong,snapshot:MusicResolutionSnapshot,playback:Boolean,trace:MusicPlaybackTrace?=null,block:suspend()->T):T {
-    if(!musicAlternativesAllowed(song,playback,snapshot.options.lockedSource)){
-      if(playback&&song.kind!="mv"&&song.platform!="bili"){
-        trace?.candidate(MusicCandidateRoute.BILIBILI,MusicCandidateOutcome.SKIPPED)
-        trace?.candidate(MusicCandidateRoute.MV,MusicCandidateOutcome.SKIPPED)
-      }
-      return block()
-    }
-    return withMusicAlternativePreparation({bilibili.fallback(song)},{platformApi.fallbackMv(song)},trace?.candidateObserver,block=block)
-  }
   internal fun ensureResolutionCurrent(snapshot: MusicResolutionSnapshot) = resolutionState.ensureCurrent(snapshot)
-  suspend fun resolve(song:OnlineSong,force:Boolean=false,exclude:Set<String> = emptySet(),playback:Boolean=false,trace:MusicPlaybackTrace?=null):ResolvedMusic =
-    run{ensureSourceRecovery();resolveInSnapshot(song, resolutionSnapshot(), force, exclude, playback, trace)}
-
-  internal suspend fun resolveInSnapshot(song:OnlineSong,snapshot:MusicResolutionSnapshot,force:Boolean=false,exclude:Set<String> = emptySet(),playback:Boolean=false,trace:MusicPlaybackTrace?=null,manualRetry:Boolean=false):ResolvedMusic = usingResolution(snapshot) {
+  internal fun searchTrace(song: OnlineSong) = catalog.searchTrace(song)
+  internal suspend fun readySnapshot(): MusicResolutionSnapshot {
     ensureSourceRecovery()
-    val queued = System.nanoTime()
-    val failureKey = snapshot.failureKey(song)
-    resolutionLocks[(song.key.hashCode() and Int.MAX_VALUE) % resolutionLocks.size].withLock {
-      ensureResolutionCurrent(snapshot); currentCoroutineContext().ensureActive()
-      trace?.record(MusicPlaybackStage.RESOLVE_QUEUE, MusicPlaybackOutcome.OK, System.nanoTime()-queued)
-      if (playback && !force && !manualRetry && failedResolutions.blocked(failureKey)) {
-        trace?.record(MusicPlaybackStage.RESOLVE, MusicPlaybackOutcome.COOLDOWN)
-        throw java.io.IOException("此歌曲刚刚解析失败，请稍后重试或切换音源")
-      }
+    return resolutionSnapshot()
+  }
+
+  suspend fun resolve(
+    song: OnlineSong, force: Boolean = false, exclude: Set<String> = emptySet(),
+    playback: Boolean = false, trace: MusicPlaybackTrace? = null,
+  ): ResolvedMusic {
+    val snapshot = readySnapshot()
+    return usingResolution(snapshot) {
+      val budget = if (playback) musicStartupBudgetMillis(snapshot.options)
+        else ((snapshot.options.timeoutSeconds * snapshot.options.attempts + 10).coerceAtMost(90)) * 1000L
       try {
-        trace.measure(MusicPlaybackStage.RESOLVE) {
-          val config=snapshot.options
-          val budget = if (playback) musicStartupBudgetMillis(config) else ((config.timeoutSeconds*config.attempts+10).coerceAtMost(90))*1000L
-          withTimeout(budget) { resolveInternal(song,snapshot,force,exclude,playback,trace,manualRetry) }
-            .also { resolved->
-              ensureResolutionCurrent(snapshot); failedResolutions.recovered(failureKey)
-              val label=resolvedMusicQualityLabel(resolved.source,resolved.quality)
-              playbackQualities.update{old->(if(old.size>=256)old.entries.drop(1).associate{it.toPair()}else old)+(song.identity to label)}
-            }
+        withTimeout(budget) {
+          resolver.select(song, snapshot, playback, trace, force = force, exclude = exclude, remember = !playback) { _, _ -> Unit }.resolved
         }
-      } catch(e:TimeoutCancellationException) {
+      } catch (e: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive()
-        if (playback) resolutionState.ifCurrent(snapshot.revision){failedResolutions.failed(failureKey)}
-        throw MusicResolutionException(MusicFailureKind.TIMEOUT,"音源尝试已超时，请更换音源后重试",cause=e)
-      } catch(e:CancellationException) { throw e
-      } catch(e:Exception) {
-        if (playback) resolutionState.ifCurrent(snapshot.revision){failedResolutions.failed(failureKey)}
-        throw e
+        throw MusicResolutionException(MusicFailureKind.TIMEOUT, "获取音源超时", cause = e)
       }
     }
   }
-  internal fun playbackFailureKey(song:OnlineSong) = resolutionSnapshot().failureKey(song)
-  internal fun playbackAttemptTimedOut(key:MusicPlaybackFailureKey) { resolutionState.ifCurrent(key.contextRevision){failedResolutions.failed(key)} }
-  private suspend fun resolutionCode(source:MusicSource,snapshot:MusicResolutionSnapshot):String = withContext(Dispatchers.IO) {
+
+  internal suspend fun resolutionCode(source:MusicSource,snapshot:MusicResolutionSnapshot):String = withContext(Dispatchers.IO) {
     lock.withLock {
       sourceStorage.requireWritable()
       ensureResolutionCurrent(snapshot)
@@ -431,157 +413,24 @@ class OnlineMusicRepository(val context: Context) {
       }
     }
   }
-  private suspend fun resolveInternal(song:OnlineSong,snapshot:MusicResolutionSnapshot,force:Boolean=false,exclude:Set<String> = emptySet(),playback:Boolean=false,trace:MusicPlaybackTrace?=null,manualRetry:Boolean=false):ResolvedMusic{
-    if(song.kind=="mv"){
-      if(!force)resolutionState.cached(song,snapshot)?.takeUnless{failedPlaybackLinks.blocked(it.url)}?.let{return it}
-      return resolutionState.remember(song,snapshot,platformApi.resolveMv(song))
-    }
-    if(!musicAlternativesAllowed(song,playback,snapshot.options.lockedSource))return resolvePrimary(song,snapshot,force,exclude,playback,trace,manualRetry).also{
-      if(playback)trace?.candidate(musicCandidateRoute(it.source),MusicCandidateOutcome.SELECTED)
-    }
-    if(!force)resolutionState.cached(song,snapshot)?.takeIf{it.source !in exclude&&!failedPlaybackLinks.blocked(it.url)}?.let{cached->
-      snapshot.sources.firstOrNull{it.id==cached.source}?.let{resolutionCode(it,snapshot)}
-      trace?.record(MusicPlaybackStage.RESOLVE,MusicPlaybackOutcome.CACHE_HIT)
-      trace?.candidate(musicCandidateRoute(cached.source),MusicCandidateOutcome.SELECTED)
-      return cached
-    }
-    val result=orderedMusicFallback(
-      primary={resolvePrimary(song,snapshot,force,exclude,playback,trace,manualRetry)},
-      bili={preparedBilibiliAlternative{bilibili.fallback(song)}?.takeUnless{failedPlaybackLinks.blocked(it.url)}},
-      mv={preparedMvAlternative{platformApi.fallbackMv(song)}?.takeUnless{it.source in exclude||failedPlaybackLinks.blocked(it.url)}},
-      observer=trace?.candidateObserver,
-      skipPrimary=exclude.any{it in setOf("primary.exhausted","bilibili","mv.wy","mv.tx")},
-      skipBili="bilibili" in exclude,
-      skipMv="mv.wy" in exclude&&"mv.tx" in exclude,
-    )
-    ensureResolutionCurrent(snapshot)
-    return resolutionState.remember(song,snapshot,result).also{status.value=when(it.source){"bilibili"->if(it.clipStartSeconds!=null)"B站章节音轨"else"B站音轨";"mv.wy","mv.tx"->"对应MV音轨";else->status.value}}
-  }
-  private suspend fun resolvePrimary(song:OnlineSong,snapshot:MusicResolutionSnapshot,force:Boolean=false,exclude:Set<String> = emptySet(),playback:Boolean=false,trace:MusicPlaybackTrace?=null,manualRetry:Boolean=false):ResolvedMusic{
-    ensureResolutionCurrent(snapshot)
-    if(!force)resolutionState.cached(song,snapshot)?.takeIf{it.source !in exclude && !failedPlaybackLinks.blocked(it.url)}?.let{
-      snapshot.sources.firstOrNull { source -> source.id==it.source }?.let { source -> resolutionCode(source,snapshot) }
-      trace?.record(MusicPlaybackStage.RESOLVE, MusicPlaybackOutcome.CACHE_HIT);return it
-    }
-    if(song.platform=="bili")return resolutionState.remember(song,snapshot,bilibili.resolve(song)).also{status.value="哔哩哔哩 · 平台可用音质"}
-    val config=snapshot.options;val active=snapshot.sources.filter{it.enabled&&(config.lockedSource.isBlank()||it.id==config.lockedSource)}
-    val accountSource="account.${song.platform}"
-    val accountRoute=MusicResolutionRoute(song.platform,accountSource,snapshot.accountRevision.toString(),config.quality)
-    var accountPermit:MusicRouteBackoff.Permit?=null
-    var accountFailure:String?=null
-    var accountError:Throwable?=null
-    if(song.platform in setOf("wy","tx")&&cookie(song.platform).isNotBlank()&&config.lockedSource.isBlank()&&accountSource !in exclude&&(!playback || routeBackoff.acquire(accountRoute,manualRetry).also{accountPermit=it}!=null)){
-      try{
-        val hasFallback = active.any { source -> source.id !in exclude &&
-          (musicResolutionQualities(config,source.platforms[song.platform].orEmpty()).isNotEmpty() ||
-            (config.autoSwitch && config.crossPlatform && source.platforms.any { (p,qs) -> p in musicPlatforms && p !in listOf("all","bili") && musicResolutionQualities(config,qs).isNotEmpty() })) }
-        val accountTimeout = if (playback) minOf(config.timeoutSeconds,6) else config.timeoutSeconds
-        val accountTrace=trace?.operation(song.platform,config.quality)
-        val resolved=accountTrace.measure(MusicPlaybackStage.ACCOUNT) {
-          withTimeout(accountTimeout*1000L){
-            if(song.platform=="tx")platformApi.qqAccountPlayback(song,config.quality)
-            else {
-              val info=JsonObject(song.raw+mapOf("songmid" to JsonPrimitive(song.id)))
-              val raw=runtime.run("","__lxAccountUrl($info,${JsonPrimitive(config.quality)})",accountTimeout,true,cookie("wy"),playback=playback,trace=accountTrace).jsonObject
-              ResolvedMusic(song,raw["url"]?.jsonPrimitive?.content.orEmpty(),accountSource,config.quality)
-            }
-          }
-        }
-        val url=resolved.url
-        if(!(url.startsWith("https://") || url.startsWith("http://")) || failedPlaybackLinks.blocked(url))throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"账号未返回可用播放链接")
-        return resolutionState.remember(song,snapshot,resolved).also{status.value="${musicPlatforms[song.platform]}账号 · 请求音质 ${config.quality}"}
-      }catch(e:TimeoutCancellationException){currentCoroutineContext().ensureActive();accountError=e;accountFailure="账号取流超时";if(playback)resolutionState.ifCurrent(snapshot.revision){routeBackoff.failed(accountRoute,e)};status.value="账号取流超时，正在尝试音源"}
-       catch(e:CancellationException){throw e}catch(e:Exception){accountError=e;accountFailure=safeMessage(e);if(playback)resolutionState.ifCurrent(snapshot.revision){routeBackoff.failed(accountRoute,e)};trace?.failure(musicFailure(e));status.value="账号接口暂不可用，正在尝试音源"}finally{if(playback)routeBackoff.released(accountPermit)}
-    }
-    if(config.lockedSource.isNotBlank())require(active.any{it.id==config.lockedSource}){"固定音源尚未可用，请授权启用或明确解除固定"}
-    if(active.isEmpty())throw MusicResolutionException(accountError?.let(::musicFailure)?:MusicFailureKind.UNAVAILABLE,
-      accountFailure?.let{"账号播放失败：$it"} ?: "请先到音乐设置导入并启用音源",cause=accountError)
-    var count=0;var last="没有音源支持 ${musicPlatforms[song.platform]}";var lastError:Throwable?=null
-    val codeBySource=mutableMapOf<String,String>()
-    val limit=if(playback)1 else if(config.autoSwitch)config.attempts else 1
-    suspend fun attempt(candidate:OnlineSong,fallbackQualities:Boolean=false):ResolvedMusic?{
-      val eligible = active.filter { candidate.platform in it.platforms && it.id !in exclude }.associateBy { it.id }
-      for(sourceId in resolutionHealth.ordered(candidate.platform, eligible.keys.toList())) {
-        val source = eligible.getValue(sourceId)
-        val supported=musicResolutionQualities(config,source.platforms[candidate.platform].orEmpty())
-        // Try each source once before spending the remaining budget on lower qualities.
-        for(q in if(fallbackQualities)supported.drop(1) else supported.take(1)){
-          val route=MusicResolutionRoute(candidate.platform,source.id,source.digest,q)
-          val sourceTrace=trace?.operation(candidate.platform,q)
-          if(playback && !routeBackoff.available(route,manualRetry)) {
-            sourceTrace?.record(MusicPlaybackStage.SOURCE,MusicPlaybackOutcome.COOLDOWN)
-            last="音源暂时退避，请稍后重试或切换音源"
-            continue
-          }
-          if(count>=limit)return null
-          val permit=if(playback)routeBackoff.acquire(route,manualRetry) ?: continue else null
-          count++
-          status.value="正在解析 · ${source.name} · ${musicPlatforms[candidate.platform]} · $q（$count/$limit）"
-          try {
-            val raw=codeBySource[source.id] ?: resolutionCode(source,snapshot).also{codeBySource[source.id]=it}
-            val response=sourceTrace.measure(MusicPlaybackStage.SOURCE) {
-              runtime.runInstalledSource(source.id,raw,candidate,q,config.timeoutSeconds,playback=playback,trace=sourceTrace)
-            }
-            val url=when(response){is JsonPrimitive->response.content;is JsonObject->response["url"]?.jsonPrimitive?.content;else->null}.orEmpty()
-            if(!(url.startsWith("https://")||url.startsWith("http://")) || failedPlaybackLinks.blocked(url))throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"音源未返回可用播放链接")
-            MusicSourceNetworkPolicy(source.requireAuthorization().permissions).validate(url)
-            val expiry=(response as? JsonObject)?.get("expiresAtMillis")?.jsonPrimitive?.longOrNull
-            currentCoroutineContext().ensureActive()
-            val headers=musicSourcePlaybackHeaders((response as? JsonObject)?.get("headers"))
-            return resolutionState.remember(song,snapshot,ResolvedMusic(candidate,url,source.id,q,headers=headers,expiresAtMillis=expiry)).also{status.value="${source.name} · ${musicPlatforms[candidate.platform]} · 请求音质 $q" }
-          }catch(e:CancellationException){throw e}catch(e:Exception){
-            if(playback)resolutionState.ifCurrent(snapshot.revision){routeBackoff.failed(route,e)}
-            sourceTrace?.failure(musicFailure(e))
-            last=safeMessage(e);lastError=e
-          }finally{if(playback)routeBackoff.released(permit)}
-        }
-      };return null
-    }
-    attempt(song)?.let{return it}
-    if(config.autoSwitch&&config.crossPlatform&&config.lockedSource.isBlank()&&count<limit){
-      for(p in musicPlatforms.keys.filter{platform->platform!="all"&&platform!="bili"&&platform!=song.platform&&active.any{s->platform in s.platforms}}){
-        if(count>=limit)break
-        // No search request is useful when every permitted route on that platform is cooling down.
-        if(playback && active.none { source -> source.id !in exclude && musicResolutionQualities(config,source.platforms[p].orEmpty()).take(1).any { q -> routeBackoff.available(MusicResolutionRoute(p,source.id,source.digest,q),manualRetry) } })continue
-        val searchTrace=trace?.operation(p)
-        val found=try{searchTrace.measure(MusicPlaybackStage.SEARCH) { search(song.title+" "+song.artist,p,playback=playback,trace=searchTrace,forResolution=true).songs }}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
-        val match=found.firstOrNull{sameRecording(song,it)} ?: continue
-        attempt(match)?.let{return it}
+  internal fun selectedQuality(identity: String, value: ResolvedMusic) {
+    resolutionState.ifCurrent(value.contextRevision) {
+      val label = resolvedMusicQualityLabel(value.source, value.quality)
+      playbackQualities.update { old ->
+        val keep = if (old.size >= 256) old.entries.drop(1).associate { it.toPair() } else old
+        keep + (identity to label)
       }
     }
-    if(config.autoSwitch&&config.downgrade&&count<limit)attempt(song,true)?.let{return it}
-    val failureMessage=accountFailure?.let{"账号：$it；音源：$last"} ?: last
-    status.value="解析失败：$failureMessage"
-    val cause=lastError?:accountError
-    throw MusicResolutionException(cause?.let(::musicFailure)?:MusicFailureKind.UNAVAILABLE,"播放链接获取失败：$failureMessage",cause=cause)
   }
-  /** Invalidate only the URL that failed, leaving a newer concurrent resolution intact. */
-  fun playbackLinkFailed(song:OnlineSong,resolved:ResolvedMusic,markSource:Boolean,error:Throwable?=null) {
-    resolutionState.invalidate(resolved)
-    resolutionState.ifCurrent(resolved.contextRevision){failedPlaybackLinks.failed(resolved.url)}
-    if(markSource)resolutionState.ifCurrent(resolved.contextRevision) {
-      if(error!=null)routeBackoff.failed(MusicResolutionRoute(resolved.song.platform,resolved.source,
-        if(resolved.source in setOf("account.wy","account.tx"))platformAccountRevision.value.toString() else resolved.sourceDigest,resolved.quality),error)
-      if(resolved.source in setOf("account.wy","account.tx")) resolutionHealth.failed("${resolved.source}:${platformAccountRevision.value}")
-      else resolutionHealth.failed("${resolved.song.platform}:${resolved.source}")
-    }
-  }
-  fun playbackLinkConnected(resolved:ResolvedMusic) {
-    resolutionState.ifCurrent(resolved.contextRevision) {
-    if(resolved.source in setOf("account.wy","account.tx")) routeBackoff.succeeded(MusicResolutionRoute(resolved.song.platform,resolved.source,platformAccountRevision.value.toString(),resolved.quality))
-    else {
-      routeBackoff.succeeded(MusicResolutionRoute(resolved.song.platform,resolved.source,resolved.sourceDigest,resolved.quality))
-      resolutionHealth.succeeded(resolved.song.platform,resolved.source)
-    }
-    }
-  }
+
   fun resolvedSong(song:OnlineSong):OnlineSong=try{resolutionState.cached(song,resolutionSnapshot())?.song?:song}catch(_:CancellationException){song}
-  suspend fun lyrics(song:OnlineSong):String?=try{
-    // The resolver can select the same recording on another platform. Its ID owns the lyrics.
-    val resolved=resolutionState.cached(song,resolutionSnapshot())
-    val actual=resolvedSong(song)
-    if(resolved?.source=="bilibili"||resolved?.source?.startsWith("mv.")==true||actual.kind=="mv"||actual.platform !in listOf("wy","tx"))null else runtime.run("","__lxLyric(${JsonPrimitive(actual.platform)},${actual.raw})",options.value.timeoutSeconds,true).jsonObject["lyric"]?.jsonPrimitive?.contentOrNull
-  }catch(e:CancellationException){throw e}catch(_:Exception){null}
+  suspend fun lyrics(song:OnlineSong):String? = loadCatalogLrc(song, {
+    resolutionState.cached(song,resolutionSnapshot())
+  }) { candidate ->
+    val info = buildJsonObject { put("songmid", candidate.id) }
+    (runtime.run("","__lxLyric(${JsonPrimitive(candidate.platform)},$info)",
+      options.value.timeoutSeconds,true).jsonObject["lyric"] as? JsonPrimitive)?.contentOrNull
+  }
   fun cookie(platform:String):String=prefs.getString("cookie.$platform","").orEmpty()
   fun accountLabel(platform:String):String=prefs.getString("account.$platform","").orEmpty()
   suspend fun saveAccount(platform:String,cookie:String):String=withContext(Dispatchers.IO){
@@ -614,12 +463,14 @@ class OnlineMusicRepository(val context: Context) {
     lock.withLock {
       val updated=if(account==null)accounts.value-platform else accounts.value+(platform to account)
       resolutionState.change {
-        rotateAudioCacheEpoch()
-        save("accounts",updated)
-        check(prefs.edit().putString("cookie.$platform",cookie).putString("account.$platform",label).commit())
+        check(prefs.edit()
+          .putString("accounts",json.encodeToString(updated))
+          .putString("audio_cache_scope_v2",UUID.randomUUID().toString())
+          .putLong("music_account_revision",platformAccountRevision.value+1)
+          .putString("cookie.$platform",cookie).putString("account.$platform",label).commit())
         accountLabels.value=accountLabels.value+(platform to label)
         accounts.value=updated
-        platformAccountRevision.update { it + 1 }
+        platformAccountRevision.update { it + 1 };resetResolutionHints()
       }
     }
   }
@@ -634,11 +485,16 @@ class OnlineMusicRepository(val context: Context) {
       if (identityChanged) platformLists.invalidatePlatform(platform)
       val updated=accounts.value+(platform to account)
       val publish={
-        if(identityChanged || validityChanged)rotateAudioCacheEpoch()
-        save("accounts",updated)
+        val changed=identityChanged || validityChanged
+        val label=if(account.verified) "已验证 · ${account.nickname.ifBlank{musicPlatforms[platform].orEmpty()}}" else null
+        val edit=prefs.edit().putString("accounts",json.encodeToString(updated))
+        if(changed)edit.putString("audio_cache_scope_v2",UUID.randomUUID().toString())
+          .putLong("music_account_revision",platformAccountRevision.value+1)
+        if(label!=null)edit.putString("account.$platform",label)
+        check(edit.commit())
         accounts.value=updated
-        if (identityChanged || validityChanged) platformAccountRevision.update { it + 1 }
-        if(account.verified){val label="已验证 · ${account.nickname.ifBlank{musicPlatforms[platform].orEmpty()}}";check(prefs.edit().putString("account.$platform",label).commit());accountLabels.value=accountLabels.value+(platform to label)}
+        if(label!=null)accountLabels.value=accountLabels.value+(platform to label)
+        if(changed){platformAccountRevision.update { it + 1 };resetResolutionHints()}
       }
       if(identityChanged || validityChanged)resolutionState.change(publish) else publish()
     }
@@ -666,12 +522,14 @@ class OnlineMusicRepository(val context: Context) {
     lock.withLock {
       val updated=accounts.value-platform
       resolutionState.change {
-        rotateAudioCacheEpoch()
-        save("accounts",updated)
-        check(prefs.edit().remove("cookie.$platform").remove("account.$platform").commit())
+        check(prefs.edit()
+          .putString("accounts",json.encodeToString(updated))
+          .putString("audio_cache_scope_v2",UUID.randomUUID().toString())
+          .putLong("music_account_revision",platformAccountRevision.value+1)
+          .remove("cookie.$platform").remove("account.$platform").commit())
         accountLabels.value=accountLabels.value+(platform to "")
         accounts.value=updated
-        platformAccountRevision.update { it + 1 }
+        platformAccountRevision.update { it + 1 };resetResolutionHints()
       }
     }
     Unit
@@ -683,6 +541,15 @@ class OnlineMusicRepository(val context: Context) {
     val list=(raw["list"] as? JsonArray).orEmpty().mapNotNull{normalize("wy",it as? JsonObject ?: return@mapNotNull null)}
     return MusicPage(list,(raw["allPage"]?.jsonPrimitive?.intOrNull ?: page)>page)
   }
+  internal fun cacheAdmission(snapshot: MusicResolutionSnapshot, ticket: MusicPlaybackRequests.Ticket): MusicCacheAdmission =
+    MusicCacheAdmission(publishIfCurrent = { publish -> ifPlaybackContextCurrent(snapshot, ticket, publish) }) { commit ->
+      catalogScope.launch { commit() }
+    }
+
+  internal fun evictAudio(key: String) {
+    audioCache.invalidate(key) { remove -> catalogScope.launch { remove() } }
+  }
+
   internal fun downloadedAudio(identity:String):File? {
     val scoped=app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION
     val legacy=if(scoped)MusicDownloadOwnership.legacyTrackId(context,identity) else null
@@ -703,29 +570,34 @@ class OnlineMusicRepository(val context: Context) {
       snapshot.audioCacheScope?.let{audioCache.find(it,identity,songs.value.firstOrNull{song->song.identity==identity}?.duration ?: 0)}
     }
   }
-  suspend fun clearCaches()=withContext(Dispatchers.IO){pageCache.clear();audioCache.clear();MusicArtworkStore.clear(context);platformLists.clear();resolutionState.change { platformAccountRevision.update { it + 1 } }}
-  companion object{
-    fun safeMessage(e:Throwable):String=if(e is TimeoutCancellationException)"请求超时" else if(e is javax.net.ssl.SSLException)"安全连接验证失败，请更新应用或稍后重试" else e.message.orEmpty().replace(Regex("https?://[^\\s]+"),"[接口地址]").replace(Regex("(?i)(cookie|token|key)[:=][^\\s,;]+"),"$1=[已隐藏]").take(180).ifBlank{"请求失败"}
-    fun sameRecording(a:OnlineSong,b:OnlineSong):Boolean=MusicRecordingMatch.matches(a.title,a.artist,a.duration.toDouble(),b.title,b.artist,b.duration.toDouble(),8.0)
+  suspend fun clearCaches() = withContext(Dispatchers.IO) {
+    resolutionState.change { resetResolutionHints(); bilibili.clear() }
+    audioCache.clear()
+    MusicArtworkStore.clear(context)
+    platformLists.clear()
+  }
+
+  companion object {
+    fun safeMessage(e: Throwable): String = when (e) {
+      is TimeoutCancellationException -> "请求超时"
+      is javax.net.ssl.SSLException -> "安全连接验证失败，请更新应用或稍后重试"
+      else -> MusicRedaction.clean(e.message).ifBlank { "请求失败" }
+    }
+    fun sameRecording(a: OnlineSong, b: OnlineSong) = MusicRecordingMatch.recording(a, b).accepted
   }
 }
 
 object OnlineMusic {
   @Volatile private var instance:OnlineMusicRepository?=null
   fun get(context:Context):OnlineMusicRepository=instance ?: synchronized(this){instance ?: OnlineMusicRepository(context.applicationContext).also{instance=it}}
-  /** Call when a future frontend leaves online playback; existing player code stays unchanged. */
-  fun cancelPendingPlayback(context:Context) { get(context).playbackRequests.cancelPending() }
-  /** Explicit retry hook for the future frontend; normal HTTP reopen never bypasses backoff. */
-  fun retryPlayback(context:Context,uri:String):String {
+  internal fun cancelPlayback() { instance?.playbackRequests?.cancelPending() }
+
+  fun cancelPendingPlayback(context: Context) { get(context).playbackRequests.cancelPending() }
+
+  fun retryPlayback(context: Context, uri: String): String {
     require(uri.startsWith("lxmusic://"))
-    return MusicGateway.get(context).url(uri,manualRetry=true)
+    return MusicGateway.get(context).url(uri, manualRetry = true)
   }
-  fun gateway(context:Context,uri:String,forDownload:Boolean=false):String=if(uri.startsWith("lxmusic://")) {
-    // Explicit user downloads remain direct offline files. Automatic cache hits, however,
-    // must retain their gateway ticket/configuration until response publication.
-    val repo=get(context)
-    val downloaded=if(forDownload)null else repo.downloadedAudio(uri)
-    if(downloaded!=null){repo.playbackRequests.select(uri);android.net.Uri.fromFile(downloaded).toString()}
-    else MusicGateway.get(context).url(uri,forDownload=forDownload)
-  } else uri
+  fun gateway(context: Context, uri: String, forDownload: Boolean = false): String =
+    if (uri.startsWith("lxmusic://")) MusicGateway.get(context).url(uri, forDownload = forDownload) else uri
 }

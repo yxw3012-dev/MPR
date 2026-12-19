@@ -1,4 +1,5 @@
 // Extracted from LX-X Music, Apache-2.0. See music/NOTICE.txt.
+// MPR: the host owns retries. Validate search envelopes, media identity and full-track grants here.
 const __modules={
 "utils/musicSdk/kw/musicSearch":function(module,exports){
 // import '../../polyfill/array.find'
@@ -112,8 +113,9 @@ module.exports.default = {
     const { body: result, statusCode } = await this.musicSearch(str, page, limit)
     if (statusCode !== 200) throw new Error('酷我搜索请求失败（HTTP ' + statusCode + '）')
     if (!result || (!Array.isArray(result.abslist) && String(result.TOTAL) !== '0'))
-      throw new Error('酷我搜索返回了无法识别的数据')
+      throw __musicFailure('PARSE', '酷我搜索返回了无法识别的数据')
     const list = this.handleResult(result.abslist)
+    if (result.abslist?.length && !list.length) throw __musicFailure('PARSE', '酷我歌曲缺少必要字段')
     const total = Math.max(Number(result.TOTAL) || 0, (page - 1) * limit + list.length)
     return { list, allPage: Math.ceil(total / limit), total, limit, source: 'kw' }
   },
@@ -394,7 +396,7 @@ const formatSingerName = (singers, nameKey = 'name', join = '、') => {
   if (Array.isArray(singers)) {
     const singer = []
     singers.forEach((item) => {
-      let name = item[nameKey]
+      let name = item?.[nameKey]
       if (!name) return
       singer.push(name)
     })
@@ -466,21 +468,18 @@ module.exports.default = {
     let ids = new Set()
     const items = []
 
-    rawData.forEach((item) => {
-      const key = item.Audioid + item.FileHash
-      if (!ids.has(key)) {
-        ids.add(key)
-        items.push(item)
-      }
-
-      for (const childItem of item.Grp || []) {
-        const childKey = childItem.Audioid + childItem.FileHash
-        if (!ids.has(childKey)) {
-          ids.add(childKey)
-          items.push(childItem)
-        }
-      }
-    })
+    function append(item) {
+      if (!item?.FileHash || !item.SongName || !item.Audioid) return
+      const key = String(item.Audioid) + ':' + item.FileHash
+      if (ids.has(key)) return
+      ids.add(key)
+      items.push(item)
+    }
+    for (const item of rawData) {
+      append(item)
+      if (Array.isArray(item?.Grp)) item.Grp.forEach(append)
+    }
+    if (!items.length) throw __musicFailure('PARSE', '酷狗歌曲缺少必要字段')
 
     const hashList = items.map((item) => item.FileHash)
 
@@ -514,16 +513,14 @@ module.exports.default = {
       }
     })
   },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
+  search(str, page = 1, limit) {
     if (limit == null) limit = this.limit
 
     return this.musicSearch(str, page, limit).then(async (result) => {
-      if (!result || result.error_code !== 0) return this.search(str, page, limit, retryNum)
-
-      let list = await this.handleResult(result.data.lists)
-
-      if (list == null) return this.search(str, page, limit, retryNum)
+      if (!result || Number(result.error_code) !== 0)
+        throw __musicFailure('SEARCH_FAILED', '酷狗搜索失败', result?.error_code)
+      if (!Array.isArray(result.data?.lists)) throw __musicFailure('PARSE', '酷狗歌曲列表结构异常')
+      const list = result.data.lists.length ? await this.handleResult(result.data.lists) : []
 
       this.total = result.data.total
       this.page = page
@@ -765,7 +762,6 @@ module.exports.default = {
   allPage: 1,
   successCode: 0,
   musicSearch(str, page, limit, retryNum = 0, searchType = 0) {
-    if (retryNum > 5) return Promise.reject(new Error('搜索失败'))
     const searchRequest = signRequest({
       comm: {
         ct: '11',
@@ -815,10 +811,12 @@ module.exports.default = {
         },
       },
     })
-    return searchRequest.then(({ body }) => {
-      if (!body || !body.req || body.code != this.successCode || body.req.code != this.successCode) {
-        return this.musicSearch(str, page, limit, ++retryNum, searchType)
+    return searchRequest.then(({ body, statusCode }) => {
+      if (statusCode !== 200 || !body || !body.req || body.code != this.successCode || body.req.code != this.successCode) {
+        throw __musicFailure('SEARCH_FAILED', 'QQ 音乐搜索接口失败',
+          body?.code != this.successCode ? body?.code : body?.req?.code)
       }
+      if (!body.req.data?.body) throw __musicFailure('PARSE', 'QQ 音乐缺少搜索数据')
       return body.req.data
     })
   },
@@ -826,33 +824,33 @@ module.exports.default = {
     if (!rawList || !Array.isArray(rawList)) return []
     const list = []
     rawList.forEach((item) => {
-      if (!item.file?.media_mid) return
+      if (!item?.file?.media_mid || !item.mid || !item.title) return
 
       let types = []
       let _types = {}
       const file = item.file
-      if (file.size_128mp3 != 0) {
+      if (Number(file.size_128mp3) > 0) {
         let size = sizeFormate(file.size_128mp3)
         types.push({ type: '128k', size })
         _types['128k'] = {
           size,
         }
       }
-      if (file.size_320mp3 !== 0) {
+      if (Number(file.size_320mp3) > 0) {
         let size = sizeFormate(file.size_320mp3)
         types.push({ type: '320k', size })
         _types['320k'] = {
           size,
         }
       }
-      if (file.size_flac !== 0) {
+      if (Number(file.size_flac) > 0) {
         let size = sizeFormate(file.size_flac)
         types.push({ type: 'flac', size })
         _types.flac = {
           size,
         }
       }
-      if (file.size_hires !== 0) {
+      if (Number(file.size_hires) > 0) {
         let size = sizeFormate(file.size_hires)
         types.push({ type: 'hires', size })
         _types.hires = {
@@ -900,7 +898,7 @@ module.exports.default = {
         songmid: item.mid,
         img:
           albumId === '' || albumId === '空'
-            ? item.singer?.length
+            ? item.singer?.[0]?.mid
               ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${item.singer[0].mid}.jpg`
               : ''
             : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumId}.jpg`,
@@ -914,9 +912,11 @@ module.exports.default = {
   search(str, page = 1, limit) {
     if (limit == null) limit = this.limit
     return this.musicSearch(str, page, limit).then(({ body, meta }) => {
-      let list = this.handleResult(body.item_song)
-
-      this.total = meta.estimate_sum
+      if (!Array.isArray(body.item_song) && Number(meta?.estimate_sum) !== 0)
+        throw __musicFailure('PARSE', 'QQ 音乐歌曲列表结构异常')
+      const list = this.handleResult(body.item_song)
+      if (body.item_song?.length && !list.length) throw __musicFailure('PARSE', 'QQ 音乐缺少媒体标识')
+      this.total = meta?.estimate_sum ?? list.length
       this.page = page
       this.allPage = Math.ceil(this.total / limit)
 
@@ -1245,15 +1245,16 @@ module.exports.default = {
     const code = Number(result?.code)
     if (!result || code !== 200) {
       const status = Number.isInteger(code) && code > 0 && code < 100000 ? '（状态 ' + code + '）' : ''
-      throw new Error('网易云搜索暂未返回可用结果' + status)
+      throw __musicFailure('SEARCH_FAILED', '网易云搜索暂未返回可用结果' + status, code)
     }
     const data = result.data ?? result.result
     const raw = Array.isArray(data?.resources)
-      ? data.resources.map(resource => resource?.baseInfo?.simpleSongData ?? resource?.simpleSongData).filter(Boolean)
+      ? data.resources
       : data?.songs
     const count = data?.totalCount ?? data?.songCount
-    if (!Array.isArray(raw) && count !== 0 && count !== '0') throw new Error('网易云搜索返回了无法识别的数据')
+    if (!Array.isArray(raw) && count !== 0 && count !== '0') throw __musicFailure('PARSE', '网易云搜索返回了无法识别的数据')
     let list = this.handleResult(raw)
+    if (raw?.length && !list.length) throw __musicFailure('PARSE', '网易云歌曲缺少必要字段')
     if (page === 1 && options.enableSerpApi) {
       const serpList = await this.searchBySerpApi(str)
       if (serpList.length) list = uniqueListBySongId([...serpList, ...list])
@@ -2030,6 +2031,7 @@ module.exports.default = {
     const list = []
     const ids = new Set()
 
+    if (!Array.isArray(rawData)) throw __musicFailure('PARSE', '咪咕歌曲列表结构异常')
     rawData.forEach((item) => {
       (Array.isArray(item) ? item : [item]).forEach((data) => {
         const name = data?.songName ?? data?.name
@@ -2116,13 +2118,13 @@ module.exports.default = {
       raw = data?.resultList ?? data?.result
       if (!Array.isArray(raw)) {
         if (data?.totalCount === 0 || data?.totalCount === '0') raw = []
-        else throw new Error('咪咕搜索返回了无法识别的数据')
+        else throw __musicFailure('PARSE', '咪咕搜索返回了无法识别的数据')
       }
       if (data.totalCount != null && Number.isFinite(Number(data.totalCount)))
         totalCount = Number(data.totalCount)
     }
     const list = this.filterData(raw)
-    if (raw.length && !list.length) throw new Error('咪咕搜索返回了无法识别的数据')
+    if (raw.length && !list.length) throw __musicFailure('PARSE', '咪咕搜索返回了无法识别的数据')
     // The web response provides no total count, so a full page may have a successor.
     const allPage = totalCount === null ? page + Number(raw.length >= pageSize)
       : Math.max(page, Math.ceil(totalCount / pageSize))
@@ -2135,336 +2137,16 @@ exports.createSignature=createSignature;
 },
 "utils/musicSdk/wy/lyric":function(module,exports){
 const { httpFetch }=__require("utils/request");
-const { eapi }=__require("utils/musicSdk/wy/utils/crypto");
-// import { decodeName } from '../..'
-
-// const parseLyric = (str, lrc) => {
-//   if (!str) return ''
-
-//   str = str.replace(/\r/g, '')
-
-//   let lxlyric = str.replace(/\[((\d+),\d+)\].*/g, str => {
-//     let result = str.match(/\[((\d+),\d+)\].*/)
-//     let time = parseInt(result[2])
-//     let ms = time % 1000
-//     time /= 1000
-//     let m = parseInt(time / 60).toString().padStart(2, '0')
-//     time %= 60
-//     let s = parseInt(time).toString().padStart(2, '0')
-//     time = `${m}:${s}.${ms}`
-//     str = str.replace(result[1], time)
-
-//     let startTime = 0
-//     str = str.replace(/\(0,1\) /g, ' ').replace(/\(\d+,\d+\)/g, time => {
-//       const [start, end] = time.replace(/^\((\d+,\d+)\)$/, '$1').split(',')
-
-//       time = `<${parseInt(startTime + parseInt(start))},${end}>`
-//       startTime = parseInt(startTime + parseInt(end))
-//       return time
-//     })
-
-//     return str
-//   })
-
-//   lxlyric = decodeName(lxlyric)
-//   return lxlyric.trim()
-// }
-
-const eapiRequest = (url, data) => {
-  return httpFetch('https://interface3.music.163.com/eapi/song/lyric/v1', {
-    method: 'post',
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
-      origin: 'https://music.163.com',
-      // cookie: '',
-    },
-    form: eapi(url, data),
-  })
-  // requestObj.promise = requestObj.promise.then(({ body }) => {
-  //   // console.log(raw)
-  //   console.log(body)
-  //   // console.log(eapiDecrypt(raw))
-  //   // return eapiDecrypt(raw)
-  //   return body
-  // })
-  // return requestObj
-}
-
-const parseTools = {
-  rxps: {
-    info: /^{"/,
-    lineTime: /^\[(\d+),\d+\]/,
-    wordTime: /\(\d+,\d+,\d+\)/,
-    wordTimeAll: /(\(\d+,\d+,\d+\))/g,
-  },
-  msFormat(timeMs) {
-    if (Number.isNaN(timeMs)) return ''
-    let ms = timeMs % 1000
-    timeMs /= 1000
-    let m = parseInt(timeMs / 60)
-      .toString()
-      .padStart(2, '0')
-    timeMs %= 60
-    let s = parseInt(timeMs).toString().padStart(2, '0')
-    return `[${m}:${s}.${ms}]`
-  },
-  parseLyric(lines) {
-    const lxlrcLines = []
-    const lrcLines = []
-
-    for (let line of lines) {
-      line = line.trim()
-      let result = this.rxps.lineTime.exec(line)
-      if (!result) {
-        if (line.startsWith('[offset')) {
-          lxlrcLines.push(line)
-          lrcLines.push(line)
-        }
-        continue
-      }
-
-      const startMsTime = parseInt(result[1])
-      const startTimeStr = this.msFormat(startMsTime)
-      if (!startTimeStr) continue
-
-      let words = line.replace(this.rxps.lineTime, '')
-
-      lrcLines.push(`${startTimeStr}${words.replace(this.rxps.wordTimeAll, '')}`)
-
-      let times = words.match(this.rxps.wordTimeAll)
-      if (!times) continue
-      times = times.map((time) => {
-        const result = /\((\d+),(\d+),\d+\)/.exec(time)
-        return `<${Math.max(parseInt(result[1]) - startMsTime, 0)},${result[2]}>`
-      })
-      const wordArr = words.split(this.rxps.wordTime)
-      wordArr.shift()
-      const newWords = times.map((time, index) => `${time}${wordArr[index]}`).join('')
-      lxlrcLines.push(`${startTimeStr}${newWords}`)
-    }
-    return {
-      lyric: lrcLines.join('\n'),
-      lxlyric: lxlrcLines.join('\n'),
-    }
-  },
-  parseHeaderInfo(str) {
-    str = str.trim()
-    str = str.replace(/\r/g, '')
-    if (!str) return null
-    const lines = str.split('\n')
-    return lines.map((line) => {
-      if (!this.rxps.info.test(line)) return line
-      try {
-        const info = JSON.parse(line)
-        const timeTag = this.msFormat(info.t)
-        return timeTag ? `${timeTag}${info.c.map((t) => t.tx).join('')}` : ''
-      } catch {
-        return ''
-      }
-    })
-  },
-  getIntv(interval) {
-    if (!interval) return 0
-    if (!interval.includes('.')) interval += '.0'
-    let arr = interval.split(/:|\./)
-    while (arr.length < 3) arr.unshift('0')
-    const [m, s, ms] = arr
-    return parseInt(m) * 3600000 + parseInt(s) * 1000 + parseInt(ms)
-  },
-  fixTimeTag(lrc, targetlrc) {
-    let lrcLines = lrc.split('\n')
-    const targetlrcLines = targetlrc.split('\n')
-    const timeRxp = /^\[([\d:.]+)\]/
-    let temp = []
-    let newLrc = []
-    targetlrcLines.forEach((line) => {
-      const result = timeRxp.exec(line)
-      if (!result) return
-      const words = line.replace(timeRxp, '')
-      if (!words.trim()) return
-      const t1 = this.getIntv(result[1])
-
-      while (lrcLines.length) {
-        const lrcLine = lrcLines.shift()
-        const lrcLineResult = timeRxp.exec(lrcLine)
-        if (!lrcLineResult) continue
-        const t2 = this.getIntv(lrcLineResult[1])
-        if (Math.abs(t1 - t2) < 100) {
-          const lrc = line.replace(timeRxp, lrcLineResult[0]).trim()
-          if (!lrc) continue
-          newLrc.push(lrc)
-          break
-        }
-        temp.push(lrcLine)
-      }
-      lrcLines = [...temp, ...lrcLines]
-      temp = []
-    })
-    return newLrc.join('\n')
-  },
-  parse(ylrc, ytlrc, yrlrc, lrc, tlrc, rlrc) {
-    const info = {
-      lyric: '',
-      tlyric: '',
-      rlyric: '',
-      lxlyric: '',
-    }
-    if (ylrc) {
-      let lines = this.parseHeaderInfo(ylrc)
-      if (lines) {
-        const result = this.parseLyric(lines)
-        if (ytlrc) {
-          const lines = this.parseHeaderInfo(ytlrc)
-          if (lines) {
-            // if (lines.length == result.lyricLines.length) {
-            info.tlyric = this.fixTimeTag(result.lyric, lines.join('\n'))
-            // } else info.tlyric = lines.join('\n')
-          }
-        }
-        if (yrlrc) {
-          const lines = this.parseHeaderInfo(yrlrc)
-          if (lines) {
-            // if (lines.length == result.lyricLines.length) {
-            info.rlyric = this.fixTimeTag(result.lyric, lines.join('\n'))
-            // } else info.rlyric = lines.join('\n')
-          }
-        }
-
-        const timeRxp = /^\[[\d:.]+\]/
-        const headers = lines.filter((l) => timeRxp.test(l)).join('\n')
-        info.lyric = `${headers}\n${result.lyric}`
-        info.lxlyric = result.lxlyric
-        return info
-      }
-    }
-    if (lrc) {
-      const lines = this.parseHeaderInfo(lrc)
-      if (lines) info.lyric = lines.join('\n')
-    }
-    if (tlrc) {
-      const lines = this.parseHeaderInfo(tlrc)
-      if (lines) info.tlyric = lines.join('\n')
-    }
-    if (rlrc) {
-      const lines = this.parseHeaderInfo(rlrc)
-      if (lines) info.rlyric = lines.join('\n')
-    }
-
-    return info
-  },
-}
-
-// https://github.com/Binaryify/NeteaseCloudMusicApi/pull/1523/files
-// export default songmid => {
-//   const requestObj = httpFetch('https://music.163.com/api/linux/forward', {
-//     method: 'post',
-//     'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
-//     form: linuxapi({
-//       method: 'POST',
-//       url: 'https://music.163.com/api/song/lyric?_nmclfl=1',
-//       params: {
-//         id: songmid,
-//         tv: -1,
-//         lv: -1,
-//         rv: -1,
-//         kv: -1,
-//       },
-//     }),
-//   })
-//   requestObj.promise = requestObj.promise.then(({ body }) => {
-//     if (body.code !== 200 || !body?.lrc?.lyric) return Promise.reject(new Error('Get lyric failed'))
-//     // console.log(body)
-//     return {
-//       lyric: body.lrc.lyric,
-//       tlyric: body.tlyric?.lyric ?? '',
-//       rlyric: body.romalrc?.lyric ?? '',
-//       // lxlyric: parseLyric(body.klyric.lyric),
-//     }
-//   })
-//   return requestObj
-// }
-
-// https://github.com/lyswhut/lx-music-mobile/issues/370
-const fixTimeLabel = (lrc, tlrc, romalrc) => {
-  if (lrc) {
-    let newLrc = lrc.replace(/\[(\d{2}:\d{2}):(\d{2})]/g, '[$1.$2]')
-    let newTlrc = tlrc?.replace(/\[(\d{2}:\d{2}):(\d{2})]/g, '[$1.$2]') ?? tlrc
-    if (newLrc != lrc || newTlrc != tlrc) {
-      lrc = newLrc
-      tlrc = newTlrc
-      if (romalrc)
-        romalrc = romalrc
-          .replace(/\[(\d{2}:\d{2}):(\d{2,3})]/g, '[$1.$2]')
-          .replace(/\[(\d{2}:\d{2}\.\d{2})0]/g, '[$1]')
-    }
-  }
-
-  return { lrc, tlrc, romalrc }
-}
-
-// https://github.com/Binaryify/NeteaseCloudMusicApi/blob/master/module/lyric_new.js
-const getLyricWithRetry = (songmid, retryNum = 0) => {
-  const requestObj = eapiRequest('/api/song/lyric/v1', {
-    id: songmid,
-    cp: false,
-    tv: 0,
-    lv: 0,
-    rv: 0,
-    kv: 0,
-    yv: 0,
-    ytv: 0,
-    yrv: 0,
-  })
-
-  const promise = new Promise((resolve, reject) => {
-    const attempt = (num) => {
-      requestObj.promise.then(({ body, statusCode }) => {
-        if (statusCode !== 200 || body.code !== 200) {
-          throw new Error('获取歌词响应码无效');
-        }
-
-        if (body?.lrc?.lyric) {
-          const fixTimeLabelLrc = fixTimeLabel(body.lrc.lyric, body.tlyric?.lyric, body.romalrc?.lyric);
-          const info = parseTools.parse(
-            body.yrc?.lyric,
-            body.ytlrc?.lyric,
-            body.yromalrc?.lyric,
-            fixTimeLabelLrc.lrc,
-            fixTimeLabelLrc.tlrc,
-            fixTimeLabelLrc.romalrc,
-          );
-          resolve(info);
-        } else {
-          resolve({ lyric: '', tlyric: '', rlyric: '', lxlyric: '' });
-        }
-      }).catch(error => {
-        if (num >= 2) {
-          console.error(`获取歌词失败 (已达最大重试次数): ${songmid}`, error);
-          reject(new Error('Get lyric failed'));
-        } else {
-          console.log(`获取歌词失败，将在200ms后进行第 ${num + 2} 次重试...`);
-          setTimeout(() => {
-            const nextRequest = eapiRequest('/api/song/lyric/v1', { id: songmid, cp: false, tv: 0, lv: 0, rv: 0, kv: 0, yv: 0, ytv: 0, yrv: 0 });
-            requestObj.promise = nextRequest.promise;
-            requestObj.cancelHttp = nextRequest.cancelHttp;
-            attempt(num + 1);
-          }, 200);
-        }
-      });
-    };
-
-    attempt(0);
-  });
-
-  return {
-    promise,
-    cancelHttp: requestObj.cancelHttp,
-  }
-}
-
-module.exports.default = (songmid) => {
-  return getLyricWithRetry(songmid)
+// Public LRC by catalog ID. No account session is required for this endpoint.
+module.exports.default = async (songmid) => {
+  const id = String(songmid ?? '');
+  if (!/^\d{1,24}$/.test(id)) return { lyric: '' };
+  const { body } = await httpFetch(
+    'https://music.163.com/api/song/lyric?id=' + encodeURIComponent(id) + '&lv=-1&kv=-1&tv=-1',
+    { accountCookie: false, headers: { Accept: 'application/json' } },
+  ).promise;
+  if (Number(body?.code) !== 200 || typeof body.lrc?.lyric !== 'string') return { lyric: '' };
+  return { lyric: body.lrc.lyric, tlyric: body.tlyric?.lyric ?? '', rlyric: body.romalrc?.lyric ?? '' };
 }
 
 
@@ -2478,16 +2160,23 @@ module.exports.default = {
     matchLrc: /.+"lyric":"([\w=+/]*)".+/,
   },
   getLyric(songmid) {
+    if (!/^[A-Za-z0-9]{8,24}$/.test(String(songmid ?? ''))) return Promise.resolve({ lyric: '' });
     const requestObj = httpFetch(
-      `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${songmid}&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&platform=yqq`,
+      `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(songmid)}&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&platform=yqq`,
       {
+        accountCookie: false,
         headers: {
           Referer: 'https://y.qq.com/portal/player.html',
         },
       }
     )
     requestObj.promise = requestObj.promise.then(({ body }) => {
-      if (body.code != 0 || !body.lyric) return Promise.reject(new Error('Get lyric failed'))
+      if (typeof body === 'string') {
+        const jsonp = body.trim().match(/^[\w.$]+\s*\(([\s\S]+)\)\s*;?$/);
+        if (!jsonp) return { lyric: '' };
+        try { body = JSON.parse(jsonp[1]); } catch (_) { return { lyric: '' }; }
+      }
+      if (Number(body?.code) !== 0 || typeof body?.lyric !== 'string' || !body.lyric) return { lyric: '' };
       return {
         lyric: decodeName(b64DecodeUnicode(body.lyric)),
         tlyric: decodeName(b64DecodeUnicode(body.trans)),
@@ -3093,31 +2782,7 @@ const settingState=__default(__require("store/setting/state"));
 
 const getSongId = songInfo => songInfo.songmid || songInfo.meta?.songId
 
-const getNoCopyrightRcmdSongId = songInfo => {
-  const noCopyrightRcmd = songInfo.noCopyrightRcmd || songInfo.meta?.noCopyrightRcmd
-  if (!noCopyrightRcmd) return null
-
-  return noCopyrightRcmd.songId || noCopyrightRcmd.id || noCopyrightRcmd.song?.id || null
-}
-
-const createFallbackSongInfo = (songInfo, songId) => ({
-  ...songInfo,
-  songmid: songId,
-  meta: {
-    ...songInfo.meta,
-    songId,
-    originalSongId: getSongId(songInfo),
-  },
-})
-
-const getMusicUrl = (songInfo, type, retryNum = 0, noCopyrightFallbackUsed = false) => {
-  if (retryNum > 2) {
-    const requestObj = {}
-    requestObj.promise = Promise.reject(new Error('try max num'))
-    requestObj.cancelHttp = () => { }
-    return requestObj
-  }
-
+const getMusicUrl = (songInfo, type) => {
   const songId = getSongId(songInfo)
   const targetPrefer = {
     level: 'standard', // standard, higher, exhigh, lossless, hires, jyeffect, jymaster
@@ -3165,46 +2830,20 @@ const getMusicUrl = (songInfo, type, retryNum = 0, noCopyrightFallbackUsed = fal
   })
 
   requestObj.promise = requestObj.promise.then(({ body, statusCode }) => {
-    if (statusCode !== 200 || body.code !== 200) {
-      throw new Error('Cookie request failed')
-    }
-
-    const data = body.data[0]
+    if (statusCode !== 200 || body?.code !== 200)
+      throw __musicFailure('PARSE', '网易云账号播放接口错误', body?.code)
+    const data = Array.isArray(body.data) ? body.data[0] : null
+    if (!data?.id) throw __musicFailure('PARSE', '网易云缺少歌曲标识')
+    if (String(data.id) !== String(songId)) throw __musicFailure('MATCH_REJECTED', '网易云返回了其他歌曲')
+    __musicGrant(data)
     if (!data.url) {
-      const fallbackSongId = getNoCopyrightRcmdSongId(songInfo)
-      console.log(`wy api-cookie no url for songId: ${songId}, noCopyrightRcmd songId: ${fallbackSongId || 'none'}`)
-      if (
-        fallbackSongId &&
-        !noCopyrightFallbackUsed &&
-        String(fallbackSongId) !== String(songId)
-      ) {
-        console.log(`wy api-cookie fallback to noCopyrightRcmd songId: ${songId} -> ${fallbackSongId}`)
-        const newRequestObj = getMusicUrl(
-          createFallbackSongInfo(songInfo, fallbackSongId),
-          type,
-          0,
-          true
-        )
-        requestObj.cancelHttp = newRequestObj.cancelHttp
-        return newRequestObj.promise
-      }
-      if (data.fee === 1 || data.fee === 4) {
-        return Promise.reject(new Error('VIP 歌曲或无版权，无法通过 Cookie 获取'))
-      }
-      return Promise.reject(new Error('未能获取到播放链接'))
+      if (data.fee === 1 || data.fee === 4)
+        throw __musicFailure('PERMISSION', '账号未取得此歌曲播放权限', data.code)
+      throw __musicFailure('NOT_FOUND', '网易云未返回歌曲地址', data.code)
     }
-
-    if (data.freeTrialInfo) throw new Error('账号仅提供试听片段，请确认歌曲播放权限')
-    return { type, url: data.url, level: data.level }
-  }).catch(err => {
-    if (err.message.includes('VIP') || err.message.includes('未能获取') || err.message.includes('试听')) {
-      throw err
-    }
-
-    console.log('wy api-cookie getMusicUrl error, retrying...', retryNum + 1)
-    const newRequestObj = getMusicUrl(songInfo, type, retryNum + 1, noCopyrightFallbackUsed)
-    requestObj.cancelHttp = newRequestObj.cancelHttp
-    return newRequestObj.promise
+    if (data.code != null && data.code !== 200)
+      throw __musicFailure('PERMISSION', '网易云拒绝播放', data.code)
+    return { type, url: data.url, level: data.level, expi: data.expi }
   })
 
   return requestObj
@@ -3839,6 +3478,6 @@ globalThis.__lxSearch=async(p,q,page)=>__default(__require('utils/musicSdk/'+p+'
 globalThis.__lxQqMvSearch=async(q,page)=>__default(__require('utils/musicSdk/tx/musicSearch')).musicSearch(q,page,20,0,4);
 globalThis.__lxLyric=async(p,info)=>{const m=__default(__require('utils/musicSdk/'+p+'/lyric'));const r=typeof m==='function'?m(info.songmid||info.id):m.getLyric(info.songmid||info.id,info);return r.promise?await r.promise:await r;};
 globalThis.__lxAccount=()=>__default(__require('utils/musicSdk/wy/user'));
-globalThis.__lxAccountUrl=(info,q)=>__require('utils/musicSdk/wy/api-cookie').getMusicUrl(info,q,0,true).promise;
+globalThis.__lxAccountUrl=(info,q)=>__require('utils/musicSdk/wy/api-cookie').getMusicUrl(info,q).promise;
 globalThis.__lxPlaylist=(id,page)=>__default(__require('utils/musicSdk/wy/songList')).getListDetail(id,page);
 globalThis.__lxDaily=()=>__default(__require('utils/musicSdk/wy/dailyRec')).getList(__accountCookie);

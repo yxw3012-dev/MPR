@@ -478,7 +478,13 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
           entities=s.entities+entities.associateBy{it.id},pages=s.pages+("search" to OnlinePageData(
             (previous.tracks+tracks).distinct(),(previous.entities+entities.map{it.id}).distinct(),more=result.hasMore,completedPages=next)),error=result.searchWarning)}
         persist()
-      }catch(e:CancellationException){throw e}catch(e:Exception){if(current())mutable.update{s->s.copy(
+      }catch(e:CancellationException){
+        // Catalog clear/config rebind can invalidate a live request without a new query.
+        // Do not leave it spinning; superseded/cancelled route jobs never publish at all.
+        if (currentCoroutineContext().isActive && current()) mutable.update { s -> s.copy(
+          pages=s.pages+("search" to (s.pages["search"]?:previous).copy(loading=false,error="搜索设置已变化，请重试"))) }
+        throw e
+      }catch(e:Exception){if(current())mutable.update{s->s.copy(
         pages=s.pages+("search" to (s.pages["search"]?:previous).copy(loading=false,error=safe(e))),error=safe(e))}}
     }
     searchJob=running;running.join()

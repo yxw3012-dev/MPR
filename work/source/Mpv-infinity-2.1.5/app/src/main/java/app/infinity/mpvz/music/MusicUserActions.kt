@@ -22,7 +22,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 object MusicUserActions {
-  /** Decode only our old loopback route. Never infer song identity from a display title. */
+  /** Decode only the supported loopback routes. Never infer song identity from a display title. */
   fun stableIdentity(value:String):String?=MusicIdentity.stable(value)
 
   internal fun isOnlineFavoriteTrack(stableId: String?, originalUri: String?): Boolean =

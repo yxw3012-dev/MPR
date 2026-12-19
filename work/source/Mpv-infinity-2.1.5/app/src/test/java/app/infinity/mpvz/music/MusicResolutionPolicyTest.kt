@@ -43,14 +43,20 @@ class MusicResolutionPolicyTest {
   }
 
   @Test fun accountOrSettingsChangesDoNotReuseASongFailure() {
-    val cooldown = MusicResolutionCooldown<MusicPlaybackFailureKey>(15_000) { 0 }
-    val key=MusicPlaybackFailureKey("wy:1", MusicOptions(), listOf(MusicSource("source","source","1",digest="v1")), 1)
-    cooldown.failed(key)
-    assertTrue(cooldown.blocked(key))
-    assertFalse(cooldown.blocked(key.copy(accountRevision=2)))
-    assertFalse(cooldown.blocked(key.copy(options=key.options.copy(quality="flac"))))
-    assertFalse(cooldown.blocked(key.copy(sources=key.sources.map { it.copy(digest="v2") })))
-    assertFalse(cooldown.blocked(key.copy(song="wy:2")))
+    val state = MusicResolutionState()
+    val source = MusicSource("source", "source", "1", digest = "v1")
+    val song = OnlineSong("wy", "1", "song")
+    val initial = state.snapshot({ MusicOptions() }, { listOf(source) }, { 1 })
+    val link = ResolvedMusic(song, "https://cdn.example/song", source.id, "320k")
+    state.remember(song, initial, link)
+    assertNotNull(state.cached(song, initial))
+    assertNull(state.cached(song.copy(id = "2"), initial))
+    assertNull(state.cached(song, initial.copy(accountRevision = 2)))
+    assertNull(state.cached(song, initial.copy(options = MusicOptions(quality = "flac"))))
+    state.change()
+    val current = state.snapshot({ MusicOptions() }, { listOf(source.copy(digest = "v2")) }, { 2 })
+    assertNull(state.cached(song, current))
+    assertThrows(CancellationException::class.java) { state.remember(song, initial, link) }
   }
 
   @Test fun qualityFallbackStillObeysTheOriginalPreference() {

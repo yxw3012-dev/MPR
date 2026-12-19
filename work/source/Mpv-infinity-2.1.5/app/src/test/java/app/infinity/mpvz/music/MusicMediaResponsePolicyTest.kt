@@ -55,7 +55,7 @@ class MusicMediaResponsePolicyTest {
     assertTrue(musicTrusted416("bytes=101-102,200-","bytes */100"))
     assertFalse(musicTrusted416("bytes=0-10,200-","bytes */100"))
   }
-  @Test fun untrusted416IsRejectedAndOnlyPermittedPolicyCanTryAnotherCandidate()=runBlocking {
+  @Test fun untrusted416IsRejectedWithoutAConclusiveHttpStatus()=runBlocking {
     for((range,reported) in listOf(null to "bytes */100","bytes=0-" to "bytes */100",
       "bytes=100-" to null,"bytes=100-" to "bytes 0-1/100","bytes=0-" to "bytes */0")){
       val checked=inspectMusicMedia(call(response(416,range,reported)),5,range,false,180)
@@ -64,20 +64,18 @@ class MusicMediaResponsePolicyTest {
         assertEquals(MusicPlaybackOutcome.ERROR,checked.decision.traceOutcome)
         assertEquals(MusicMediaRejection.INVALID_RANGE,checked.decision.rejection)
         assertFalse(checked.decision.canBuildEdl)
-        assertEquals(MusicConnectionRetry.NEXT_SOURCE,MusicConnectionPolicy(true,4,"",false).afterFailure("fixture",checked.decision.retryStatus,1))
-        assertEquals(MusicConnectionRetry.STOP,MusicConnectionPolicy(true,4,"fixture").afterFailure("fixture",checked.decision.retryStatus,1))
-        assertEquals(MusicConnectionRetry.STOP,MusicConnectionPolicy(true,1,"").afterFailure("fixture",checked.decision.retryStatus,1))
+        assertNull(checked.decision.retryStatus)
       }
     }
   }
-  @Test fun malformedClientRangeDoesNotConsumeAnotherCandidate()=runBlocking {
+  @Test fun malformedClientRangeCarriesUnsatisfiableStatus()=runBlocking {
     val range="bytes=9-2"
     val checked=inspectMusicMedia(call(response(416,range,"bytes */8")),5,range,false,180)
     checked.response.use{
       assertEquals(MusicMediaOutcome.REJECTED,checked.decision.outcome)
         assertEquals(MusicPlaybackOutcome.ERROR,checked.decision.traceOutcome)
       assertFalse(checked.decision.canBuildEdl)
-      assertEquals(MusicConnectionRetry.STOP,MusicConnectionPolicy(true,4,"",false).afterFailure("fixture",checked.decision.retryStatus,1))
+      assertEquals(416,checked.decision.retryStatus)
     }
   }
   @Test fun coherent206And200KeepPrefixIntactAndOnlyWholeMediaCanBeCached()=runBlocking {

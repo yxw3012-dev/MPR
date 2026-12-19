@@ -90,6 +90,8 @@ import app.infinity.mpvz.domain.torrent.TorrentStreamResult
 import app.infinity.mpvz.domain.torrent.TorrentStreamingEngine
 import app.infinity.mpvz.domain.torrent.canonicalInfoHash
 import app.infinity.mpvz.domain.torrent.isTorrentSource
+import app.infinity.mpvz.music.MusicFailureKind
+import app.infinity.mpvz.music.MusicRedaction
 import app.infinity.mpvz.network.AndroidCookieJar
 import app.infinity.mpvz.network.NetworkUserAgent
 import app.infinity.mpvz.preferences.AdvancedPreferences
@@ -201,6 +203,7 @@ class PlayerActivity :
   private val nativeEngine by lazy {
     NativeMedia3Engine(this).also {
       it.onEnded = { runOnUiThread { handleNativePlaybackEnded() } }
+      it.onMusicFailure = { owner, kind -> transferNativeMusic(owner, kind) }
     }
   }
   val nativePlaybackSnapshot get() = nativeEngine.snapshot
@@ -369,6 +372,45 @@ class PlayerActivity :
 
   override fun nativeSetRepeatMode(repeatMode: RepeatMode) {
     nativeEngine.setRepeatMode(repeatMode)
+  }
+
+  private var nativeMusicGeneration = -1L
+
+  private fun transferNativeMusic(owner: NativeMusicBridge, failure: MusicFailureKind? = null): Boolean {
+    if (!owner.current() || !isCurrentMediaRequest(nativeMusicGeneration) ||
+      activeEngineMode != PlaybackEngineMode.NATIVE ||
+      PlaybackSession.queue.value.currentItem?.originalUri != owner.ticket.identity) return false
+    if (!mpvInitialized) {
+      val setupError = setupMPV()
+      if (setupError != null) {
+        owner.handoffFailed(setupError, terminal = failure != null)
+        if (failure != null) nativeEngine.stop()
+        viewModel.showToast(getString(R.string.toast_playback_load_failed))
+        return false
+      }
+    }
+    return PlaybackActivityOwner.runIfOwner(playbackOwnerToken, false) {
+      if (nativeMusicGeneration != mediaRequestGeneration || !owner.current()) return@runIfOwner false
+      engineHandoffJob?.cancel()
+      val paused = !nativeEngine.currentPlayer.playWhenReady
+      val position = nativeEngine.currentPlayer.currentPosition
+      nativeEngine.setPlaying(false)
+      if (!PlaybackSession.transferNativeMusic(owner.ticket, paused, position, failure)) {
+        owner.handoffFailed("MPV did not accept the active MV", terminal = true)
+        nativeEngine.stop()
+        viewModel.showToast(getString(R.string.toast_playback_load_failed))
+        return@runIfOwner false
+      }
+      // Stop only the old ticket. MPV already owns its own generation and position.
+      nativeEngine.stop()
+      activeEngineMode = PlaybackEngineMode.MPV
+      forceMpvAudioTrackAutoOnNextLoad = true
+      viewModel.setNativeEngineActive(false)
+      setNativeVideoSurfaceVisible(false)
+      binding.player.alpha = 1f
+      binding.player.visibility = View.VISIBLE
+      true
+    }
   }
 
   private fun handleNativePlaybackEnded() {
@@ -833,6 +875,8 @@ class PlayerActivity :
           engineSelectionRequests,
         ).collect { engine ->
           val currentQueueItem = PlaybackSession.queue.value.currentItem
+          if (currentQueueItem?.originalUri?.startsWith("lxmusic://") == true &&
+            currentQueueItem.declaredMediaKind() != DeclaredPlaybackMediaKind.VIDEO) return@collect
           val effectiveEngine =
             when (engine) {
               PlaybackEngineMode.AUTO ->
@@ -849,6 +893,12 @@ class PlayerActivity :
           // renderer; otherwise selecting AUTO while MPV is already active unnecessarily enters
           // the handoff path and can stop an active torrent proxy.
           if (effectiveEngine == activeEngineMode) return@collect
+          if (activeEngineMode == PlaybackEngineMode.NATIVE) {
+            nativeEngine.musicBridge?.let {
+              transferNativeMusic(it)
+              return@collect
+            }
+          }
           engineHandoffJob?.cancel()
           val outgoingEngine = activeEngineMode
           val outgoingPositionMs =
@@ -900,6 +950,7 @@ class PlayerActivity :
               setNativeVideoSurfaceVisible(true)
               binding.player.alpha = 0f
               binding.player.visibility = View.GONE
+              nativeMusicGeneration = mediaRequestGeneration
               nativeEngine.play(
                 nativeUri,
                 outgoingPositionMs,
@@ -908,6 +959,9 @@ class PlayerActivity :
                 mimeType = currentItem?.mimeType,
                 sourceUri = currentItem?.originalUri?.toUri(),
               )
+              // An online MV owns its own shorter watchdog and reload. The previous MPV
+              // ticket was revoked and must never be resumed by the generic handoff timeout.
+              if (nativeUri.scheme == "lxmusic") return@collect
               engineHandoffJob = lifecycleScope.launch {
                 // Some Android 13 devices need longer than 15 seconds to decode a local
                 // MediaStore/content URI before producing the first frame. Falling back while
@@ -4075,7 +4129,7 @@ class PlayerActivity :
           runCatching {
             viewModel.addSubtitleSuspend(entry.value, select = entry.select, silent = true)
           }.onFailure { error ->
-            Log.w(TAG, "Failed to add subtitle from intent extras: ${entry.value}", error)
+            Log.w(TAG, "Failed to add subtitle from intent extras: ${error.javaClass.simpleName}")
           }
         }
       }
@@ -4485,7 +4539,7 @@ class PlayerActivity :
 
     val uri = parsePathFromIntent(intent)
     if (uri == null) {
-      Log.e(TAG, "Unable to resolve playable media URI: ${extractUriFromIntent(intent)}")
+      Log.e(TAG, "Unable to resolve playable media URI")
       viewModel.onVideoLoadCompleted()
       viewModel.showToast(getString(R.string.toast_playback_load_failed))
       return null
@@ -5156,7 +5210,6 @@ class PlayerActivity :
 
         // Skip fetching for m3u/m3u8 streams - let MPV provide the title
         if (isCurrentStreamM3U()) {
-          Log.d(TAG, "Skipping title fetch for m3u/m3u8 stream: $uri")
           return@launch
         }
 
@@ -5171,12 +5224,10 @@ class PlayerActivity :
         // These already have correct filename from intent extras
         val host = uri.host?.lowercase()
         if (host == "127.0.0.1" || host == "localhost" || host == "0.0.0.0") {
-          Log.d(TAG, "Skipping title fetch for local proxy URL: $uri")
           return@launch
         }
 
         val url = uri.toString()
-        Log.d(TAG, "Fetching title from network stream: $url")
 
         val betterFilename = HttpUtils.extractFilenameFromUrl(url)
         if (betterFilename != null &&
@@ -5186,8 +5237,6 @@ class PlayerActivity :
           betterFilename != "Network Stream" &&
           !HttpUtils.isLikelyJunkTitle(betterFilename)
         ) {
-          Log.d(TAG, "Found better filename from HTTP headers: $betterFilename")
-
           if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return@launch
           fileName = betterFilename
 
@@ -5294,7 +5343,7 @@ class PlayerActivity :
           }
         }
       } catch (e: Exception) {
-        Log.e(TAG, "Error fetching network stream title", e)
+        Log.e(TAG, "Error fetching network stream title: ${e.javaClass.simpleName}")
       }
     }
   }
@@ -5427,7 +5476,6 @@ class PlayerActivity :
         }
 
         val oldState = saveRepository.getVideoDataByTitle(snapshot.mediaIdentifier)
-        Log.d(TAG, "Saving playback state for: ${snapshot.mediaTitle} (identifier: ${snapshot.mediaIdentifier})")
 
         val playbackState =
           PlaybackStatePersistence.buildEntity(
@@ -5699,7 +5747,7 @@ class PlayerActivity :
       }
 
       if (uri.scheme == null) {
-        Log.w(TAG, "Cannot save recently played: URI has null scheme: $uri")
+        Log.w(TAG, "Cannot save recently played: URI has null scheme")
         return@runCatching
       }
 
@@ -5799,7 +5847,6 @@ class PlayerActivity :
       // Secure Folder playback should never surface in Recents/playback-history — that would
       // defeat the point of hiding the file in the first place.
       if (isSecureFolderLaunch) {
-        Log.d(TAG, "Skipping recently-played save for secure_folder launch: $filePath")
         return@runCatching
       }
 
@@ -5816,9 +5863,6 @@ class PlayerActivity :
         aliases = currentStreamHistoryAliases(),
       )
 
-      Log.d(TAG, "Saved recently played: $filePath")
-      Log.d(TAG, "  - fileName: $resolvedFileName")
-      Log.d(TAG, "  - videoTitle: $videoTitle")
       Log.d(TAG, "  - duration: ${duration}ms")
       Log.d(TAG, "  - size: ${fileSize}B")
       Log.d(TAG, "  - resolution: ${width}x$height")
@@ -6398,7 +6442,7 @@ class PlayerActivity :
           cancelPlaybackLoadRecovery()
           playWhenFileLoaded = false
           isAdvancingAtEof = false
-          Log.e(TAG, "Failed to load media URL", error)
+          Log.e(TAG, "Failed to load media URL: ${error.javaClass.simpleName} ${MusicRedaction.clean(error.message)}")
           withContext(Dispatchers.Main) {
             if (!isCurrentMediaRequest(requestGeneration)) return@withContext
             viewModel.onVideoLoadCompleted()
@@ -6482,6 +6526,8 @@ class PlayerActivity :
         ?: decoderPreferences.playbackEngine.get()
     val selectedEngine =
       when {
+        item.originalUri.startsWith("lxmusic://") && item.declaredMediaKind() != DeclaredPlaybackMediaKind.VIDEO ->
+          PlaybackEngineMode.MPV
         isStreamTabPlayback && !requiresYtdlp && item.declaredMediaKind() == DeclaredPlaybackMediaKind.VIDEO -> PlaybackEngineMode.NATIVE
         configuredEngine == PlaybackEngineMode.AUTO ->
           if (item.isHdrOrDolbyVision()) PlaybackEngineMode.NATIVE else PlaybackEngineMode.MPV
@@ -6509,10 +6555,11 @@ class PlayerActivity :
       "Native eligibility engine=$selectedEngine canUse=$canUseNative " +
         "audioOnly=${nativeItem.isDefinitelyAudioOnly()} torrentUnresolved=${item.requiresTorrentResolution()} " +
         "sourcePlayable=$nativeSourceIsPlayable ytdlp=$requiresYtdlp resolved=${nativeResolvedUri != null} " +
-        "uri=${nativeItem.playableUri}",
+        "scheme=${nativeItem.playableUri.substringBefore(':').takeIf { it.matches(Regex("[A-Za-z]{2,12}")) }}",
     )
     if (canUseNative) {
       withContext(Dispatchers.Main) {
+        ensureCurrentMediaRequest(requestGeneration)
         activeSaveMediaIdentifier = item.stableId
         activeEngineMode = PlaybackEngineMode.NATIVE
         viewModel.setNativeEngineActive(true)
@@ -6522,6 +6569,7 @@ class PlayerActivity :
         viewModel.clearNativeExternalSubtitles()
         val nativePlayableUri = PlaybackSession.resolvePlayableUriForNative(nativeItem)
         nativeEngine.setRepeatMode(viewModel.repeatMode.value)
+        nativeMusicGeneration = requestGeneration
         nativeEngine.play(
           nativePlayableUri.toUri(),
           startPositionMs = (initialPositionSeconds?.times(1000.0)?.toLong() ?: 0L),
@@ -6597,6 +6645,10 @@ class PlayerActivity :
       return
     }
 
+    if (request.item.originalUri.startsWith("lxmusic://")) {
+      cancelPlaybackLoadRecovery()
+      return
+    }
     playbackLoadWatchdogJob?.cancel()
     pendingMediaLoadRecovery = request
     val phase = PlaybackSession.state.value.phase
@@ -6704,7 +6756,7 @@ class PlayerActivity :
     PlaybackSession.reportLoadTimeout(request.generation, message)
     viewModel.onVideoLoadCompleted()
     viewModel.showToast(getString(R.string.toast_playback_load_failed))
-    Log.e(TAG, "Media load failed after recovery: $message")
+    Log.e(TAG, "Media load failed after recovery: ${MusicRedaction.clean(message)}")
   }
 
   private fun cancelPlaybackLoadRecovery() {
@@ -7474,7 +7526,10 @@ class PlayerActivity :
       return false
     }
 
-    if (isNativeEngineActive()) {
+    val music = if (isNativeEngineActive()) nativeEngine.musicBridge else null
+    if (music != null) {
+      if (!transferNativeMusic(music)) return false
+    } else if (isNativeEngineActive()) {
       // MediaPlaybackService is MPV-backed. Hand native playback to MPV before the service is
       // started; otherwise the service and Media3 decode the same item independently and the
       // Activity resumes with a stale native surface or no playable session.
@@ -7491,15 +7546,17 @@ class PlayerActivity :
       if (!mpvInitialized) {
         val setupError = setupMPV()
         if (setupError != null) {
-          Log.e(TAG, "Unable to initialize MPV for Native background handoff: $setupError")
+          Log.e(TAG, "Unable to initialize MPV for Native background handoff: ${MusicRedaction.clean(setupError)}")
           return false
         }
       }
       if (mpvInitialized) {
         loadPlaylistItem(playlistIndex.coerceAtLeast(0))
+        val handoffGeneration = mediaRequestGeneration
         lifecycleScope.launch {
           delay(350L)
-          if (ownsPlaybackSession() && mpvInitialized) {
+          if (isCurrentMediaRequest(handoffGeneration) && mpvInitialized &&
+            PlaybackSession.state.value.currentItem?.originalUri?.startsWith("lxmusic://") != true) {
             PlaybackSession.setPropertyDouble("time-pos", nativePositionMs / 1000.0)
             PlaybackSession.setPropertyBoolean("pause", !nativeWasPlaying)
           }
@@ -7514,8 +7571,6 @@ class PlayerActivity :
       Log.d(TAG, "Service already bound, skipping start")
       return true
     }
-
-    Log.d(TAG, "Starting background playback for: $fileName")
 
     // Ensure notification channel exists
     MediaPlaybackService.createNotificationChannel(this)
@@ -8035,7 +8090,6 @@ class PlayerActivity :
 
         runCatching {
           playlistRepository.updatePlayHistory(id, filePath)
-          Log.d(TAG, "Updated playlist history for: $filePath in playlist $id")
         }.onFailure { e ->
           Log.e(TAG, "Error updating playlist history", e)
         }
@@ -8352,7 +8406,6 @@ class PlayerActivity :
       val historyPlaylistId = playlistId?.takeUnless(::isAllVideosPlaylist)
 
       if (isSecureFolderLaunch) {
-        Log.d(TAG, "Skipping recently-played save (playlist nav) for secure_folder launch: $filePath")
         return@runCatching
       }
 
@@ -8382,9 +8435,6 @@ class PlayerActivity :
         }
       }
 
-      Log.d(TAG, "Saved recently played (playlist): $filePath")
-      Log.d(TAG, "  - fileName: $name")
-      Log.d(TAG, "  - videoTitle: $videoTitle")
       Log.d(TAG, "  - duration: ${duration}ms")
       Log.d(TAG, "  - size: ${fileSize}B")
       Log.d(TAG, "  - resolution: ${width}x$height")

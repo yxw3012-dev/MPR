@@ -43,6 +43,20 @@ class MusicPlaybackRepairTest {
       if(status==303){assertEquals("GET",calls[1].method);assertNull(calls[1].body);assertNull(calls[1].header("Content-Type"))}else{assertEquals("POST",calls[1].method);assertSame(body,calls[1].body)}
     }
   }
+  @Test fun crossOriginRedirectCannotReplayCredentialsFromPostBody() {
+    for (status in listOf(307, 308)) {
+      val start = Request.Builder().url("https://example.com/auth").post("sensitive".toRequestBody()).build()
+      val body = Body()
+      val (chain, calls) = chain(start) { request, _ ->
+        response(request, status, "https://cdn.example.org/result", body)
+      }
+      val error = assertThrows(MusicResolutionException::class.java) { interceptor().intercept(chain) }
+      assertEquals(MusicFailureKind.PERMISSION, error.kind)
+      assertEquals(1, calls.size)
+      assertTrue(body.closed)
+    }
+  }
+
   @Test fun privateDestinationAndDowngradeAreRejectedBeforeSecondRequest(){
     for(target in listOf("https://127.0.0.1/","https://[::1]/","https://198.18.0.6/","http://example.com/audio","https://user:secret@example.com/")){
       val intermediate=Body();val (chain,calls)=chain(Request.Builder().url("https://example.com/start").build()){request,_->response(request,302,target,intermediate)}
@@ -62,12 +76,12 @@ class MusicPlaybackRepairTest {
   @Test fun missingLocationFallsBackWithoutLeakingResponseOrLooping(){
     val body=Body();val (chain,calls)=chain(Request.Builder().url("https://example.com/start").build()){request,_->response(request,302,body=body)}
     val response=interceptor().intercept(chain);assertFalse(body.closed);response.close();assertTrue(body.closed);assertEquals(1,calls.size)
-    assertEquals(MusicConnectionRetry.NEXT_SOURCE,MusicConnectionPolicy(true,3,"").afterFailure("source",302,1))
-    assertEquals(MusicConnectionRetry.STOP,MusicConnectionPolicy(true,3,"").afterFailure("source",302,3))
+    assertEquals(MusicFailureKind.HTTP, musicHttpError(302).kind)
+    assertEquals(302, musicHttpError(302).httpStatus)
   }
   private val song=OnlineSong("tx","songmid","Song",raw=buildJsonObject{put("strMediaMid","mediamid")})
   @Test fun qqAccountUsesNormalVkeyAndActualMediaId(){
-    val request=QqAccountPlaybackCodec.request(song,"320k","12345","W_X_test","98765")
+    val request=QqAccountPlaybackCodec.requestQualities(song,listOf("320k"),"12345","W_X_test","98765")
     val rpc=request["req_0"]!!.jsonObject;assertEquals("music.vkey.GetVkey",rpc["module"]!!.jsonPrimitive.content)
     assertEquals("UrlGetVkey",rpc["method"]!!.jsonPrimitive.content);assertEquals("M800mediamid.mp3",rpc["param"]!!.jsonObject["filename"]!!.jsonArray[0].jsonPrimitive.content)
     assertEquals(1,request["comm"]!!.jsonObject["tmeLoginType"]!!.jsonPrimitive.int)
@@ -76,12 +90,12 @@ class MusicPlaybackRepairTest {
     put("code",0);putJsonObject("req_0"){put("code",0);putJsonObject("data"){put("expiration",7200);putJsonArray("sip"){add(node)};putJsonArray("midurlinfo"){add(buildJsonObject{put("result",result);put("songmid",mid);put("purl",path)})}}}
   }
   @Test fun qqResponseUsesReturnedCdnAndExpiryWithoutCookie(){
-    val resolved=QqAccountPlaybackCodec.response(song,"320k",reply(),1000)
+    val resolved=QqAccountPlaybackCodec.candidates(song,listOf("320k"),reply(),now=1000).first()
     assertEquals("https://isure.stream.qqmusic.qq.com/file.mp3?test=1",resolved.url);assertEquals(7201000L,resolved.expiresAtMillis)
     assertEquals("account.tx",resolved.source);assertFalse(resolved.headers.keys.any{it.equals("Cookie",true)||it.equals("Authorization",true)})
-    assertTrue(QqAccountPlaybackCodec.response(song,"320k",reply(node="http://isure.stream.qqmusic.qq.com/")).url.startsWith("https://"))
+    assertTrue(QqAccountPlaybackCodec.candidates(song,listOf("320k"),reply(node="http://isure.stream.qqmusic.qq.com/")).first().url.startsWith("https://"))
   }
   @Test fun qqRefusesDeniedEmptyWrongSongAndForeignDestination(){
-    for(reply in listOf(reply(result=104003),reply(path=""),reply(mid="other"),reply(node="https://example.org/"),reply(path="https://127.0.0.1/audio")))assertThrows(RuntimeException::class.java){QqAccountPlaybackCodec.response(song,"320k",reply)}
+    for(reply in listOf(reply(result=104003),reply(path=""),reply(mid="other"),reply(node="https://example.org/"),reply(path="https://127.0.0.1/audio")))assertThrows(MusicResolutionException::class.java){QqAccountPlaybackCodec.candidates(song,listOf("320k"),reply)}
   }
 }

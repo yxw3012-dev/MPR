@@ -7,11 +7,9 @@ import kotlinx.coroutines.*
 internal data class MusicResolutionSnapshot(
   val revision: Long, val options: MusicOptions, val sources: List<MusicSource>, val accountRevision: Long,
   val audioCacheScope: MusicAudioCacheScope? = null,
-) {
-  fun failureKey(song: OnlineSong) = MusicPlaybackFailureKey(song.key, options, sources, accountRevision,revision)
-}
+)
 
-internal data class MusicLinkKey(val song: String, val revision: Long, val accountRevision: Long, val quality: String)
+internal data class MusicLinkKey(val song: String, val revision: Long, val accountRevision: Long, val quality: String, val playback: Boolean)
 
 /** Process-local only: no signed URL, cookie or credential is written to disk. */
 internal class MusicResolutionState(
@@ -22,9 +20,10 @@ internal class MusicResolutionState(
   private var revision = 0L
   private val jobs = mutableSetOf<Job>()
   private val links = linkedMapOf<MusicLinkKey, Entry>()
-  @Synchronized fun snapshot(options: () -> MusicOptions, sources: () -> List<MusicSource>, account: () -> Long,
-    audioCacheScope: () -> MusicAudioCacheScope? = { null }) =
-    MusicResolutionSnapshot(revision, options(), sources().toList(), account(), audioCacheScope())
+  @Synchronized fun snapshot(
+    options: () -> MusicOptions, sources: () -> List<MusicSource>, account: () -> Long,
+    audioCacheScope: () -> MusicAudioCacheScope? = { null },
+  ) = MusicResolutionSnapshot(revision, options(), sources().toList(), account(), audioCacheScope())
 
   /** Publish all related state together; an old operation cannot commit after this point. */
   fun change(publish: () -> Unit = {}) {
@@ -43,25 +42,35 @@ internal class MusicResolutionState(
     synchronized(this@MusicResolutionState) { ensureCurrent(snapshot); jobs += job }
     try { block() } finally { synchronized(this@MusicResolutionState) { jobs -= job } }
   }
-  private fun key(song: OnlineSong, snapshot: MusicResolutionSnapshot) =
-    MusicLinkKey(song.key, snapshot.revision, snapshot.accountRevision, snapshot.options.quality)
+  private fun key(song: OnlineSong, snapshot: MusicResolutionSnapshot, playback: Boolean) =
+    MusicLinkKey(song.key, snapshot.revision, snapshot.accountRevision, snapshot.options.quality, playback)
 
-  @Synchronized fun cached(song: OnlineSong, snapshot: MusicResolutionSnapshot): ResolvedMusic? {
+  @Synchronized fun cached(song: OnlineSong, snapshot: MusicResolutionSnapshot, playback: Boolean = true, trace: MusicPlaybackTrace? = null): ResolvedMusic? {
     ensureCurrent(snapshot)
-    val key = key(song, snapshot)
+    val key = key(song, snapshot, playback)
     val entry = links[key] ?: return null
     // Short conservative TTL; an explicitly supplied expiry can only shorten it.
     if (now() - entry.created >= 300_000 || entry.value.expiresAtMillis?.let { it <= wallTime() + 15_000 } == true) {
-      links.remove(key); return null
+      links.remove(key)
+      trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "link")
+      return null
     }
     return entry.value
   }
-  @Synchronized fun remember(song: OnlineSong, snapshot: MusicResolutionSnapshot, value: ResolvedMusic): ResolvedMusic {
+  @Synchronized fun stamp(snapshot: MusicResolutionSnapshot, value: ResolvedMusic): ResolvedMusic {
     ensureCurrent(snapshot)
-    val stamped = value.copy(contextRevision = snapshot.revision,
+    // Expiry is a per-candidate gate in the scheduler. Throwing here would abort all the
+    // other URLs in a batch before the producer can offer a still valid grant.
+    return value.copy(contextRevision = snapshot.revision,
       sourceDigest = snapshot.sources.firstOrNull { it.id == value.source }?.digest.orEmpty())
-    val key = key(song, snapshot)
+  }
+
+  @Synchronized fun remember(song: OnlineSong, snapshot: MusicResolutionSnapshot, value: ResolvedMusic, playback: Boolean = true): ResolvedMusic {
+    val stamped = stamp(snapshot, value)
+    val key = key(song, snapshot, playback)
     links.remove(key)
+    // A validated stream can outlive the right to reopen its signed URL.
+    if (stamped.expiresAtMillis?.let { it <= wallTime() + 15_000 } == true) return stamped
     if (links.size >= 64) links.remove(links.keys.first())
     links[key] = Entry(now(), stamped)
     return stamped

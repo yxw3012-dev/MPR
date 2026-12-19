@@ -11,9 +11,14 @@ internal suspend fun collectSearchBatches(
     platforms: List<String>,
     firstPage: ((List<OnlineSong>) -> Unit)?,
     fetch: suspend (String) -> SearchBatch,
-): List<SearchBatch> = coroutineScope {
+): List<SearchBatch> = collectCatalogBatches(platforms, firstPage, { it.first }, fetch)
+
+internal suspend fun <T> collectCatalogBatches(
+    platforms: List<String>, firstPage: ((List<OnlineSong>) -> Unit)?,
+    rowsOf: (T) -> List<OnlineSong>, fetch: suspend (String) -> T,
+): List<T> = coroutineScope {
     if (firstPage == null) return@coroutineScope platforms.map { async { fetch(it) } }.awaitAll()
-    val inbox = Channel<SearchBatch>(platforms.size)
+    val inbox = Channel<T>(platforms.size)
     platforms.forEach { platform ->
         launch {
             try {
@@ -25,11 +30,11 @@ internal suspend fun collectSearchBatches(
             }
         }
     }
-    val batches = mutableListOf<SearchBatch>()
+    val batches = mutableListOf<T>()
     val rows = linkedMapOf<String, OnlineSong>()
-    fun accept(batch: SearchBatch) {
+    fun accept(batch: T) {
         batches.add(batch)
-        for (song in batch.first) if (song.key !in rows) rows[song.key] = song
+        for (song in rowsOf(batch)) if (song.key !in rows) rows[song.key] = song
     }
     while (batches.size < platforms.size) {
         val before = rows.size

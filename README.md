@@ -1,18 +1,27 @@
-# MPR 正式版 1.1
+# MPR
 
-正式版 1.1 采用已安装并核对的 P125，Android 版本为 26000153 / 1.25-about-licenses。应用 ID 为 app.infinity.mpvz.figmapreview，沿用原签名。P116 对应历史基线 1.0。
+MPR 是一个 Android 媒体播放器与媒体空间，基于 [Mpv-infinity](work/source/Mpv-infinity-2.1.5/README.md) 的播放宿主，使用 Kotlin 和 Jetpack Compose 构建界面。
 
-## 开发入口
+- **音乐**：浏览音乐、管理收藏和播放队列，通过小播放器控制播放。
+- **视频**：浏览本地视频，使用基于 mpv 的播放器播放。
+- **媒体空间**：把媒体浏览和播放入口放在同一个 Android 应用里。
 
-- Android 宿主：work/source/Mpv-infinity-2.1.5
-- 前端：work/development/MediaSpace-Prototype，通过 integration-ui 接入宿主。
-- 日常开发使用 GitHub 分支和 Pull Request。推送 `main`、提交 PR 或手动运行 `Android checks` 后，GitHub Actions 编译 MPR 并运行 JVM 单元测试。测试报告可在运行页面下载。
-- 日常检查只生成测试报告。需要验证原生播放、手势或其他设备行为时，再明确安排真机验收。
-- 需要交付 APK 时，可在本机用项目根目录的 `build-mpr.ps1 -Offline` 构建。原签名密钥、本机 SDK、工具链和交付产物在电脑上保留。Actions 按校验值从上游取得编译依赖。
-- 真机覆盖安装保留数据。按项目约定，不在电脑上备份手机数据，不卸载或清空应用。
+在线内容取决于用户配置的音源和服务可用性。本项目不提供音乐或视频内容。
 
-## 交付
+## 源码从哪看
 
-- 本地 APK：outputs/backend-M3-P125/MPR-P125-1.25.apk
-- APK SHA-256：81B7C10C34945380B6553F77845AE3DDF6B53549E356A49D27E3B3857A2459DF
-- 部分预编译库的完整对应源码及外部素材的再分发授权仍待确认。
+| 模块 | 目录 |
+| --- | --- |
+| Android 应用与播放宿主 | [Mpv-infinity-2.1.5](work/source/Mpv-infinity-2.1.5) |
+| MediaSpace 界面与资源 | [app/src/main](work/development/MediaSpace-Prototype/app/src/main) |
+| MediaSpace 与宿主的集成 | [integration-ui](work/development/MediaSpace-Prototype/integration-ui) |
+
+## 开发与构建
+
+先看 [Android 构建说明](work/source/Mpv-infinity-2.1.5/APK_BUILD.md)。仓库的 `Android checks` 工作流负责编译和运行 JVM 单元测试。原生播放、手势以及系统兼容性仍需在 Android 设备上验证。
+
+从源码构建需要 Android 工具链和相应依赖。自行构建时请使用自己的签名；个人签名密钥和私用安装包不作为公开交付物。
+
+## 许可与致谢
+
+Mpv-infinity 宿主保留其 [AGPL-3.0 许可证](work/source/Mpv-infinity-2.1.5/LICENSE)。第三方组件和素材另有各自的许可证与声明，详见[第三方许可证](work/source/Mpv-infinity-2.1.5/THIRD_PARTY_LICENSES)及[界面资源声明](work/development/MediaSpace-Prototype/app/src/main/assets/licenses)。部分预编译库的对应源码和外部素材的再分发授权尚待核对。

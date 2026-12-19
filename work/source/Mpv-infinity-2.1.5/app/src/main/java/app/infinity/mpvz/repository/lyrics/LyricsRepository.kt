@@ -15,6 +15,9 @@ import app.infinity.mpvz.utils.media.EmbeddedLyricsExtractor
 import app.infinity.mpvz.utils.media.LyricsUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import app.infinity.mpvz.music.hasDisplayableLyricText
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -93,7 +96,7 @@ class LyricsRepository(
     forceRefresh: Boolean = false,
   ): LyricsResult = withContext(Dispatchers.IO) {
     if (!forceRefresh) {
-      cache.get(mediaPath)?.let { return@withContext it }
+      cache.get(mediaPath)?.takeIf { it.activeLyrics?.hasDisplayableLyricText() == true }?.let { return@withContext it }
     }
 
     Log.d(TAG, "Loading lyrics for: $title by $artist")
@@ -101,27 +104,31 @@ class LyricsRepository(
     // 1. Check embedded lyrics first
     val embedded = if(mediaPath.startsWith("lxmusic://")) null else EmbeddedLyricsExtractor.extractEmbeddedLyrics(context, mediaPath)
 
-    // 2. Fetch online lyrics from LRCLIB
-    val onlineSong = app.infinity.mpvz.music.OnlineMusic.get(context).find(mediaPath)
-    val lxLyrics = onlineSong?.let { song ->
-      app.infinity.mpvz.music.OnlineMusic.get(context).lyrics(song)?.let { raw ->
-        LyricsUtils.parseLyrics(raw, sourceType = LyricsSourceType.ONLINE)
-      }
+    // Resolve online metadata from the queue's original catalog identity, not a proxy URL.
+    val isOnlineTrack = mediaPath.startsWith("lxmusic://")
+    val onlineRepo = if (isOnlineTrack) app.infinity.mpvz.music.OnlineMusic.get(context) else null
+    val onlineSong = onlineRepo?.find(mediaPath)
+    val lxLyrics = if (onlineRepo != null && onlineSong != null) onlineRepo.lyrics(onlineSong)
+      ?.let { LyricsUtils.parseLyrics(it, sourceType = LyricsSourceType.ONLINE) }
+      ?.takeIf { it.hasDisplayableLyricText() } else null
+    val online = lxLyrics ?: when {
+      onlineSong != null && onlineSong.kind == "song" -> fetchStrictOnlineLyrics(onlineSong)
+      isOnlineTrack -> null // A loose title match cannot replace an unconfirmed catalog ID.
+      else -> fetchOnlineLyrics(title, artist, durationSeconds)
     }
-    val online = lxLyrics ?: if(onlineSong!=null) fetchStrictOnlineLyrics(app.infinity.mpvz.music.OnlineMusic.get(context).resolvedSong(onlineSong)) else fetchOnlineLyrics(title, artist, durationSeconds)
 
     // 3. Determine available sources and default preference (Embedded first if available)
     val sources = mutableListOf<LyricsSourceType>()
     if (embedded != null && embedded.isValid()) {
       sources.add(if (embedded.sourceType == LyricsSourceType.LOCAL) LyricsSourceType.LOCAL else LyricsSourceType.EMBEDDED)
     }
-    if (online != null && online.isValid()) {
+    if (online != null && online.hasDisplayableLyricText()) {
       sources.add(LyricsSourceType.ONLINE)
     }
 
     val defaultSelected = when {
       embedded != null && embedded.isValid() -> embedded.sourceType
-      online != null && online.isValid() -> LyricsSourceType.ONLINE
+      online != null && online.hasDisplayableLyricText() -> LyricsSourceType.ONLINE
       else -> LyricsSourceType.EMBEDDED
     }
 
@@ -138,7 +145,9 @@ class LyricsRepository(
       availableSources = sources.distinct(),
     )
 
-    cache.put(mediaPath, result)
+    currentCoroutineContext().ensureActive()
+    if (result.activeLyrics?.hasDisplayableLyricText() == true) cache.put(mediaPath, result)
+    else cache.remove(mediaPath)
     result
   }
 
@@ -147,7 +156,7 @@ class LyricsRepository(
     val candidates=lrcLibApiService.searchLyrics(trackName=song.title,artistName=song.artist)
     val match=candidates.filter { app.infinity.mpvz.music.MusicRecordingMatch.matches(song.title,song.artist,song.duration.toDouble(),it.name,it.artistName,it.duration,5.0) }
       .minByOrNull{if(song.duration>0)kotlin.math.abs(it.duration-song.duration)else 0.0} ?: return null
-    return (match.syncedLyrics?:match.plainLyrics)?.let { LyricsUtils.parseLyrics(it,sourceType=LyricsSourceType.ONLINE) }?.takeIf{it.isValid()}
+    return (match.syncedLyrics?:match.plainLyrics)?.let { LyricsUtils.parseLyrics(it,sourceType=LyricsSourceType.ONLINE) }?.takeIf{it.hasDisplayableLyricText()}
   }
 
   suspend fun fetchOnlineLyrics(

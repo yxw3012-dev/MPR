@@ -1,0 +1,9 @@
+condition,first,second,http,search,resolveAudio
+ok,BVone,BVone,6,1,2
+detail502,BVtwo,BVtwo,7,1,2
+noAudio,BVtwo,BVtwo,8,1,3
+play502,BVtwo,BVtwo,8,1,3
+preview,BVtwo,BVtwo,8,1,3
+wrong,none,none,7,6,0
+empty,none,none,7,6,0
+search502,none,none,3,2,0

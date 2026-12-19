@@ -1,0 +1,236 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+package app.infinity.mpvz.music
+
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class MusicSchedulingTest {
+  private val song = OnlineSong("wy", "test", "海边灯塔", "原唱", "专辑", duration = 185)
+  private val scripts = listOf("one", "two", "three").map {
+    MusicSource(it, it, "1", platforms = mapOf("wy" to listOf("320k", "128k")), digest = it)
+  }
+  private fun plan(upstreams: MusicUpstreams, options: MusicOptions = MusicOptions()): List<MusicRoute> {
+    return MusicSourcePlan(MusicResolutionHealth(), upstreams)
+      .routes(song, MusicResolutionSnapshot(1, options, scripts, 1), emptySet(), true, null)
+  }
+
+  @Test fun multipleApiOriginsAreRememberedButCdnOverlapDoesNotProveCorrelation() {
+    var time = 0L
+    val origins = MusicUpstreams { time }
+    val routes = plan(origins)
+    val first = routes[0]
+    val second = routes[1]
+    assertEquals("one", first.source)
+    assertEquals("two", second.source)
+    assertEquals("bilibili", routes[2].source)
+    assertTrue(origins.related(first, routes.first { it.source == "one" && it.quality == "128k" }))
+    fun trace(route: MusicRoute) = MusicPlaybackTrace().operation(route.platform, route.quality, route.label) {
+      origins.observed(route, it)
+    }
+    val a = trace(first)
+    val b = trace(second)
+    a.httpRequest("media.example", media = true)
+    b.httpRequest("media.example", media = true)
+    assertFalse(origins.related(first, second))
+    a.httpRequest("shared.example")
+    a.httpRequest("other.example")
+    b.httpRequest("shared.example")
+    b.httpRequest("third.example")
+    assertTrue(origins.related(first, second))
+    assertEquals("three", plan(origins)[1].source)
+    time += 600_001
+    assertFalse(origins.related(first, second))
+    assertEquals("two", plan(origins)[1].source)
+    assertFalse(plan(origins, MusicOptions(crossPlatform = false)).any { it.source == "bilibili" })
+  }
+
+  @Test fun retryAfterIsRespectedAcrossQualitiesButOnlyForTheAffectedRevision() {
+    var time = 0L
+    val backoff = MusicRouteBackoff { time }
+    val key = plan(MusicUpstreams()).first().key
+    backoff.failed(key, musicHttpError(429, "100"))
+    val lower = key.copy(quality = "128k")
+    assertNull(backoff.acquire(lower, true))
+    assertTrue(backoff.available(lower.copy(digest = "new")))
+    time += 100_000
+    val probe = backoff.acquire(lower)
+    assertNotNull(probe)
+    assertNull(backoff.acquire(key))
+    backoff.released(probe)
+    assertNotNull(backoff.acquire(key))
+  }
+
+  @Test fun cachedAndAlternateCandidatesShareTheSameSixConnectionCeiling() = runBlocking {
+    val routes = plan(MusicUpstreams())
+    val trace = MusicPlaybackTrace()
+    val attempts = AtomicInteger()
+    val scheduler = MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), MusicUpstreams())
+    val error = runCatching {
+      scheduler.select(routes, MusicOptions(), trace, true, resolve = { route, _, offer ->
+        repeat(10) { index -> offer.offer(ResolvedMusic(song, "link-$index", route.source, route.quality)) }
+      }, open = { _, _ -> attempts.incrementAndGet(); throw musicHttpError(502) })
+    }.exceptionOrNull()
+    assertEquals(6, attempts.get())
+    assertEquals(MusicFailureKind.SERVER, (error as MusicResolutionException).kind)
+    assertTrue(trace.report(MusicResult.FAILED).events.any { it.error?.kind == MusicFailureKind.BUDGET })
+  }
+
+  @Test fun staleResultsReleaseTheirResourcesWithoutRepopulatingClearedHealth() = runBlocking {
+    val routes = plan(MusicUpstreams())
+    val health = MusicResolutionHealth()
+    val backoff = MusicRouteBackoff()
+    val state = MusicResolutionState()
+    val snapshot = state.snapshot({ MusicOptions() }, { scripts }, { 1L })
+    val scheduler = MusicSourceScheduler(health, backoff, MusicUpstreams())
+    val opened = CompletableDeferred<Unit>()
+    val released = AtomicInteger()
+    val task = launch {
+      scheduler.select(routes, MusicOptions(), null, true,
+        publish = { action -> state.ifCurrent(snapshot.revision, action) },
+        resolve = { route, _, offer -> offer.offer(ResolvedMusic(song, "link", route.source, route.quality)) },
+        open = { _, _ ->
+          opened.complete(Unit)
+          withContext(NonCancellable) { delay(20) }
+          Any()
+        }, discard = { released.incrementAndGet() })
+    }
+    opened.await()
+    state.change { health.clear() }
+    task.cancelAndJoin()
+    assertEquals(1, released.get())
+    assertTrue(health.snapshots().isEmpty())
+    assertTrue(routes.all { backoff.available(it.key) })
+  }
+
+  @Test fun completionAndHedgeAtTheSameDeadlineNeverLoseTheNextRoute() = runBlocking {
+    val routes = plan(MusicUpstreams())
+    withTimeout(10_000) {
+      repeat(120) {
+        val trace = MusicPlaybackTrace()
+        val health = MusicResolutionHealth()
+        val scheduler = MusicSourceScheduler(health, MusicRouteBackoff(), MusicUpstreams(), hedgeMillis = 1)
+        val chosen = scheduler.select(routes, MusicOptions(), trace, true, resolve = { route, _, offer ->
+          when (route) {
+            routes[0] -> { delay(1); throw musicHttpError(502) }
+            routes[1] -> { delay(1); throw musicHttpError(404) }
+            else -> offer.offer(ResolvedMusic(song, route.source, route.source, route.quality))
+          }
+        }, open = { value, _ -> value.url })
+        assertEquals("bilibili", chosen.media)
+        assertEquals(0, health.snapshot("bili", "bilibili").play.attempts)
+      }
+    }
+  }
+
+  @Test fun twoQualitiesNeverRunAtTheSameTimeButMayRunSequentially() = runBlocking {
+    val options = MusicOptions(lockedSource = "one")
+    val origins = MusicUpstreams()
+    val routes = plan(origins, options)
+    val active = AtomicInteger()
+    val seen = mutableListOf<String>()
+    val chosen = MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), origins, 1)
+      .select(routes, options, null, true, resolve = { route, _, offer ->
+        assertEquals(1, active.incrementAndGet())
+        try {
+          seen += route.quality
+          delay(10)
+          if (route.quality == "320k") throw MusicResolutionException(MusicFailureKind.NOT_FOUND, "tier")
+          offer.offer(ResolvedMusic(song, "low", route.source, route.quality))
+        } finally { active.decrementAndGet() }
+      }, open = { value, _ -> value.url })
+    assertEquals("low", chosen.media)
+    assertEquals(listOf("320k", "128k"), seen)
+    assertEquals(0, active.get())
+  }
+
+  @Test fun aRacingLoserCannotCacheAnUnvalidatedGrant() = runBlocking {
+    val routes = plan(MusicUpstreams()).take(2)
+    val waiting = CompletableDeferred<Unit>()
+    val admitted = mutableListOf<String>()
+    val trace = MusicPlaybackTrace()
+    val scheduler = MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), MusicUpstreams(), 1)
+    val result = scheduler.select(routes, MusicOptions(), trace, true,
+      resolve = { route, _, offer ->
+        if (route === routes.last()) waiting.complete(Unit)
+        if (offer.offer(ResolvedMusic(song, route.source, route.source, route.quality))) {
+          admitted += route.source
+          // Allow the producer queued on the released media lock to run before we complete.
+          yield()
+        }
+      }, open = { value, _ -> waiting.await(); value.url })
+    assertEquals("one", result.media)
+    assertEquals(listOf("one"), admitted)
+    val losing = trace.report(MusicResult.READY).indexed().attempts.single { it.source == routes.last().label }
+    assertEquals(MusicPlaybackOutcome.CANCELLED, losing.outcome)
+  }
+
+  @Test fun reserveMediaSlotsForIndependentUpstreamsAndChargeOnlyRealFailures() = runBlocking {
+    val routes = plan(MusicUpstreams()).take(3)
+    val trace = MusicPlaybackTrace()
+    val health = MusicResolutionHealth()
+    val seen = mutableListOf<String>()
+    val scheduler = MusicSourceScheduler(health, MusicRouteBackoff(), MusicUpstreams())
+    val result = scheduler.select(routes, MusicOptions(), trace, true, recovery = true,
+      resolve = { route, _, offer ->
+        for (i in 1..12) {
+          if (offer.offer(ResolvedMusic(song, "${route.source}-$i", route.source, route.quality))) break
+        }
+      }, open = { value, _ ->
+        seen += value.url
+        if (value.source == routes.first().source) throw musicHttpError(502)
+        value.url
+      })
+    assertEquals(listOf("one-1", "one-2", "one-3", "one-4", "two-1"), seen)
+    assertEquals("two-1", result.media)
+    val stats = health.snapshot("wy", routes.first().label)
+    assertEquals(MusicRate(0, 1), stats.recovery)
+    assertEquals(mapOf(MusicFailureKind.SERVER to 1), stats.errors)
+    assertTrue(trace.report(MusicResult.READY).events.any { it.error?.kind == MusicFailureKind.BUDGET })
+  }
+
+  @Test fun quarantineSkipsWithoutPenaltyAndStaleGrantsHaveASpecificCause() = runBlocking {
+    val route = plan(MusicUpstreams()).first()
+    for (blocked in listOf(true, false)) {
+      val health = MusicResolutionHealth()
+      val trace = MusicPlaybackTrace()
+      val error = runCatching {
+        MusicSourceScheduler(health, MusicRouteBackoff(), MusicUpstreams()).select(
+          listOf(route), MusicOptions(), trace, true, quarantined = { blocked },
+          resolve = { _, _, offer ->
+            offer.offer(ResolvedMusic(song, "not-opened", route.source, route.quality, expiresAtMillis = 1))
+          }, open = { _, _ -> error("Never open an expired or quarantined link") })
+      }.exceptionOrNull()
+      val summary = trace.report(MusicResult.FAILED).indexed().attempts.single()
+      if (blocked) {
+        assertEquals(MusicPlaybackOutcome.SKIPPED, summary.outcome)
+        assertTrue(health.snapshots().isEmpty())
+      } else {
+        assertEquals(MusicFailureKind.EXPIRED, (error as MusicResolutionException).kind)
+        assertEquals(MusicPlaybackStage.CACHE, summary.stage)
+        assertEquals(MusicFailureKind.EXPIRED, summary.failure)
+      }
+    }
+  }
+
+  @Test fun anExpiredFirstLinkInABatchMustNotHideAUsableGrant() = runBlocking {
+    val state = MusicResolutionState()
+    val revision = state.snapshot({ MusicOptions() }, { scripts }, { 1L })
+    val route = plan(MusicUpstreams()).first()
+    val trace = MusicPlaybackTrace()
+    val scheduler = MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), MusicUpstreams())
+    val opened = mutableListOf<String>()
+    val selection = scheduler.select(listOf(route), MusicOptions(), trace, true, resolve = { _, _, offer ->
+      val expired = ResolvedMusic(song, "expired", route.source, route.quality, expiresAtMillis = 1)
+      assertFalse(offer.offer(state.stamp(revision, expired)))
+      val good = expired.copy(url = "valid", expiresAtMillis = System.currentTimeMillis() + 60_000)
+      assertTrue(offer.offer(state.stamp(revision, good)))
+    }, open = { value, _ -> opened += value.url; value.url })
+    assertEquals("valid", selection.media)
+    assertEquals(listOf("valid"), opened)
+    assertTrue(trace.report(MusicResult.READY).events.any { it.error?.kind == MusicFailureKind.EXPIRED })
+    state.remember(song, revision, selection.resolved.copy(expiresAtMillis = 1))
+    assertNull(state.cached(song, revision))
+  }
+}

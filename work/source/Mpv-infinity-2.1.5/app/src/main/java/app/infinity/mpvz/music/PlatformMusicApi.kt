@@ -3,8 +3,8 @@
  * MakcRe/KuGouMusicApi (MIT). See assets/music/PLATFORM-NOTICE.txt.
  */
 package app.infinity.mpvz.music
-
 import app.infinity.mpvz.network.awaitResponse
+
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -20,27 +20,22 @@ import java.util.concurrent.TimeUnit
 @Serializable data class PlatformPage(val songs:List<OnlineSong> = emptyList(),val items:List<PlatformCollection> = emptyList(),val more:Boolean=false,val advanceWithoutItems:Boolean=false)
 
 class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readCookie:(String)->String = repo::cookie){
-  private val client=OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+  private val client=OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
   private fun JsonObject.text(vararg keys:String)=PlatformContentCodec.text(this,*keys)
   private fun cookies(p:String)=if(p=="kg")repo.kugou.credentials() else readCookie(p).split(';').mapNotNull{v->val x=v.trim().split('=',limit=2);if(x.size==2)x[0] to x[1]else null}.toMap()
-  private suspend fun http(platform:String,url:String,params:Map<String,String> = emptyMap(),body:JsonObject?=null,headers:Map<String,String> = emptyMap(),postEmpty:Boolean=false):JsonObject {
-    val target=url.toHttpUrl();val expected=when(platform){"tx"->"qq.com";"wy"->"music.163.com";else->"kugou.com"}
-    require(target.isHttps&&(target.host==expected||target.host.endsWith(".$expected")))
-    val origin="${target.scheme}://${target.host}:${target.port}"
-    musicSharedHttpRateLimits.remaining(origin).takeIf{it>0}?.let{throw MusicResolutionException(MusicFailureKind.RATE_LIMIT,"平台服务限流，请稍后重试",it)}
+  private suspend fun http(platform:String,url:String,params:Map<String,String> = emptyMap(),body:JsonObject?=null,headers:Map<String,String> = emptyMap(),postEmpty:Boolean=false,trace:MusicPlaybackTrace?=null):JsonObject {
+    val target = url.toHttpUrl()
+    require(MusicGrantPolicy.accountDestination(platform, target))
     val request=Request.Builder().url(target.newBuilder().apply{params.forEach{(k,v)->addQueryParameter(k,v)}}.build())
       .header("Cookie",readCookie(platform)).header("Referer",when(platform){"tx"->"https://y.qq.com/";"wy"->"https://music.163.com/";else->"https://www.kugou.com/"}).header("User-Agent","Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
     headers.forEach{(k,v)->request.header(k,v)}
     if(body!=null)request.post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
     else if(postEmpty)request.post("".toRequestBody("application/json".toMediaType()))
-    val call=client.newCall(request.build())
-    return withMusicRequestCancellation(call::cancel){call.awaitResponse().use{r->
-      if(r.code==429){val error=musicHttpFailure(429,r.header("Retry-After"));musicSharedHttpRateLimits.limited(origin,error?.retryAfterMillis);throw error ?: java.io.IOException("平台服务限流")}
-      check(r.isSuccessful){"平台请求失败（HTTP ${r.code}），可稍后重试"}
-      val bytes=r.body.byteStream().use{input->val out=java.io.ByteArrayOutputStream();val b=ByteArray(8192);while(true){currentCoroutineContext().ensureActive();val n=input.read(b);if(n<0)break;check(out.size()+n<=4*1024*1024){"平台返回内容过大"};out.write(b,0,n)};out.toByteArray()}
-      val raw=bytes.toString(Charsets.UTF_8).trim();repo.json.parseToJsonElement(raw.removePrefix("MusicJsonCallback(").removeSuffix(");")).jsonObject
-    }}
+    return client.musicJson(request.build(), repo.json, trace)
   }
+  internal val playback = MusicPlatformPlayback({ request ->
+    http(request.platform, request.url, request.query, request.body, trace = request.trace)
+  }, readCookie)
   private val wySongIds = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, List<JsonElement>>(8,.75f,true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,List<JsonElement>>?) = size > 8
   })
@@ -73,114 +68,50 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
     return execute("__wyContent(${JsonPrimitive(kind)},$page,${JsonPrimitive(id)})")
   }
   private var qqOwner:Pair<String,String>?=null
-  private suspend fun qqMvCall(module:String,method:String,param:JsonObject,search:Boolean=false):JsonObject = http("tx","https://u.y.qq.com/cgi-bin/musicu.fcg",body=buildJsonObject{
-    putJsonObject("comm"){put("ct",if(search)11 else 24);put("cv",if(search)13020508 else 0);put("format","json");runCatching{qqUid()}.getOrNull()?.let{put("uin",it)}}
-    putJsonObject("req_0"){put("module",module);put("method",method);put("param",param)}
-  })
-  suspend fun searchMvs(query:String,platform:String,page:Int=1):MusicPage=supervisorScope {
+  suspend fun searchMvs(query: String, platform: String, page: Int = 1): MusicPage =
+    repo.tracedSearch(query, platform, "mv") { trace -> searchVideos(query, platform, page, trace) }
+
+  private suspend fun searchVideos(query:String,platform:String,page:Int,trace:MusicPlaybackTrace):MusicPage=supervisorScope {
     require(query.trim().isNotEmpty());require(page>0)
     val targets=if(platform=="all")listOf("wy","tx")else listOf(platform)
     require(targets.all{it in listOf("wy","tx")}){"当前MV搜索支持网易云和QQ音乐，请切换平台"}
-    val results=targets.map{p->async{try{
+    val results=targets.map{p->async{
+      val child = trace.operation(p, "mv", "mv.$p")
+      try {
+        child.measure(MusicPlaybackStage.SEARCH, kind = MusicFailureKind.SEARCH_FAILED, detail = query) {
       withTimeout(15_000){
         if(p=="wy"){
-          val response=http("wy","https://music.163.com/api/search/get",mapOf("s" to query.trim().take(200),"type" to "1004","limit" to "20","offset" to ((page-1)*20).toString()))
-          check(response["code"]?.jsonPrimitive?.intOrNull==200){"网易云MV搜索暂不可用"}
+          val response=http("wy","https://music.163.com/api/search/get",mapOf("s" to query.trim().take(200),"type" to "1004","limit" to "20","offset" to ((page-1)*20).toString()),trace=child)
+          if (response.text("code") != "200") throw musicBusinessError(response.text("code"), "网易云MV搜索暂不可用", MusicFailureKind.SEARCH_FAILED)
           val data=response["result"] as? JsonObject ?: buildJsonObject{}
           val rows=(data["mvs"] as? JsonArray).orEmpty().mapNotNull{(it as? JsonObject)?.let{r->MusicMvCodec.item(p,r)}}
           MusicPage(rows,(data["mvCount"]?.jsonPrimitive?.intOrNull?:0)>page*20)
         }else{
-          val data=repo.runtime.run("","__lxQqMvSearch(${JsonPrimitive(query.trim().take(200))},$page)",15,true,readCookie("tx"),"tx").jsonObject
+          val data=repo.runtime.run("","__lxQqMvSearch(${JsonPrimitive(query.trim().take(200))},$page)",15,true,readCookie("tx"),"tx",trace=child).jsonObject
           val body=data["body"] as? JsonObject?:data
           val rows=((body["mv"] as? JsonObject)?.get("list") as? JsonArray?:body["item_mv"] as? JsonArray).orEmpty().mapNotNull{(it as? JsonObject)?.let{r->MusicMvCodec.item(p,r)}}
           if(rows.isNotEmpty())MusicPage(rows,((data["meta"] as? JsonObject)?.get("nextpage")?.jsonPrimitive?.intOrNull?:-1)!=-1)
           else {
             // Some account/API versions return an empty MV tab. Reuse validated song-to-VID associations.
-            val songs=repo.search(query,"tx",page).songs
+            val songs=repo.search(query,"tx",page,trace=child).songs
             val associated=songs.mapNotNull{song->song.raw.text("vid").takeIf{it.matches(Regex("[A-Za-z0-9]+"))}?.let{vid->song.copy(id=vid,kind="mv")}}.distinctBy{it.id}.take(6)
-            MusicPage(associated.map{mv->async{runCatching{mvDetail(mv)}.getOrDefault(mv)}}.awaitAll(),songs.size>=30)
+            // Detail is checked when this MV is opened. Do not fan out six requests per search.
+            MusicPage(associated, songs.size >= 30)
           }
         }
+      }.also { page ->
+        child.record(MusicPlaybackStage.SEARCH, if (page.songs.isEmpty()) MusicPlaybackOutcome.EMPTY else MusicPlaybackOutcome.OK,
+          count = page.songs.size)
+        repo.resolutionHealth.record(p, child.source, MusicMetric.SEARCH, page.songs.isNotEmpty())
+      }
       } to null
-    }catch(e:TimeoutCancellationException){currentCoroutineContext().ensureActive();MusicPage(emptyList(),false) to "${musicPlatforms[p]}：MV搜索超时"}
-    catch(e:CancellationException){throw e}catch(e:Exception){MusicPage(emptyList(),false) to "${musicPlatforms[p]}：${OnlineMusicRepository.safeMessage(e)}"}}}.awaitAll()
+    }catch(e:TimeoutCancellationException){currentCoroutineContext().ensureActive();repo.resolutionHealth.record(p, child.source, MusicMetric.SEARCH, false, MusicFailureKind.TIMEOUT);MusicPage(emptyList(),false) to "${musicPlatforms[p]}：MV搜索超时"}
+    catch(e:CancellationException){throw e}catch(e:Exception){repo.resolutionHealth.record(p, child.source, MusicMetric.SEARCH, false, musicFailure(e, MusicFailureKind.SEARCH_FAILED));MusicPage(emptyList(),false) to "${musicPlatforms[p]}：${OnlineMusicRepository.safeMessage(e)}"}}}.awaitAll()
     val songs=results.flatMap{it.first.songs}.distinctBy{it.key};val errors=results.mapNotNull{it.second}
     if(songs.isEmpty()&&errors.isNotEmpty())error(errors.joinToString("；"))
     MusicPage(songs,results.any{it.first.hasMore})
   }
-  private suspend fun mvDetail(song:OnlineSong):OnlineSong {
-    require(song.kind=="mv"&&song.platform in listOf("wy","tx"))
-    if(song.platform=="wy"){
-      require(song.id.matches(Regex("[0-9]+")))
-      val response=http("wy","https://music.163.com/api/mv/detail",mapOf("id" to song.id,"type" to "mp4"))
-      check(response["code"]?.jsonPrimitive?.intOrNull==200){"网易云MV详情暂不可用"}
-      return MusicMvCodec.item("wy",response["data"]!!.jsonObject)?:error("MV详情无效")
-    }
-    require(song.id.matches(Regex("[A-Za-z0-9]+")))
-    val response=qqMvCall("video.VideoDataServer","get_video_info_batch",buildJsonObject{putJsonArray("vidlist"){add(song.id)};putJsonArray("required"){listOf("vid","name","duration","singers","cover_pic","related_songs").forEach{add(it)}}})
-    val reply=response["req_0"]!!.jsonObject;check(reply["code"]?.jsonPrimitive?.intOrNull==0){"QQ MV详情暂不可用"}
-    return MusicMvCodec.item("tx",reply["data"]!!.jsonObject[song.id]!!.jsonObject)?:error("QQ MV详情无效")
-  }
-  internal suspend fun resolveMv(song:OnlineSong):ResolvedMusic {
-    val detail=mvDetail(song)
-    check(detail.id==song.id){"平台返回了其他MV，已拒绝播放"}
-    val url=if(song.platform=="wy"){
-      val r=http("wy","https://music.163.com/api/song/enhance/play/mv/url",mapOf("id" to song.id,"r" to "480"))
-      check(r["code"]?.jsonPrimitive?.intOrNull==200){"网易云MV播放暂不可用"}
-      val data=r["data"]!!.jsonObject;check(data["freeTrialInfo"] in listOf(null,JsonNull)){"此MV仅提供试听"}
-      MusicMvCodec.secureUrl(data.text("url"),"wy")?:error("网易云未提供可用MV地址")
-    }else MusicMvCodec.qqUrl(qqMvCall("music.stream.MvUrlProxy","GetMvUrls",buildJsonObject{putJsonArray("vids"){add(song.id)};put("request_type",10003);put("guid",java.security.SecureRandom().nextLong().ushr(1).toString());put("videoformat",1);put("format",264);put("dolby",0);put("use_new_domain",1);put("use_ipv6",0)}),song.id)
-    return ResolvedMusic(detail,url,"mv.${song.platform}","MV平台可用画质",mapOf("Referer" to if(song.platform=="tx")"https://y.qq.com/"else"https://music.163.com/"))
-  }
   private fun qqUid()=cookies("tx").let{it["uin"]?:it["web_uin"]?:it["wxuin"]?:""}.removePrefix("o").also{require(it.matches(Regex("[0-9]+"))){"请先登录 QQ 音乐"}}
-  internal suspend fun qqAccountPlayback(song:OnlineSong,quality:String):ResolvedMusic {
-    val c=cookies("tx")
-    val key=c["qqmusic_key"]?.takeIf{it.isNotBlank()} ?: c["qm_keyst"].orEmpty()
-    val guid=java.security.SecureRandom().nextLong().ushr(1).toString()
-    val qualities=if(repo.options.value.downgrade)when(quality){"flac"->listOf("flac","320k","128k");"320k"->listOf("320k","128k");else->listOf(quality)}else listOf(quality)
-    val request=QqAccountPlaybackCodec.requestQualities(song,qualities,qqUid(),key,guid)
-    return QqAccountPlaybackCodec.responseQualities(song,qualities,http("tx","https://u.y.qq.com/cgi-bin/musicu.fcg",body=request))
-  }
-  internal suspend fun fallbackMv(song:OnlineSong):ResolvedMusic? {
-    var directFailure:MusicResolutionException?=null
-    fun miss():ResolvedMusic? { directFailure?.let{throw it};return null }
-    if(song.platform=="tx"){
-      val vid=song.raw.text("vid")
-      if(vid.matches(Regex("[A-Za-z0-9]+"))){
-        val resolved=try{
-          withTimeoutOrNull(4000){resolveMv(song.copy(id=vid,kind="mv"))}.also{
-            if(it==null)directFailure=MusicResolutionException(MusicFailureKind.TIMEOUT,"直接关联MV取流超时")
-          }
-        }catch(e:CancellationException){throw e}catch(e:Exception){
-          directFailure=MusicResolutionException(musicFailure(e),"直接关联MV取流失败")
-          null
-        }
-        if(resolved!=null&&musicLinkedMvMatches(song,vid,resolved.song))return resolved
-      }
-    }
-    val canonical=if(song.platform=="wy")song else {
-      val raw=repo.runtime.run("","__lxSearch(\"wy\",${JsonPrimitive(song.title+" "+song.artist)},1)",8,true,readCookie("wy")).jsonObject
-      (raw["list"] as? JsonArray).orEmpty().mapNotNull{(it as? JsonObject)?.let{row->repo.normalize("wy",row)}}.firstOrNull{OnlineMusicRepository.sameRecording(song,it)} ?: return miss()
-    }
-    require(canonical.id.matches(Regex("[0-9]+"))){"MV关联歌曲标识无效"}
-    val detail=http("wy","https://music.163.com/api/song/detail/",mapOf("ids" to "[${canonical.id}]"))
-    val track=(detail["songs"] as? JsonArray)?.singleOrNull() as? JsonObject ?: return miss()
-    if(track.text("id")!=canonical.id)return miss()
-    val mvId=track.text("mv","mvid").toLongOrNull()?.takeIf{it>0} ?: return miss()
-    val mv=http("wy","https://music.163.com/api/mv/detail",mapOf("id" to mvId.toString(),"type" to "mp4"))
-    check(mv["code"]?.jsonPrimitive?.intOrNull==200){"对应MV不可播放"}
-    val data=mv["data"] as? JsonObject ?: return miss()
-    val matched=MusicMvCodec.item("wy",data) ?: return miss()
-    if(!musicLinkedMvMatches(song,mvId.toString(),matched))return miss()
-    val playback=http("wy","https://music.163.com/api/song/enhance/play/mv/url",mapOf("id" to mvId.toString(),"r" to "480"))
-    check(playback["code"]?.jsonPrimitive?.intOrNull==200){"对应MV未返回播放权限"}
-    val media=playback["data"] as? JsonObject ?: return miss()
-    if(media["freeTrialInfo"] !in listOf(null,JsonNull))return miss()
-    val url=media.text("url").toHttpUrl()
-    require(url.isHttps&&url.port==443&&url.username.isEmpty()&&url.password.isEmpty()&&(url.host.endsWith(".126.net")||url.host.endsWith(".163.com"))){"MV未返回可信音频服务器"}
-    val actual=canonical.copy(platform="mv",id="wy:$mvId",duration=matched.duration)
-    return ResolvedMusic(actual,url.toString(),"mv.wy","MV音轨",mapOf("Referer" to "https://music.163.com/"))
-  }
   private fun qqParams():Map<String,String>{
     val c=cookies("tx");val key=c["qqmusic_key"]?.takeIf{it.isNotBlank()}?:c["qm_keyst"].orEmpty();var hash=5381
     key.forEach{hash+=(hash shl 5)+it.code}

@@ -255,8 +255,8 @@ androidComponents {
 
       val channelVersionCode =
         if (variant.buildType == "preview") previewVersionCode else (output.versionCode.orNull ?: stableVersionCode)
-      output.versionCode.set(if (variant.buildType == "mediaSpace") 26000192 else channelVersionCode * 10 + (abiCodes[abi] ?: 0))
-      if (variant.buildType == "mediaSpace") output.versionName.set("1.64-original-search")
+      output.versionCode.set(if (variant.buildType == "mediaSpace") 26000193 else channelVersionCode * 10 + (abiCodes[abi] ?: 0))
+      if (variant.buildType == "mediaSpace") output.versionName.set("1.65-audio-lyrics-original-search")
     }
   }
 }

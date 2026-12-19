@@ -71,17 +71,20 @@ class OriginalLookupCacheTest {
         } } finally {worker.cancel()}
     }
 
-    @Test fun ordinarySearchDoesNotMixAccountsOrAdmitTheirLateResults() {
+    @Test fun ordinarySearchDoesNotReuseAProvidersCachedPageAcrossAccounts() = runBlocking<Unit> {
         var revision=1L
-        val cache=AccountSearchPages<String>{revision}
-        val page="progress/all/晴天/1"
-        cache.admit(1,page,"first")
-        assertEquals("first",cache.get(1,page))
-        revision=2
-        assertNull(cache.get(1,page)); assertNull(cache.get(2,page))
-        cache.admit(2,page,"second")
-        cache.admit(1,page,"late")
-        assertNull(cache.get(1,page));assertEquals("second",cache.get(2,page))
+        var calls=0
+        val cache=MusicCatalogSearch({revision}, MusicResolutionHealth()) { _,_,_,_,_ ->
+            calls++
+            MusicPage(listOf(tx.copy(artist="测试账号 $revision")),false)
+        }
+        suspend fun search()=cache.search("晴天","tx",1,false,null,forResolution=false)
+        assertEquals("测试账号 1",search().songs.single().artist)
+        assertEquals("测试账号 1",search().songs.single().artist)
+        assertEquals(1,calls)
+        revision=2L
+        assertEquals("测试账号 2",search().songs.single().artist)
+        assertEquals(2,calls)
     }
 
     @Test fun queueReusesNativeRecordInsteadOfHidingSameTitleCovers() {

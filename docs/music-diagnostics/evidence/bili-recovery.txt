@@ -1,0 +1,7 @@
+MPR-BILI api=7 search=1 play=2 media=[502, document, ok] status=0 playedMs=958 position=0.69674581204989
+MPR-FAULT corrupt status=2 error=unrecognized file format cause=DECODE confirmed=false position=0.0 originRequests=1
+MPR-RECOVERY corrupt status=0 initial=0.0 offset=0.0 position=1.7182978091383 result=RECOVERED selected=bilibili
+MPR-FAULT truncated status=2 error=unrecognized file format cause=SERVER confirmed=false position=0.0 originRequests=2
+MPR-RECOVERY truncated status=0 initial=0.0 offset=0.0 position=1.7183196241383 result=RECOVERED selected=bilibili
+MPR-FAULT drop status=0 error=null cause=SERVER confirmed=true position=2.0901513015147 originRequests=5
+MPR-RECOVERY drop status=0 initial=2.0901357709751 offset=2.0901513015147 position=3.762151509263 result=RECOVERED selected=bilibili

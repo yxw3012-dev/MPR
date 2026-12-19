@@ -47,6 +47,8 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +82,11 @@ private const val DEBUG_LOG_TAG = "MpvInfinityDebugLogs"
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
+  var music by rememberSaveable { mutableStateOf(false) }
+  if (music) {
+    MusicDiagnosticsScreen { music = false }
+    return
+  }
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val listState = rememberLazyListState()
@@ -228,6 +235,7 @@ internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
           }
         },
         actions = {
+          TextButton(onClick = { music = true }) { Text("音源诊断") }
           IconButton(onClick = ::togglePause) {
             Icon(
               imageVector = if (isPaused) Icons.RoundedFilled.PlayArrow else Icons.RoundedFilled.Pause,

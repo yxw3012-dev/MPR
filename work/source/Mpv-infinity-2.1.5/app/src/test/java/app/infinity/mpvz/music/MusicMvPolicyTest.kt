@@ -31,22 +31,22 @@ class MusicMvPolicyTest {
   }
   @Test fun qqMvSelectsOnlySuccessfulMp4Resources(){
     val root=json.parseToJsonElement("""{"req_0":{"code":0,"data":{"abc":{"mp4":[{"code":1,"url":["https://v.qq.com/denied.mp4"]},{"code":0,"url":["https://evil.example/a","http://v.qq.com/mv.mp4"]}]}}}}""").jsonObject
-    assertEquals("https://v.qq.com/mv.mp4",MusicMvCodec.qqUrl(root,"abc"))
-    assertThrows(IllegalStateException::class.java){MusicMvCodec.qqUrl(root,"different")}
+    assertEquals("https://v.qq.com/mv.mp4",MusicMvCodec.qqUrls(root,"abc").first())
+    assertThrows(MusicResolutionException::class.java){MusicMvCodec.qqUrls(root,"different")}
   }
   @Test fun accountQualityBatchDoesNotNeedSerialRequests(){
     val request=QqAccountPlaybackCodec.requestQualities(song,listOf("320k","128k"),"123","key","456")
     val param=request["req_0"]!!.jsonObject["param"]!!.jsonObject
     assertEquals(2,param["filename"]!!.jsonArray.size);assertEquals(2,param["songmid"]!!.jsonArray.size)
     val root=json.parseToJsonElement("""{"code":0,"req_0":{"code":0,"data":{"sip":["https://dl.stream.qqmusic.qq.com/"],"midurlinfo":[{"filename":"M800song123song123.mp3","result":100,"songmid":"song123","purl":""},{"filename":"M500song123song123.mp3","result":0,"songmid":"song123","purl":"full.mp3"}]}}}""").jsonObject
-    val result=QqAccountPlaybackCodec.responseQualities(song,listOf("320k","128k"),root)
+    val result=QqAccountPlaybackCodec.candidates(song,listOf("320k","128k"),root).first()
     assertEquals("128k",result.quality);assertTrue(result.url.endsWith("full.mp3"))
   }
   @Test fun qqCdnRootRequiresFilenameAndAuthorization(){
     val root=json.parseToJsonElement("""{"req_0":{"code":0,"data":{"abc":{"mp4":[{"code":0,"cn":"movie.f10.mp4","vkey":"test-authorization","url":["http://mv6.music.tc.qq.com/"]}]}}}}""").jsonObject
-    assertEquals("https://mv6.music.tc.qq.com/movie.f10.mp4?vkey=test-authorization",MusicMvCodec.qqUrl(root,"abc"))
+    assertEquals("https://mv6.music.tc.qq.com/movie.f10.mp4?vkey=test-authorization",MusicMvCodec.qqUrls(root,"abc").first())
     val missing=json.parseToJsonElement("""{"req_0":{"code":0,"data":{"abc":{"mp4":[{"code":0,"url":["https://mv6.music.tc.qq.com/"]}]}}}}""").jsonObject
-    assertThrows(IllegalStateException::class.java){MusicMvCodec.qqUrl(missing,"abc")}
+    assertThrows(MusicResolutionException::class.java){MusicMvCodec.qqUrls(missing,"abc")}
   }
   @Test fun verifiedPublisherAliasStillRequiresTheActualArtistAndVersion(){
     assertTrue(MusicAlternativeMatch.matches(song,"《鸣潮》飞行雪绒EP——《靛青宇宙》","《鸣潮》飞行雪绒EP——《靛青宇宙》",159.0))

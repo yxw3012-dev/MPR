@@ -27,16 +27,43 @@ globalThis.Buffer=MusicBuffer;
 const __md5=s=>__crypto_digest_hex('MD5',String(s));
 const __decode=s=>String(s||'').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(+n));
 const __formatTime=s=>{s=Math.max(0,Math.floor(Number(s)||0));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+function __musicFailure(kind,message,code){
+  const error=Error(message);
+  error.musicKind=kind;
+  if(code!=null&&/^-?[0-9]{1,12}$/.test(String(code)))error.musicCode=String(code);
+  return error;
+}
+function __musicGrant(data){
+  const marked=k=>data?.[k]!=null&&!['','0','false','none','null'].includes(String(data[k]).trim().toLowerCase());
+  if(['freeTrialInfo','trialInfo','isTrial','is_preview','isPreview','is_trial'].some(marked))
+    throw __musicFailure('PREVIEW','平台只提供试听');
+  if(['drm','isDrm','is_drm','drm_tech_type','drmType','need_drm'].some(marked))
+    throw __musicFailure('PERMISSION','受保护的媒体');
+}
 function __httpFetch(url,opts={}) {
   let body=opts.body,headers={...(opts.headers||{})};
   // Cookies are supplied only to built-in SDK operations, and only to their platform domains.
-  if(opts.accountCookie!==false&&__accountCookie){const host=new URL(url).hostname;const domain=__accountPlatform==='wy'?'music.163.com':__accountPlatform==='tx'?'qq.com':'kugou.com';if(host===domain||host.endsWith('.'+domain))headers['Cookie']=__accountCookie;}
+  if(opts.accountCookie!==false&&__accountCookie){
+    const address=new URL(url),host=address.hostname;
+    const domain={wy:'music.163.com',tx:'qq.com',kg:'kugou.com'}[__accountPlatform];
+    for(const key of Object.keys(headers))if(key.toLowerCase()==='cookie')delete headers[key];
+    if(domain&&address.protocol==='https:'&&(!address.port||address.port==='443')&&
+       !address.username&&!address.password&&(host===domain||host.endsWith('.'+domain)))headers['Cookie']=__accountCookie;
+  }
   if(opts.form){body=Object.entries(opts.form).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(typeof v==='object'?JSON.stringify(v):v)).join('&');headers['Content-Type']='application/x-www-form-urlencoded'}
   else if(body&&typeof body==='object'){body=JSON.stringify(body);headers['Content-Type']='application/json'}
   const method=String(opts.method||'GET').toUpperCase();
   const id='m'+Math.random().toString(36).slice(2);let cancelled=false;
   const promise=__music_http(id,String(url),method,JSON.stringify(headers),typeof body==='undefined'?'none':'text',body===undefined?'':String(body),opts.timeout||0).then(raw=>{
     if(cancelled)throw Error('请求已取消');const r=JSON.parse(raw);let data=r.body;try{data=JSON.parse(data)}catch{}
+    // Only the built-in SDK has this host function. Never forward body text, headers or links.
+    if(typeof __music_status==='function'){
+      const code=data?.code!=null&&Number(data.code)!==0?data.code:(data?.req?.code??data?.error_code??data?.code);
+      __music_status(id,/^-?[0-9]{1,12}$/.test(String(code))?String(code):'');
+      // Built-in adapters must not treat a plausible JSON body as a successful HTTP response.
+      // Imported modules retain their existing response/status contract.
+      if(r.status<200||r.status>=300)throw __musicFailure('HTTP','HTTP '+r.status,code);
+    }
     return {statusCode:r.status,headers:r.headers||{},body:data,raw:r.body,base64:r.bodyBase64};
   });
   const cancel=()=>{cancelled=true;__music_abort(id)};

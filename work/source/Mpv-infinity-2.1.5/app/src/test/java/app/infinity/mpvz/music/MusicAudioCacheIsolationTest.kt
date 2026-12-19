@@ -15,8 +15,17 @@ class MusicAudioCacheIsolationTest {
   private val identity="fixture-song"
   private val payload=ByteArray(128){(it+1).toByte()}
   private fun newCache(dir:File)=MusicAudioCache(dir){1024L*1024}
-  private fun capture(cache:MusicAudioCache,scope:MusicAudioCacheScope=this.scope,gate:(()->Unit)->Unit={it()})=
-    cache.capture(scope,identity,ByteArrayInputStream(payload),payload.size.toLong(),gate)
+  private fun capture(cache: MusicAudioCache, admission: MusicCacheAdmission = MusicCacheAdmission().apply { decide(true) }) =
+    cache.capture(requireNotNull(scope.fileKey(identity)), ByteArrayInputStream(payload), payload.size.toLong(), admission)
+
+  private fun admission(
+    state: MusicResolutionState, requests: MusicPlaybackRequests, snapshot: MusicResolutionSnapshot,
+    ticket: MusicPlaybackRequests.Ticket, dispatch: (() -> Unit) -> Unit = { it() },
+  ) = MusicCacheAdmission(publishIfCurrent = { publish ->
+    var accepted = false
+    requests.ifCurrent(ticket) { accepted = state.ifCurrent(snapshot.revision, publish) }
+    accepted
+  }, dispatch = dispatch)
 
   @Test fun exactPersistentScopeSurvivesReopeningButOldFormatAndOtherContextsDoNotMatch(){
     val dir=folder.newFolder();val cache=newCache(dir)
@@ -60,18 +69,43 @@ class MusicAudioCacheIsolationTest {
     val requests=MusicPlaybackRequests()
     val old=requests.select(identity)
     val first=state.snapshot({options},{emptyList<MusicSource>()},{0L},{scope})
-    val stale=capture(cache,scope){publish->state.ifCurrent(first.revision){requests.ifCurrent(old,publish)}}
+    val stale=capture(cache,admission(state,requests,first,old).apply { decide(true) })
     assertArrayEquals(payload,stale.readBytes())
     requests.select("next-fixture")
     stale.close()
     assertNull(cache.find(scope,identity))
     val current=requests.select(identity)
-    val changing=capture(cache,scope){publish->state.ifCurrent(first.revision){requests.ifCurrent(current,publish)}}
+    val changing=capture(cache,admission(state,requests,first,current).apply { decide(true) })
     assertArrayEquals(payload,changing.readBytes())
     state.change()
     changing.close()
     assertNull(cache.find(scope,identity))
     assertTrue(dir.listFiles().orEmpty().none{it.extension=="part"})
+  }
+  @Test fun bothOrdersOfConfirmationObeyTheGuardAtActualPublication(){
+    val dir=folder.newFolder();val cache=newCache(dir)
+    val state=MusicResolutionState();val requests=MusicPlaybackRequests()
+    val delayed=mutableListOf<()->Unit>()
+    val snapshot=state.snapshot({MusicOptions()},{emptyList<MusicSource>()},{0L},{scope})
+    val first=requests.select(identity)
+    val waiting=admission(state,requests,snapshot,first) { delayed += it }
+    capture(cache,waiting).use { assertArrayEquals(payload,it.readBytes()) }
+    assertNull(cache.find(scope,identity))
+    waiting.decide(true)
+    assertEquals(1,delayed.size)
+    // MPV confirmed the old track, but the disk dispatcher has not run.
+    requests.select(identity)
+    delayed.removeAt(0).invoke()
+    assertNull(cache.find(scope,identity))
+    assertTrue(dir.listFiles().orEmpty().none { it.extension=="part" })
+
+    val next=requests.select(identity)
+    val fresh=admission(state,requests,snapshot,next) { delayed += it }
+    capture(cache,fresh).use { assertArrayEquals(payload,it.readBytes()) }
+    fresh.decide(true)
+    assertEquals(1,delayed.size)
+    delayed.removeAt(0).invoke()
+    assertArrayEquals(payload,cache.find(scope,identity)!!.readBytes())
   }
   @Test fun partialAndClearedInFlightWritesNeverPublish(){
     val dir=folder.newFolder();val cache=newCache(dir)

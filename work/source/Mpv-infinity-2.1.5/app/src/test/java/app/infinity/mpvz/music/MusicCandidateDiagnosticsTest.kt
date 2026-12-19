@@ -82,7 +82,7 @@ class MusicCandidateDiagnosticsTest {
       fail("All unavailable")
     }catch(e:MusicResolutionException){
       assertEquals(MusicFailureKind.TIMEOUT,e.kind)
-      assertTrue(e.message!!.contains("BILIBILI=UNAVAILABLE"))
+      assertTrue(e.message!!.contains("BILIBILI=NO_ROUTE"))
       assertTrue(e.message!!.contains("MV=RATE_LIMIT"))
       assertFalse(e.message!!.contains("private fixture detail"))
     }

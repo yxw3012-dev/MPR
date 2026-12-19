@@ -16,17 +16,17 @@ function fixture(reply) {
     requests.push({ url: new URL(url), options })
     return { promise: Promise.resolve().then(() => reply(new URL(url), options)) }
   }
-  const ctx = vm.createContext({
-    __overrides: {
-      'utils/request': { httpFetch: fetch },
-      'utils/index': { formatPlayTime: String, decodeName: String, sizeFormate: String },
-      'utils/musicSdk/kw/util': { formatSinger: String },
-      'utils/musicSdk/utils': { toMD5: () => 'fixture', formatSingerName: () => 'artist' },
-      'utils/musicSdk/wy/utils/index': { eapiRequest: () => { throw Error('wrong: legacy eapi was called') } },
-      'utils/musicSdk/wy/musicDetail': {},
-      'store/setting/state': { setting: {} },
-    },
-    console,
+  const ctx = vm.createContext({ URL, atob, btoa, console })
+  vm.runInContext(asset('host.js'), ctx)
+  // Use the real host error contract but keep every transport and dependency offline.
+  Object.assign(vm.runInContext('__overrides', ctx), {
+    'utils/request': { httpFetch: fetch },
+    'utils/index': { formatPlayTime: String, decodeName: String, sizeFormate: String },
+    'utils/musicSdk/kw/util': { formatSinger: String },
+    'utils/musicSdk/utils': { toMD5: () => 'fixture', formatSingerName: () => 'artist' },
+    'utils/musicSdk/wy/utils/index': { eapiRequest: () => { throw Error('wrong: legacy eapi was called') } },
+    'utils/musicSdk/wy/musicDetail': {},
+    'store/setting/state': { setting: {} },
   })
   vm.runInContext(sdk, ctx)
   return { requests, search: ctx.__lxSearch }
@@ -48,9 +48,9 @@ test('NetEase searches the HTTPS song catalog with encoded query, offset, no acc
 
 test('NetEase preserves failed business codes and distinguishes malformed from empty', async () => {
   const failed = fixture(() => ok({ code: 400 }))
-  await assert.rejects(failed.search('wy', 'fixture', 1), /400/)
+  await assert.rejects(failed.search('wy', 'fixture', 1), e => e.musicKind === 'SEARCH_FAILED' && e.musicCode === '400')
   assert.equal(failed.requests.length, 1)
-  await assert.rejects(fixture(() => ok({ code: 200, result: {} })).search('wy', 'fixture', 1), /无法识别/)
+  await assert.rejects(fixture(() => ok({ code: 200, result: {} })).search('wy', 'fixture', 1), e => e.musicKind === 'PARSE')
   assert.equal((await fixture(() => ok({ code: 200, result: { songs: [], songCount: 0 } })).search('wy', 'fixture', 1)).list.length, 0)
 })
 

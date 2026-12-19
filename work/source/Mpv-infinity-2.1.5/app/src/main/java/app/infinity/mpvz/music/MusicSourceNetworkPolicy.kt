@@ -21,14 +21,30 @@ internal class MusicSourceNetworkPolicy(private val permissions: MusicSourcePerm
     if(url.host.contains(':') || url.host.all { it.isDigit() || it=='.' }) require(musicSourcePublicAddress(InetAddress.getByName(url.host))){"音源不能访问内网、回环或保留地址"}
     return url
   }
-  fun client(base: OkHttpClient,onRedirect:()->Unit={}): OkHttpClient = base.newBuilder()
-    .proxy(Proxy.NO_PROXY).dns { host ->
+  fun client(base: OkHttpClient, onRedirect: () -> Unit = {}): OkHttpClient {
+    val system = resolver === Dns.SYSTEM
+    return base.newBuilder()
+      .proxy(Proxy.NO_PROXY)
+      .dns(if (system) publicDns else checkedDns(resolver))
+      .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+      .protocols(listOf(Protocol.HTTP_1_1))
+      .connectionPool(if (system) publicPool else ConnectionPool(0, 1L, java.util.concurrent.TimeUnit.SECONDS))
+      .addInterceptor(MusicSourceRedirectInterceptor(::validate, onRedirect)).build()
+  }
+
+  private companion object {
+    // Only already checked public HTTP/1.1 connections. No sharing with the account or download
+    // clients, or with a different DNS implementation. URL permissions still run on every hop.
+    val publicPool = ConnectionPool(4, 30L, java.util.concurrent.TimeUnit.SECONDS)
+    val publicDns = checkedDns(Dns.SYSTEM)
+    fun checkedDns(resolver: Dns) = Dns { host ->
       resolver.lookup(host).also { addresses ->
-        if(addresses.isEmpty() || !addresses.all(::musicSourcePublicAddress))throw java.net.UnknownHostException("音源不能访问内网、回环或保留地址")
+        if (addresses.isEmpty() || !addresses.all(::musicSourcePublicAddress)) {
+          throw java.net.UnknownHostException("音源不能访问内网、回环或保留地址")
+        }
       }
-    }.followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-    .protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool())
-    .addInterceptor(MusicSourceRedirectInterceptor(::validate,onRedirect)).build()
+    }
+  }
 }
 
 internal fun musicSourcePublicAddress(address: InetAddress): Boolean {
