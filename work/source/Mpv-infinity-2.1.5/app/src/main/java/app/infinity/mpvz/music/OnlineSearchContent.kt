@@ -15,6 +15,10 @@ import androidx.compose.ui.unit.sp
 import app.infinity.mpvz.ui.components.SearchEmptyState
 import app.infinity.mpvz.ui.components.MusicSearchResultRow
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -66,6 +70,10 @@ import org.koin.core.context.GlobalContext
   }
 }
 @Composable fun OnlineSearchContent(vm:OnlineMusicViewModel,query:String,onHistory:(String)->Unit){
+  DisposableEffect(vm) { onDispose { vm.cancelSearch() } }
+  val listState=rememberLazyListState()
+  var pointerDown by remember { mutableStateOf(false) }
+  val moreError by vm.moreError.collectAsState()
   val songs by vm.results.collectAsState();val loading by vm.loading.collectAsState();val busy by vm.working.collectAsState()
   val more by vm.hasMore.collectAsState();val favorites by vm.favoritePaths.collectAsState();val status by vm.repo.status.collectAsState();val history by vm.repo.history.collectAsState()
   val favoriteAccounts by vm.repo.accounts.collectAsState()
@@ -80,6 +88,23 @@ import org.koin.core.context.GlobalContext
       else -> songs.filter{it.platform==platform}
     }
   }
+  val candidate by vm.originalSearch.ui.collectAsState()
+  val active=candidate?.takeIf {
+    !pending && error==null && query.trim()==it.query && platform==it.platform &&
+      (visibleSongs.isNotEmpty() || !isLoading)
+  }
+  var ready by remember(query,platform,active?.generation){mutableStateOf(false)}
+  LaunchedEffect(active?.generation){
+    // Commit the regular rows before promoting an already cached result.
+    if(active!=null){
+      withFrameNanos { }; withFrameNanos { }
+      // Never move a user's target under their finger or during a drag/fling.
+      snapshotFlow { !pointerDown && !listState.isScrollInProgress }.first { it }
+      ready=true
+    }
+  }
+  val card=remember(active,ready,visibleSongs){active?.takeIf{ready}?.withNativeRows(visibleSongs)}
+  val queue=remember(card,visibleSongs){card?.queue(visibleSongs) ?: visibleSongs}
   val bottom=LocalNavigationBarHeight.current
   val parts by vm.biliParts.collectAsState()
   parts?.let{list->AlertDialog(onDismissRequest={vm.biliParts.value=null},title={Text("选择视频分集")},text={LazyColumn{items(list,key={it.key}){part->ListItem(headlineContent={Text(part.title,maxLines=2)},modifier=Modifier.clickable{vm.chooseBiliPart(part)})}}},confirmButton={TextButton(onClick={vm.biliParts.value=null}){Text("取消")}})}
@@ -87,20 +112,44 @@ import org.koin.core.context.GlobalContext
     Box(Modifier.fillMaxWidth().height(3.dp)){if(isLoading)LinearProgressIndicator(Modifier.fillMaxWidth())}
     if(busy)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp);Text(actionProgress.ifBlank { "正在处理…" },Modifier.weight(1f).padding(start=12.dp));TextButton(onClick=vm::cancelAction){Text("取消")}}
     if(status.isNotBlank())Text(status,Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=3,overflow=TextOverflow.Ellipsis)
-    LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(bottom=bottom+24.dp)){
+    LazyColumn(Modifier.weight(1f).pointerInput(Unit) {
+      try { awaitPointerEventScope {
+        while(true) pointerDown=awaitPointerEvent(PointerEventPass.Initial).changes.any{it.pressed}
+      } } finally { pointerDown=false }
+    },state=listState,contentPadding=PaddingValues(bottom=bottom+24.dp)){
       if(query.isBlank()){
         item{Text("搜索在线歌曲",Modifier.padding(16.dp),style=MaterialTheme.typography.titleMedium)}
         if(history.isEmpty())item{Text("输入歌名或歌手，可先搜索，再选择播放、收藏或下载。音源需在音乐设置中导入。",Modifier.padding(16.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)}
         items(history){text->ListItem(headlineContent={Text(text)},modifier=Modifier.clickable{onHistory(text)})}
       }else{
+        // Stable zero-height slot keeps the scroll anchor when a late result arrives.
+        item(key="mpr-original-header",contentType="original"){
+          OriginalEntrance(card!=null){
+            if(card!=null) {
+              val song=card.current
+              OriginalCard(card,vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favoriteSet,!busy&&!pending,
+                onPlay={if(vm.isCurrentOriginal(card.generation))vm.play(song,queue)},
+                onFavorite={if(vm.isCurrentOriginal(card.generation))vm.favorite(song)},
+                onChoose={if(vm.isCurrentOriginal(card.generation))vm.originalSearch.choose(card.generation,it)})
+            }
+          }
+        }
         if(!isLoading&&error!=null)item(key="search-error"){Column(Modifier.fillMaxWidth().padding(24.dp)){
           Text("搜索失败",style=MaterialTheme.typography.titleSmall)
           Text(error.orEmpty(),Modifier.padding(top=6.dp),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
           TextButton(onClick={vm.search(query)}){Text("重试")}
         }}
-        else if(!isLoading&&visibleSongs.isEmpty())item(key="search-empty"){SearchEmptyState(true)}
-        items(visibleSongs,key={it.key},contentType={"song"}){song->OnlineSongRow(song,vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favoriteSet,!busy&&!pending,{vm.play(song)},{vm.favorite(song)},{vm.download(song)},searchStyle=true)}
-        if(more&&error==null)item{TextButton(enabled=!isLoading,onClick={vm.search(query,true)},modifier=Modifier.fillMaxWidth()){Text(if(isLoading)"加载中…" else "加载更多")}}
+        else if(!isLoading&&visibleSongs.isEmpty()&&active==null)item(key="search-empty"){SearchEmptyState(true)}
+        items(visibleSongs,key={it.key},contentType={"song"}){song->
+          val hidden=card?.keys?.contains(song.key)==true
+          PromotableSong(hidden) {
+            OnlineSongRow(song,vm.favoriteKey(song,favoriteAccounts[song.platform]?.uid) in favoriteSet,!busy&&!pending&&!hidden,
+              {vm.play(song,queue)},{vm.favorite(song)},{vm.download(song)},searchStyle=true)
+          }
+        }
+        if(moreError!=null)item(key="search-more-error"){Text("下一页暂时加载失败："+moreError.orEmpty(),
+          Modifier.fillMaxWidth().padding(horizontal=16.dp),color=MaterialTheme.colorScheme.error)}
+        if(more&&error==null)item{TextButton(enabled=!isLoading,onClick={vm.search(query,true)},modifier=Modifier.fillMaxWidth()){Text(if(isLoading)"加载中…" else if(moreError!=null)"重试下一页" else "加载更多")}}
       }
     }
   }

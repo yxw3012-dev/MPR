@@ -3,6 +3,9 @@ package app.infinity.mpvz.integration
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.channels.Channel
 import app.infinity.mpvz.database.repository.PlaylistRepository
 import app.infinity.mpvz.domain.download.AppDownload
 import app.infinity.mpvz.domain.download.AppDownloadManager
@@ -64,7 +67,8 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private val artworkJobs=mutableMapOf<String,Job>()
   private val entityArtworkJobs=mutableMapOf<String,Job>()
   private val artworkFailures=mutableMapOf<String,Long>()
-  private val artworkUpdates=kotlinx.coroutines.channels.Channel<OnlineTrackData>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+  private data class ArtworkReady(val id:String,val cover:String,val path:String)
+  private val artworkUpdates=Channel<ArtworkReady>(Channel.UNLIMITED)
   private var pendingSequence=-1L
   private var physicalDownloads=emptyList<OnlineDownloadData>()
   private fun publishDownloads(){mutable.update{it.copy(downloads=(pendingDownloads.values+physicalDownloads).filter{row->visible(row.trackId)}.distinctBy{row->row.trackId})}}
@@ -75,6 +79,9 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private var searchGeneration=0L
   private var searchPage=0
   private var searchJob:Job?=null
+  private var originalJob:Job?=null
+  private var originalEpoch=0L
+  private var searchContext:OnlineSearchRequest?=null
   var loginLauncher:((Int,Boolean,(Boolean)->Unit)->Unit)?=null
   private fun owner(p:Int):String {
     val account=repo.accounts.value[platforms[p]]
@@ -114,10 +121,14 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         delay(40)
         val batch=linkedMapOf(first.id to first)
         while(true){val next=artworkUpdates.tryReceive().getOrNull()?:break;batch[next.id]=next}
-        val current=batch.values.filter{visible(it.id)&&rawSongs.containsKey(it.id)}
+        val current=batch.values.filter{visible(it.id)&&rawSongs[it.id]?.cover==it.cover}
         if(current.isNotEmpty()){
-          mutable.update{it.copy(tracks=it.tracks+current.associateBy{track->track.id})}
-          audio.stageOnlineTracks(current.map{value->LocalAudioTrack(value.id,rawSongs.getValue(value.id).identity,value.title,value.artist,value.durationMs,value.artwork)})
+          mutable.update{s->s.copy(tracks=s.tracks+current.mapNotNull{done->
+            s.tracks[done.id]?.let{done.id to it.copy(artwork=done.path)}
+          })}
+          val inCatalog=audio.state.value.tracks.associateBy{it.id}
+          val known=current.mapNotNull{done->inCatalog[done.id]?.copy(artworkPath=done.path)}
+          if(known.isNotEmpty())audio.stageOnlineTracks(known)
         }
       }
     }
@@ -148,7 +159,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         pendingDownloads.values.filter{it.trackId.startsWith(oldPrefix)}.map{it.id}.forEach{id->pendingJobs.remove(id)?.cancel();pendingDownloads.remove(id)}
         downloads.downloads.value.filter{it.isActive&&it.musicOwner()?.startsWith(oldPrefix)==true}.forEach{downloads.pause(it.id)}
       }}
-      if(contextChanged){pageJobs.values.forEach{it.cancel()};pageJobs.clear();stores.clear();searchJob?.cancel();searchGeneration++}
+      if(contextChanged){pageJobs.values.forEach{it.cancel()};pageJobs.clear();stores.clear();cancelSearch()}
       val activeScopes=platforms.indices.map(::prefix).toSet()
       audio.activeFavoriteScopes.value=activeScopes
       mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,activeTrackScopes=activeScopes,
@@ -167,6 +178,11 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
       firstAccountSnapshot=false
       publishDownloads()
     }}
+    scope.launch{
+      repo.sourceConfiguration.map{it.revision}.distinctUntilChanged().drop(1).collect{
+        originalJob?.cancel();originalEpoch++;mutable.update{s->s.copy(original=null)}
+      }
+    }
     scope.launch{combine(repo.sources,repo.options){sources,options->sources to options}.collect{(sources,options)->
       mutable.update{it.copy(sources=sources.map{s->OnlineSourceData(s.id,s.name,s.version,s.digest,s.origin,s.enabled,runCatching{s.requireAuthorization()}.isSuccess,s.authorization?.permissions?.publicInternet==true,s.authorization?.permissions?.insecureHttp==true,s.status)},fixedSource=options.lockedSource.takeIf{it.isNotBlank()})}
     }}
@@ -221,9 +237,9 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
       artworkJobs[value.id]=scope.launch{
         try{val path=MusicArtworkStore.resolve(app,raw.cover)?.absolutePath
           if(path==null)artworkFailures[value.id]=android.os.SystemClock.elapsedRealtime()
-          else if(rawSongs[value.id]?.cover==raw.cover){artworkFailures.remove(value.id);artworkUpdates.send(value.copy(artwork=path))}
+          else if(rawSongs[value.id]?.cover==raw.cover){artworkFailures.remove(value.id);artworkUpdates.send(ArtworkReady(value.id,raw.cover,path))}
         }catch(e:CancellationException){throw e}catch(_:Exception){artworkFailures[value.id]=android.os.SystemClock.elapsedRealtime()}
-        finally{artworkJobs.remove(value.id)}
+        finally{if(artworkJobs[value.id]===coroutineContext[Job])artworkJobs.remove(value.id)}
       }
     }}
     return values.map{it.id}
@@ -319,25 +335,153 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
       }
     }
   }
+  override fun cancelSearch(){
+    searchGeneration++;originalEpoch++;searchJob?.cancel();originalJob?.cancel()
+    searchJob=null;originalJob=null;searchContext=null;searchPage=0
+    mutable.update{it.copy(pages=it.pages-"search",searchRequest=null,original=null)}
+  }
+
+  // Main-confined registration. Search results are transient: do not serialize the entire
+  // local audio library or fetch/decode every cover just to draw a page of text.
+  private fun stageSearchRows(songs:List<OnlineSong>,preferKnown:Boolean=false):List<String>{
+    val additions=linkedMapOf<String,OnlineTrackData>()
+    val ordered=ArrayList<String>(songs.size)
+    for(song in songs){
+      val p=platforms.indexOf(song.platform);if(p<0)continue
+      val id=trackId(song);ordered.add(id)
+      val old=rawSongs[id]
+      if((preferKnown&&old!=null||old==song)&&id in mutable.value.tracks)continue
+      if(old?.cover!=song.cover){artworkJobs.remove(id)?.cancel();artworkFailures.remove(id)}
+      rawSongs[id]=song
+      additions[id]=OnlineTrackData(id,p,song.title,song.artist,song.duration*1000L,
+        if(old?.cover==song.cover)mutable.value.tracks[id]?.artwork else null,song.kind)
+    }
+    if(additions.isNotEmpty())mutable.update{it.copy(tracks=it.tracks+additions,
+      favorites=it.favorites+(additions.keys intersect favoritePaths))}
+    return ordered
+  }
+
+  private fun prepareSearchAction(ids:List<String>){
+    val active=audio.state.value.tracks.associateBy{it.id}
+    val native=ids.distinct().filter(::visible).mapNotNull{id->rawSongs[id]?.let{id to it}}
+    if(native.isEmpty())return
+    repo.stagePlaybackSongs(native.map{it.second})
+    val add=native.mapNotNull{(id,song)->
+      val row=mutable.value.tracks[id]?:return@mapNotNull null
+      if(id in active)return@mapNotNull null
+      LocalAudioTrack(id,song.identity,row.title,row.artist,row.durationMs,
+        row.artwork,album=song.album.takeIf{it.isNotBlank()})
+    }
+    if(add.isNotEmpty())audio.stageOnlineTracks(add)
+  }
+
+  override suspend fun requestSearchArtwork(id:String){
+    if(!visible(id)||artworkJobs[id]?.isActive==true||id !in mutable.value.pages["search"]?.tracks.orEmpty())return
+    val song=rawSongs[id]?:return
+    val value=mutable.value.tracks[id]?:return
+    if(song.cover.isBlank()||artworkFailures[id]?.let{android.os.SystemClock.elapsedRealtime()-it<60_000}==true)return
+    // Owned by the actual LazyColumn item: changing query, hiding the row or scrolling it
+    // out of composition cancels only its load, not playback or other visible artwork.
+    val job=currentCoroutineContext().job
+    artworkJobs[id]=job
+    try{
+      val existing=withContext(Dispatchers.IO){value.artwork?.let{MusicArtworkCachePolicy.existing(it)}}
+      if(existing!=null)return
+      val path=MusicArtworkStore.resolve(app,song.cover)?.absolutePath
+      if(path==null)artworkFailures[id]=android.os.SystemClock.elapsedRealtime()
+      else if(visible(id)&&rawSongs[id]?.cover==song.cover){artworkFailures.remove(id);artworkUpdates.send(ArtworkReady(id,song.cover,path))}
+    }catch(e:CancellationException){throw e}catch(_:Exception){artworkFailures[id]=android.os.SystemClock.elapsedRealtime()}
+    finally{if(artworkJobs[id]===job)artworkJobs.remove(id)}
+  }
+
+  @Composable override fun SearchOriginalCard(value:OnlineOriginalData,selected:String?,onChoose:(String)->Unit,
+    onPlay:(String)->Unit,onLike:(String)->Unit,favorites:Set<String>,brand:@Composable (Int,Modifier)->Unit){
+    val rows=value.ids.mapNotNull{rawSongs[it]}
+    if(rows.isEmpty()||rows.size!=value.ids.size)return
+    val ui=OriginalUi(value.epoch,value.request.query,platforms.getOrNull(value.request.platform)?:"all",rows,
+      value.portrait,selected?.takeIf{it in value.ids}?.let{rawSongs[it]?.platform})
+    // Always use the ID captured under the original owner; never re-key stale artwork
+    // or provider payloads to the account that happens to be current when the user taps.
+    val id=value.ids.firstOrNull{rawSongs[it]?.key==ui.current.key}?:return
+    fun actionable()=searchContext==value.request&&mutable.value.original?.epoch==value.epoch&&
+      value.accountRevision==repo.platformAccountRevision.value&&value.configRevision==repo.sourceConfiguration.value.revision&&visible(id)
+    OriginalCard(ui,id in favorites,true,onPlay={if(actionable())onPlay(id)},onFavorite={if(actionable())onLike(id)},
+      onChoose={code->if(actionable())value.ids.firstOrNull{rawSongs[it]?.platform==code}?.let(onChoose)},
+      brand={code,modifier->brand(platforms.indexOf(code),modifier)})
+  }
+
   override suspend fun search(query:String,platform:Int,more:Boolean,contentType:String) {
+    val q=query.trim().take(200)
     val requested=visibleMusicSearchPlatform(platforms.getOrNull(platform) ?: "all")
     searchPlatform=platforms.indexOf(requested)
+    if(q.isEmpty()){cancelSearch();mutable.update{it.copy(searchHistory=searchHistory[historyKey()].orEmpty())};return}
+    val key=OnlineSearchRequest(q,searchPlatform,contentType)
+    val append=more&&key==searchContext&&searchPage>0
+    if(more&&!append)return
     searchJob?.cancel();val generation=++searchGeneration
-    if(query.isBlank()){mutable.update{it.copy(pages=it.pages-"search",searchHistory=searchHistory[historyKey()].orEmpty())};return}
+    searchContext=key
     val historyScope=historyKey()
-    val next=if(more)searchPage+1 else 1
-    val previous=if(more)state.value.pages["search"]?.tracks.orEmpty() else emptyList()
-    searchJob=scope.launch{
-      mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,loading=true)))}
-      try{val result=if(contentType=="mv")repo.platformApi.searchMvs(query,requested,next)else repo.search(query,requested,next)
-        if(generation!=searchGeneration||historyScope!=historyKey())return@launch
-
-        val tracks=stage(result.songs);if(generation!=searchGeneration||historyScope!=historyKey())return@launch
-        val entities=if(contentType=="mv")emptyList()else deriveEntities(result.songs)
-        searchHistory[historyScope]=(listOf(query.trim())+searchHistory[historyScope].orEmpty().filterNot{it==query.trim()}).take(20);persist()
-        searchPage=next;mutable.update{it.copy(searchHistory=searchHistory[historyScope].orEmpty(),entities=it.entities+entities.associateBy{entity->entity.id},pages=it.pages+("search" to OnlinePageData((previous+tracks).distinct(),((if(more)it.pages["search"]?.entities.orEmpty() else emptyList())+entities.map{e->e.id}).distinct(),more=result.hasMore)),error=result.searchWarning)}
-      }catch(e:CancellationException){throw e}catch(e:Exception){if(generation==searchGeneration)mutable.update{it.copy(pages=it.pages+("search" to OnlinePageData(previous,error=safe(e))),error=safe(e))}}
-    };searchJob?.join()
+    val next=if(append)searchPage+1 else 1
+    val previous=if(append)mutable.value.pages["search"]?:OnlinePageData() else OnlinePageData()
+    val account=repo.platformAccountRevision.value
+    fun current()=searchGeneration==generation&&key==searchContext&&account==repo.platformAccountRevision.value&&historyScope==historyKey()
+    if(!append){
+      searchPage=0;originalJob?.cancel();val epoch=++originalEpoch
+      mutable.update{it.copy(searchRequest=key,original=null,pages=it.pages+("search" to previous.copy(loading=true)))}
+      if(contentType=="song"&&requested in setOf("all","tx","wy","kg")){
+        val config=repo.sourceConfiguration.value.revision
+        originalJob=scope.launch{
+          try{
+            val match=withTimeoutOrNull(15_000){repo.resolveOriginal(q,requested)}?:return@launch
+            if(epoch!=originalEpoch||searchContext!=key||account!=repo.platformAccountRevision.value||
+              historyScope!=historyKey()||config!=repo.sourceConfiguration.value.revision)return@launch
+            val valid=match.songs.filter{it.kind=="song"&&it.platform in listOf("wy","tx","kg")&&
+              (requested=="all"||it.platform==requested)&&it.id.isNotBlank()&&it.title.isNotBlank()&&it.artist.isNotBlank()}
+              .distinctBy{it.key}.sortedBy{platforms.indexOf(it.platform)}
+            if(valid.isEmpty()||valid.size!=valid.distinctBy{it.platform}.size)return@launch
+            val ids=stageSearchRows(valid,preferKnown=true)
+            mutable.update{it.copy(original=OnlineOriginalData(key,epoch,ids,match.portrait,account,config))}
+          }catch(e:CancellationException){throw e}catch(_:Exception){/* unavailable evidence never fails ordinary search */}
+        }
+      }
+    }else mutable.update{it.copy(pages=it.pages+("search" to previous.copy(loading=true,error=null)))}
+    val running=scope.launch{
+      try{
+        val seen=linkedSetOf<String>()
+        fun publish(songs:List<OnlineSong>){
+          if(!current())return
+          val delta=songs.filter{seen.add(it.key)}
+          if(delta.isEmpty())return
+          val ids=stageSearchRows(delta);mutable.update{s->
+            val page=s.pages["search"]?:OnlinePageData()
+            s.copy(pages=s.pages+("search" to page.copy(tracks=(page.tracks+ids).distinct(),loading=true)))
+          }
+        }
+        val result=when{
+          contentType=="mv"->repo.platformApi.searchMvs(q,requested,next)
+          contentType=="song"&&!append->coroutineScope{
+            // Snapshots are cumulative; only the most recent is needed. Registration and
+            // publication run serially on Main before the final page, never on provider threads.
+            val partial=Channel<List<OnlineSong>>(Channel.CONFLATED)
+            val consumer=launch{for(rows in partial)publish(rows)}
+            try{repo.searchPage(q,requested,next,false,null){partial.trySend(it)}}
+            finally{partial.close();consumer.join()}
+          }
+          else->repo.search(q,requested,next)
+        }
+        if(!current())return@launch
+        if(contentType=="song"||contentType=="mv")publish(result.songs)
+        val tracks=if(contentType=="song"||contentType=="mv")result.songs.map(::trackId) else emptyList()
+        val entities=if(contentType=="artist"||contentType=="album")deriveEntities(result.songs).filter{it.kind==contentType} else emptyList()
+        searchHistory[historyScope]=(listOf(q)+searchHistory[historyScope].orEmpty().filterNot{it==q}).take(20)
+        searchPage=next;mutable.update{s->s.copy(searchHistory=searchHistory[historyScope].orEmpty(),
+          entities=s.entities+entities.associateBy{it.id},pages=s.pages+("search" to OnlinePageData(
+            (previous.tracks+tracks).distinct(),(previous.entities+entities.map{it.id}).distinct(),more=result.hasMore,completedPages=next)),error=result.searchWarning)}
+        persist()
+      }catch(e:CancellationException){throw e}catch(e:Exception){if(current())mutable.update{s->s.copy(
+        pages=s.pages+("search" to (s.pages["search"]?:previous).copy(loading=false,error=safe(e))),error=safe(e))}}
+    }
+    searchJob=running;running.join()
   }
   private fun deriveEntities(songs:List<OnlineSong>):List<OnlineEntityData> {
     val found=mutableListOf<OnlineEntityData>()
@@ -360,10 +504,10 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     if(enabled){load(platform,"heartbeat");val ids=state.value.pages[onlinePageKey(platform,"heartbeat")]?.tracks.orEmpty();check(ids.isNotEmpty()){"平台没有返回心动歌单，请检查登录状态"};play(ids.first(),ids)}
     mutable.update{it.copy(heartbeat=if(enabled)it.heartbeat+platform else it.heartbeat-platform)}
   }}
-  override fun play(id:String,queue:List<String>){if(!visible(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};audio.play(id,queue.filter(::visible))}
+  override fun play(id:String,queue:List<String>){if(!visible(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};prepareSearchAction(queue+id);audio.play(id,queue.filter(::visible))}
   override fun favorite(id:String){
     if(!visible(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return}
-    audio.toggleFavorite(id)
+    prepareSearchAction(listOf(id));audio.toggleFavorite(id)
   }
   override fun saveEntity(id:String){perform{
     require(visible(id)){"账号已变化，请重新打开列表"}

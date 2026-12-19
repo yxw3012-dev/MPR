@@ -25,7 +25,7 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
   val transfers=TransferState(connected=true).apply{localIds.clear()}
   private val sourceHandles=mutableMapOf<String,Int>()
   private val transferIds=mutableMapOf<Int,Long>()
-  var onSearchChoose:((Int)->Unit)?=null
+  var onSearchChoose:((String,List<String>)->Unit)?=null
   var onSearchEntity:((OnlineEntityData)->Unit)?=null
   private val songs=mutableMapOf<String,Int>()
   private val identities=mutableMapOf<Int,String>()
@@ -72,13 +72,15 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
     transfers.onDownload={handles->backend.download(handles.mapNotNull(::songId))}
   }
   fun sync(value:OnlineSnapshot) {
+    val previous=snapshot
     snapshot=value
-    value.tracks.forEach{(id,track)->
+    if(value.tracks!==previous.tracks)value.tracks.forEach{(id,track)->
+      if(previous.tracks[id]===track)return@forEach
       val presentation=Song(track.title,track.artist,musicTime(track.durationMs/1000),R.drawable.ms_cover_empty,track.artwork,id)
       val index=songs.getOrPut(id){demo.size.also{demo.add(presentation);identities[it]=id}}
       if(demo[index]!=presentation)demo[index]=presentation
     }
-    value.entities.keys.forEach{id->entities.getOrPut(id){nextEntity++.also{entityIds[it]=id}}}
+    if(value.entities!==previous.entities)value.entities.keys.forEach{id->entities.getOrPut(id){nextEntity++.also{entityIds[it]=id}}}
     sources.backend=backend
     val actualSources=value.sources.map{s->SourceDemo(sourceHandles.getOrPut(s.id){sourceHandles.size+1},s.version,s.enabled,s.authorized,s.status,s.internet,s.http,s.id,s.name,s.digest,s.origin)}
     sources.sources.replaceContents(actualSources)

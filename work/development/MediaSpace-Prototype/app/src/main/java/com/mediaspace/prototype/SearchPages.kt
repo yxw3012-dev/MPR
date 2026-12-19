@@ -5,6 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -75,30 +79,70 @@ internal fun visibleSearchPlatform(platform:String):String =
   }
 }
 
+internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv";else->"song"}
+
 @Composable private fun ConnectedSearchResults(query:String,type:Int,platform:String,modifier:Modifier,binding:ConnectedOnlineBinding,onQuery:(String)->Unit) {
   val scope=rememberCoroutineScope()
-  if(query.isBlank()){RecentSearchHistory(binding.snapshot.searchHistory,onQuery,binding.backend::clearSearchHistory,modifier);return}
-  val page=binding.snapshot.pages["search"]?:OnlinePageData()
-  val tracks=page.tracks.mapNotNull{binding.snapshot.tracks[it]}.filter{(it.kind=="mv")== (type==3)}
-  val entities=page.entities.mapNotNull{binding.snapshot.entities[it]}.filter{it.kind==if(type==1)"artist" else "album"}
-  LazyColumn(modifier.fillMaxWidth(),contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=16.dp)) {
-    if(type==0||type==3)itemsIndexed(tracks,key={_,track->track.id}){index,track->
-      Row(Modifier.fillMaxWidth().height(48.dp).musicEntrance(index),verticalAlignment=Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).quietClick{binding.handle(track.id)?.let{binding.onSearchChoose?.invoke(it)}},verticalAlignment=Alignment.CenterVertically) {
-          MusicCover(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=track.artwork);Spacer(Modifier.width(16.dp))
-          Column(Modifier.weight(1f)){MusicTrackTitle(track.title);MusicTrackArtist(track.artist+" · "+platformNames[track.platform]+if(type==3)" · "+musicTime(track.durationMs/1000)else "")}
+  val snapshot=binding.snapshot
+  if(query.isBlank()){RecentSearchHistory(snapshot.searchHistory,onQuery,binding.backend::clearSearchHistory,modifier);return}
+  val key=OnlineSearchRequest(query.trim().take(200),platformNames.indexOf(platform),searchContentType(type))
+  // A changing query can recompose before the debounced backend starts. Never display the previous query.
+  val current=snapshot.searchRequest==key
+  val page=if(current)snapshot.pages["search"]?:OnlinePageData(loading=true) else OnlinePageData(loading=true)
+  val candidate=snapshot.original?.takeIf{current && it.admittedFor(key,page)}
+  val listState=rememberLazyListState()
+  var pointerDown by remember{mutableStateOf(false)}
+  var displayed by remember(key,candidate?.epoch){mutableStateOf(false)}
+  LaunchedEffect(key,candidate?.epoch){if(candidate!=null){
+    withFrameNanos{};withFrameNanos{}
+    // A late original must never move a target under a finger or in the middle of a fling.
+    snapshotFlow{!pointerDown&&!listState.isScrollInProgress}.first{it};displayed=true
+  }}
+  val card=candidate?.takeIf{displayed}
+  var chosen by remember(candidate?.epoch,key){mutableStateOf<String?>(null)}
+  val ids=remember(candidate){candidate?.ids.orEmpty().toSet()}
+  val selected=card?.selected(chosen,snapshot.tracks)
+  val queue=remember(card,selected,page.tracks){if(card!=null&&selected!=null)card.playbackQueue(selected,page.tracks) else page.tracks}
+  val rows=page.tracks
+  val entities=if(type==1||type==2)page.entities else emptyList()
+  LazyColumn(modifier.fillMaxWidth().pointerInput(key){
+    try{awaitPointerEventScope{while(true)pointerDown=awaitPointerEvent(PointerEventPass.Initial).changes.any{it.pressed}}}
+    finally{pointerDown=false}
+  },state=listState,contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=16.dp)) {
+    if(type==0)item(key="original:header",contentType="original"){
+      androidx.compose.animation.AnimatedVisibility(visible=card!=null,enter=androidx.compose.animation.expandVertically(expandFrom=Alignment.Top)+androidx.compose.animation.fadeIn(),exit=androidx.compose.animation.ExitTransition.None){
+        if(card!=null)binding.backend.SearchOriginalCard(card,chosen,{id->if(id in ids)chosen=id},
+          {id->binding.onSearchChoose?.invoke(id,if(id==selected)queue else card.playbackQueue(id,rows))},
+          binding.backend::favorite,snapshot.favorites){p,m->
+          MusicAsset(when(p){0->R.drawable.ms_wy;1->R.drawable.ms_qq;else->R.drawable.ms_kg},m)
         }
-        FavoriteButton(track.id in binding.snapshot.favorites,track.id,visualScale=.8f){binding.backend.favorite(track.id)}
       }
-    } else itemsIndexed(entities,key={_,entity->entity.id}){index,entity->
-      Row(Modifier.fillMaxWidth().height(59.dp).musicEntrance(index).quietClick{binding.onSearchEntity?.invoke(entity)},verticalAlignment=Alignment.CenterVertically){
+    }
+    if(type==0||type==3)itemsIndexed(rows,key={_,id->id},contentType={_,_->"track"}){_,id->
+      val track=snapshot.tracks[id]?:return@itemsIndexed
+      if((track.kind=="mv")!=(type==3))return@itemsIndexed
+      val hidden=card!=null&&id in ids
+      val row:@Composable ()->Unit={
+        LaunchedEffect(track.id){withFrameNanos{};binding.backend.requestSearchArtwork(track.id)}
+        Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
+          Row(Modifier.weight(1f).quietClick{if(!hidden)binding.onSearchChoose?.invoke(id,queue)},verticalAlignment=Alignment.CenterVertically) {
+            MusicCover(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=track.artwork);Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)){MusicTrackTitle(track.title);MusicTrackArtist(track.artist+" · "+platformNames[track.platform]+if(type==3)" · "+musicTime(track.durationMs/1000)else "")}
+          }
+          FavoriteButton(id in snapshot.favorites,id,visualScale=.8f){if(!hidden)binding.backend.favorite(id)}
+        }
+      }
+      if(type==0)FavoriteCollapsingRow(hidden,showDivider=false){row()} else row()
+    } else itemsIndexed(entities,key={_,id->id},contentType={_,_->"entity"}){_,id->
+      val entity=snapshot.entities[id]?:return@itemsIndexed
+      Row(Modifier.fillMaxWidth().height(59.dp).quietClick{binding.onSearchEntity?.invoke(entity)},verticalAlignment=Alignment.CenterVertically){
         if(type==1)MusicAsset(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=entity.artwork) else MusicCover(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=entity.artwork);Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)){MusicTrackTitle(entity.name);MusicTrackArtist(platformNames[entity.platform])};MusicAsset(R.drawable.ms_chevron_black,Modifier.size(20.dp))
       }
     }
     if(page.loading)item{MusicLabel("加载中…",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
-    else if(page.error!=null)item{QuietTextButton({scope.launch{binding.backend.search(query,platformNames.indexOf(platform),tracks.isNotEmpty(),if(type==3)"mv"else"song")}}){MusicLabel("加载失败，点击重试",size=13,line=20,color=MusicVisual.secondary)}}
-    else if(((type==0||type==3)&&tracks.isEmpty())||(type in 1..2&&entities.isEmpty()))item{MusicLabel("暂无相关内容",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
-    if(page.more&&!page.loading)item{Box(Modifier.fillMaxWidth().height(48.dp).quietClick{scope.launch{binding.backend.search(query,platformNames.indexOf(platform),true,if(type==3)"mv"else"song")}},contentAlignment=Alignment.Center){MusicLabel("加载更多",size=13,line=20,color=MusicVisual.secondary)}}
+    else if(page.error!=null)item{QuietTextButton({scope.launch{binding.backend.search(query,key.platform,page.completedPages>0,key.type)}}){MusicLabel("加载失败，点击重试",size=13,line=20,color=MusicVisual.secondary)}}
+    else if(card==null&&((type==0||type==3)&&rows.isEmpty()||type in 1..2&&entities.isEmpty()))item{MusicLabel("暂无相关内容",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
+    if(page.more&&!page.loading&&page.error==null)item{Box(Modifier.fillMaxWidth().height(48.dp).quietClick{scope.launch{binding.backend.search(query,key.platform,true,key.type)}},contentAlignment=Alignment.Center){MusicLabel("加载更多",size=13,line=20,color=MusicVisual.secondary)}}
   }
 }

@@ -3,14 +3,20 @@ package app.infinity.mpvz.integration
 import com.mediaspace.prototype.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 
 /** Stable frontend binding: commands wait for restoration instead of replacing the UI tree. */
 internal class DeferredOnlineBackend(private val scope:CoroutineScope):OnlineBackend {
+  private var ready by androidx.compose.runtime.mutableStateOf<OnlineBackend?>(null)
   private val backend=CompletableDeferred<OnlineBackend>()
   private val mutable=MutableStateFlow(OnlineSnapshot())
   override val state=mutable.asStateFlow()
   fun bind(value:OnlineBackend) {
     check(!backend.isCompleted)
+    ready=value
     mutable.value=value.state.value
     backend.complete(value)
     scope.launch { value.state.collect { mutable.value=it } }
@@ -25,6 +31,12 @@ internal class DeferredOnlineBackend(private val scope:CoroutineScope):OnlineBac
   } }
   override suspend fun load(platform:Int,section:String,id:String,more:Boolean)=backend.await().load(platform,section,id,more)
   override suspend fun search(query:String,platform:Int,more:Boolean,contentType:String)=backend.await().search(query,platform,more,contentType)
+  override fun cancelSearch(){ready?.cancelSearch()}
+  override suspend fun requestSearchArtwork(id:String){ready?.requestSearchArtwork(id)}
+  @Composable override fun SearchOriginalCard(value:OnlineOriginalData,selected:String?,onChoose:(String)->Unit,
+    onPlay:(String)->Unit,onLike:(String)->Unit,favorites:Set<String>,brand:@Composable (Int,Modifier)->Unit){
+    ready?.SearchOriginalCard(value,selected,onChoose,onPlay,onLike,favorites,brand)
+  }
   override fun clearSearchHistory()=enqueue{it.clearSearchHistory()}
   override fun heartbeat(platform:Int,enabled:Boolean)=enqueue{it.heartbeat(platform,enabled)}
   override fun play(id:String,queue:List<String>)=enqueue{it.play(id,queue)}

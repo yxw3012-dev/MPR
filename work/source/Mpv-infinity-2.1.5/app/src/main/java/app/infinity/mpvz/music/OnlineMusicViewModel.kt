@@ -15,10 +15,13 @@ import org.koin.core.context.GlobalContext
 
 class OnlineMusicViewModel(application:Application):AndroidViewModel(application){
   val repo=OnlineMusic.get(application)
+  internal var originalResolver: OriginalResolver? = OriginalResolver(repo::resolveOriginal)
+  internal val originalSearch = OriginalSearch(viewModelScope)
   val results=MutableStateFlow<List<OnlineSong>>(emptyList())
   val loading=MutableStateFlow(false)
   val searchPending=MutableStateFlow(false)
   val searchError=MutableStateFlow<String?>(null)
+  internal val moreError=MutableStateFlow<String?>(null)
   val working=MutableStateFlow(false)
   val actionProgress=MutableStateFlow("")
   val message=MutableStateFlow<String?>(null)
@@ -33,38 +36,72 @@ class OnlineMusicViewModel(application:Application):AndroidViewModel(application
   private var request:Job?=null
   private var requestGeneration=0
   private var action:Job?=null
-  private var page=0;private var currentQuery=""
+  private var page=0;private var currentQuery="";private var currentPlatform=""
+  private var originalStamp:Pair<Long,Long>?=null
+  private var searchAccount:Long?=null
+  private fun originalContext() = repo.platformAccountRevision.value to repo.sourceConfiguration.value.revision
+  init {
+    viewModelScope.launch {
+      combine(repo.platformAccountRevision,repo.sourceConfiguration){a,c->a to c.revision}.collect {
+        if(searchAccount!=null && searchAccount!=repo.platformAccountRevision.value) {
+          // Rows and the selected native ID belong to the old account. Clear before refetch.
+          cancelSearch();results.value=emptyList();hasMore.value=false
+          if(currentQuery.isNotBlank())search(currentQuery)
+        }else if(originalStamp!=null && originalStamp!=originalContext()) {
+          originalSearch.clear()
+          originalStamp=null
+        }
+      }
+    }
+  }
   private val favorites=GlobalContext.get().get<PlaylistRepository>()
   val favoritePaths=favorites.observeAudioFavoritePaths().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
-  fun cancelSearch(){requestGeneration++;request?.cancel();loading.value=false;searchPending.value=false}
+  internal fun isCurrentOriginal(generation:Long):Boolean =
+    originalSearch.ui.value?.generation==generation && originalStamp==originalContext() &&
+      originalSearch.ui.value?.platform==platform.value
+  fun cancelSearch(){searchAccount=null;originalStamp=null;originalSearch.clear();requestGeneration++;request?.cancel();loading.value=false;searchPending.value=false}
   fun search(query:String,more:Boolean=false){
-    val generation=++requestGeneration;request?.cancel();val q=query.trim();searchError.value=null
-    if(q.isBlank()){results.value=emptyList();hasMore.value=false;loading.value=false;searchPending.value=false;return}
-    val p=if(more&&q==currentQuery)page+1 else 1;currentQuery=q
+    if(more && loading.value)return
+    val generation=++requestGeneration;request?.cancel();val q=query.trim();searchError.value=null;moreError.value=null
+    if(q.isBlank()){searchAccount=null;originalStamp=null;originalSearch.clear();results.value=emptyList();hasMore.value=false;loading.value=false;searchPending.value=false;return}
     val selectedPlatform=visibleMusicSearchPlatform(platform.value)
+    val account=repo.platformAccountRevision.value
+    val p=if(more&&account==searchAccount&&q==currentQuery&&selectedPlatform==currentPlatform)page+1 else 1
+    searchAccount=account
+    fun current()=generation==requestGeneration && account==repo.platformAccountRevision.value && platform.value==selectedPlatform
+    currentQuery=q;currentPlatform=selectedPlatform
     if(selectedPlatform!=platform.value)platform.value=selectedPlatform
-    if(p==1){results.value=emptyList();hasMore.value=false}
+    if(p==1){
+      page=0;results.value=emptyList();hasMore.value=false
+      originalStamp=originalContext()
+      originalSearch.start(q,selectedPlatform,originalResolver)
+    }
     loading.value=true;searchPending.value=false
     request=viewModelScope.launch {try{
       val result=repo.searchPage(q,selectedPlatform,p,false,null) { snapshot ->
         viewModelScope.launch(Dispatchers.Main.immediate) {
-          if(generation==requestGeneration && loading.value && platform.value==selectedPlatform &&
+          if(current() && loading.value &&
              snapshot.size>results.value.size) results.value=snapshot
         }
       }
-      if(generation!=requestGeneration)return@launch
+      if(!current())return@launch
       val previous=results.value
       val merged=if(p==1) result.songs else withContext(Dispatchers.Default) {
         (previous+result.songs).distinctBy{it.key}
       }
-      if(generation!=requestGeneration || platform.value!=selectedPlatform)return@launch
+      if(!current())return@launch
       results.value=merged;page=p;hasMore.value=result.hasMore
     }catch(e:CancellationException){throw e}catch(e:Exception){
-      if(generation==requestGeneration){hasMore.value=false;searchError.value=OnlineMusicRepository.safeMessage(e);message.value=searchError.value}
+      if(current()){
+        val reason=OnlineMusicRepository.safeMessage(e)
+        if(p>1){moreError.value=reason;hasMore.value=true}
+        else {hasMore.value=false;searchError.value=reason;message.value=reason}
+      }
     }finally{if(generation==requestGeneration)loading.value=false}}
   }
   fun perform(block:suspend()->String){if(working.value)return;working.value=true;action=viewModelScope.launch{try{message.value=block()}catch(e:CancellationException){message.value="已取消";throw e}catch(e:Exception){message.value=OnlineMusicRepository.safeMessage(e)}finally{working.value=false;actionProgress.value=""}}}
   fun loadAccountSongs(id:String,more:Boolean=false){
+    searchAccount=null;originalStamp=null;originalSearch.clear()
     val generation=++requestGeneration;request?.cancel();val next=if(more)page+1 else 1;loading.value=true
     request=viewModelScope.launch{try{val data=repo.accountSongs(id,next);results.value=if(next==1)data.songs else (results.value+data.songs).distinctBy{it.key};page=next;hasMore.value=data.hasMore}
       catch(e:CancellationException){throw e}catch(e:Exception){message.value=OnlineMusicRepository.safeMessage(e)}finally{if(generation==requestGeneration)loading.value=false}}
