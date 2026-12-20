@@ -56,6 +56,7 @@ class OnlineMusicRepository(val context: Context) {
   private val mutableOptions=MutableStateFlow(read<MusicOptions>("options") ?: MusicOptions())
   val options:StateFlow<MusicOptions> = mutableOptions.asStateFlow()
   private val mutableConfiguration=MutableStateFlow(MusicSourceConfigurationState(prefs.getLong("source_configuration_revision",0),options.value,sources.value))
+  private var audioCacheConfigRevision=prefs.getLong("audio_cache_config_revision",mutableConfiguration.value.revision)
   val sourceConfiguration:StateFlow<MusicSourceConfigurationState> = mutableConfiguration.asStateFlow()
   val audioCache=MusicAudioCache(File(context.cacheDir,"music_audio")){options.value.audioCacheMb.coerceIn(0,1024)*1024L*1024}
   val songs=MutableStateFlow((read<List<OnlineSong>>("songs_v2") ?: read<List<OnlineSong>>("songs").orEmpty())
@@ -144,11 +145,12 @@ class OnlineMusicRepository(val context: Context) {
   }}
   private fun resetResolutionHints() = resolver.reset()
   private fun persistSourceConfiguration(state:MusicSourceConfigurationState) {
+    val cacheRevision=state.audioCacheRevisionAfter(mutableConfiguration.value,audioCacheConfigRevision)
     sourceStorage.commit{
       check(prefs.edit().putString("sources",json.encodeToString(state.sources)).putString("options",json.encodeToString(state.options))
-        .putLong("source_configuration_revision",state.revision).commit()) { "无法保存音源与音乐设置" }
+        .putLong("source_configuration_revision",state.revision).putLong("audio_cache_config_revision",cacheRevision).commit()) { "无法保存音源与音乐设置" }
     }
-    resolutionState.change { mutableSources.value=state.sources;mutableOptions.value=state.options;mutableConfiguration.value=state;resetResolutionHints() }
+    resolutionState.change { audioCacheConfigRevision=cacheRevision;mutableSources.value=state.sources;mutableOptions.value=state.options;mutableConfiguration.value=state;resetResolutionHints() }
   }
   private val sourceConfigurationStore by lazy { MusicSourceConfiguration(lock,{mutableConfiguration.value},::persistSourceConfiguration) }
   suspend fun setOptions(value:MusicOptions,expectedRevision:Long?=null):MusicSourceConfigurationState =
@@ -372,7 +374,7 @@ class OnlineMusicRepository(val context: Context) {
     prefs.getString("audio_cache_scope_v2",null)?.takeIf{it.isNotBlank()}
       ?: UUID.randomUUID().toString().takeIf{prefs.edit().putString("audio_cache_scope_v2",it).commit()}
   internal fun resolutionSnapshot() = resolutionState.snapshot({ options.value }, { sources.value }, { platformAccountRevision.value }) {
-    audioCacheEpoch()?.let { MusicAudioCacheScope(it, mutableConfiguration.value.revision, options.value.quality, options.value.lockedSource.isNotBlank()) }
+    audioCacheEpoch()?.let { MusicAudioCacheScope(it, audioCacheConfigRevision, options.value.quality, options.value.lockedSource.isNotBlank()) }
   }
   internal fun ifPlaybackContextCurrent(snapshot: MusicResolutionSnapshot, ticket: MusicPlaybackRequests.Ticket?, publish: () -> Unit): Boolean {
     if (ticket == null) return resolutionState.ifCurrent(snapshot.revision, publish)

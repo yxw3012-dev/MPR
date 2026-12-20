@@ -82,6 +82,7 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
     }
     if(value.entities!==previous.entities)value.entities.keys.forEach{id->entities.getOrPut(id){nextEntity++.also{entityIds[it]=id}}}
     sources.backend=backend
+    sources.playbackFamilies=value.playbackFamilies
     val actualSources=value.sources.map{s->SourceDemo(sourceHandles.getOrPut(s.id){sourceHandles.size+1},s.version,s.enabled,s.authorized,s.status,s.internet,s.http,s.id,s.name,s.digest,s.origin)}
     sources.sources.replaceContents(actualSources)
     sources.fixed=value.fixedSource?.let{sourceHandles[it]}

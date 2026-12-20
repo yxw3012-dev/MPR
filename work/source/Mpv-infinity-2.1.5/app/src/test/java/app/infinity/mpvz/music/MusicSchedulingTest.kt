@@ -11,7 +11,7 @@ class MusicSchedulingTest {
   private val scripts = listOf("one", "two", "three").map {
     MusicSource(it, it, "1", platforms = mapOf("wy" to listOf("320k", "128k")), digest = it)
   }
-  private fun plan(upstreams: MusicUpstreams, options: MusicOptions = MusicOptions()): List<MusicRoute> {
+  private fun plan(upstreams: MusicUpstreams, options: MusicOptions = MusicOptions(playbackFamilies = MusicPlaybackFamilies(bili = true))): List<MusicRoute> {
     return MusicSourcePlan(MusicResolutionHealth(), upstreams, allowBili = true)
       .routes(song, MusicResolutionSnapshot(1, options, scripts, 1), emptySet(), true, null)
   }
@@ -238,7 +238,7 @@ class MusicSchedulingTest {
   ): Pair<List<Pair<MusicProvider, String>>, MusicSelection<String>> {
     val health = MusicResolutionHealth()
     val upstreams = MusicUpstreams()
-    val settings = MusicOptions()
+    val settings = MusicOptions(playbackFamilies = MusicPlaybackFamilies(bili = true))
     val track = OnlineSong("tx", "fixture-mid", "Fixture", "Band")
     val shared = MusicSource("fixture-script", "Offline fixture", "1",
       platforms = mapOf("tx" to listOf("320k"), "mg" to listOf("320k")), digest = "fixture-digest")
@@ -337,7 +337,7 @@ class MusicSchedulingTest {
     time += 600_001
     assertFalse(origins.related(first, second))
     assertEquals("two", plan(origins)[1].source)
-    assertFalse(plan(origins, MusicOptions(crossPlatform = false)).any { it.source == "bilibili" })
+    assertFalse(plan(origins, MusicOptions(crossPlatform = false, playbackFamilies = MusicPlaybackFamilies(bili = true))).any { it.source == "bilibili" })
   }
 
   @Test fun retryAfterIsRespectedAcrossQualitiesButOnlyForTheAffectedRevision() {

@@ -33,6 +33,14 @@ data class OnlineEntityData(val id:String,val platform:Int,val name:String,val s
 data class OnlinePageData(val tracks:List<String> = emptyList(),val entities:List<String> = emptyList(),val loading:Boolean=false,val more:Boolean=false,val error:String?=null,val completedPages:Int=0,val warning:String?=null)
 data class OnlineAccountData(val nickname:String="",val loggedIn:Boolean=false,val verified:Boolean=false,val avatar:String?=null)
 data class OnlineSourceData(val id:String,val name:String,val version:String,val digest:String,val origin:String,val enabled:Boolean,val authorized:Boolean,val internet:Boolean,val http:Boolean,val status:String="")
+enum class OnlinePlaybackFamily { OFFICIAL, SCRIPTS, BILI }
+data class OnlinePlaybackFamilies(val official:Boolean=true,val scripts:Boolean=true,val bili:Boolean=false) {
+  fun with(family:OnlinePlaybackFamily,enabled:Boolean)=when(family) {
+    OnlinePlaybackFamily.OFFICIAL -> copy(official=enabled)
+    OnlinePlaybackFamily.SCRIPTS -> copy(scripts=enabled)
+    OnlinePlaybackFamily.BILI -> copy(bili=enabled)
+  }
+}
 data class OnlineSourcePreview(val id:String,val name:String,val version:String,val digest:String,val origin:String,val bytes:Int,val update:Boolean=false)
 data class OnlineDownloadData(val id:Long,val trackId:String,val status:String,val progress:Float,val error:String?=null)
 data class OnlineSnapshot(val tracks:Map<String,OnlineTrackData> = emptyMap(),val entities:Map<String,OnlineEntityData> = emptyMap(),
@@ -40,7 +48,8 @@ data class OnlineSnapshot(val tracks:Map<String,OnlineTrackData> = emptyMap(),va
   val sources:List<OnlineSourceData> = emptyList(),val fixedSource:String?=null,val favorites:Set<String> = emptySet(),
   val savedEntities:Set<String> = emptySet(),val downloads:List<OnlineDownloadData> = emptyList(),val searchHistory:List<String> = emptyList(),val heartbeat:Set<Int> = emptySet(),val accountRevision:Long=0,val error:String?=null,
   val activeTrackScopes:Set<String> = emptySet(),val searchRequest:OnlineSearchRequest?=null,
-  val original:OnlineOriginalData?=null,val originalNotice:OnlineOriginalNotice?=null){
+  val original:OnlineOriginalData?=null,val originalNotice:OnlineOriginalNotice?=null,
+  val playbackFamilies:OnlinePlaybackFamilies?=null){
   fun allowsTrackScope(id:String)=activeTrackScopes.any(id::startsWith)
 }
 fun onlinePageKey(platform:Int,section:String,id:String="")="$platform|$section|$id"
@@ -66,6 +75,7 @@ interface OnlineBackend {
   suspend fun refreshAccount(platform:Int)
   suspend fun logout(platform:Int)
   suspend fun previewSource(value:String,local:Boolean):OnlineSourcePreview
+  suspend fun setPlaybackFamily(family:OnlinePlaybackFamily,enabled:Boolean)
   suspend fun sourceAction(action:String,id:String,digest:String="",internet:Boolean=false,http:Boolean=false):OnlineSourcePreview?
   fun clearError()
 }

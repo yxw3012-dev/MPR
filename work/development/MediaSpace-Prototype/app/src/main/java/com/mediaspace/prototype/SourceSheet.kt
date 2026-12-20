@@ -35,6 +35,7 @@ internal class SourceDemoState(val connected:Boolean=false) {
     SourceDemo(3,"2.0.0",authorized=false),SourceDemo(4,"1.1.0",status="初始化中"),
     SourceDemo(5,"0.9.8",status="初始化失败")))}
   var fixed by mutableStateOf<Int?>(null)
+  var playbackFamilies by mutableStateOf<OnlinePlaybackFamilies?>(if(connected)null else OnlinePlaybackFamilies())
 }
 internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean=false,val authorized:Boolean=true,val status:String="",val internet:Boolean=true,val http:Boolean=false,
   val nativeId:String="",val realName:String?=null,val digest:String="",val origin:String="") {
@@ -54,7 +55,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
   var hashExpanded by remember {mutableStateOf(false)}
   var busy by remember{mutableStateOf(false)}
   val scope=rememberCoroutineScope()
-  fun perform(block:suspend ()->Unit){if(busy)return;scope.launch{busy=true;try{block()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){state.error=e.message?.take(200)?:"音源操作失败，请重试"}finally{busy=false}}}
+  fun perform(block:suspend ()->Unit){if(busy)return;busy=true;scope.launch{try{block()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){state.error=e.message?.take(200)?:"音源操作失败，请重试"}finally{busy=false}}}
   val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)perform{state.preview=state.backend!!.previewSource(uri.toString(),true);screen="preview"}}
   val clipboard=LocalClipboardManager.current
   val preview=state.preview
@@ -63,6 +64,10 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
   fun update(transform:(SourceDemo)->SourceDemo) {val i=state.sources.indexOfFirst {it.id==selectedId};if(i>=0)state.sources[i]=transform(state.sources[i])}
   fun back() {screen=when(screen){"link"->"add";"preview"->"add";"permissions","remove","update"->"detail";else->"list"}}
   fun openPermissions(auth:Boolean=false) {execute=false;internet=if(auth)false else source.internet;http=if(auth)false else source.http;screen=if(auth)"authorize" else "permissions"}
+  fun setFamily(family:OnlinePlaybackFamily,enabled:Boolean) {
+    if(state.connected) perform { requireNotNull(state.backend).setPlaybackFamily(family,enabled) }
+    else state.playbackFamilies=state.playbackFamilies?.with(family,enabled)
+  }
   fun toggle(s:SourceDemo) {selectedId=s.id;state.preview=null;if(!s.authorized)openPermissions(true) else if(state.connected)perform{state.backend!!.sourceAction(if(s.enabled)"disable" else "enable",s.nativeId)} else {if(s.enabled&&state.fixed==s.id)state.fixed=null;update{it.copy(enabled=!it.enabled,status="")}}}
   ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
     shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),containerColor=Color.White,scrimColor=Color.Black.copy(alpha=0.42f),
@@ -79,14 +84,32 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
   val compact=shownScreen in listOf("list","add","link")
   val title=when(shownScreen){"list"->"音源管理";"add"->"添加音源";"link"->"通过链接添加";"preview"->"音源预览";"detail"->"音源详情";"menu"->source.name;"strategy"->"检查已安装文件";"authorize"->"音源授权";"permissions"->"权限管理";"remove"->"移除音源";else->"检查更新"}
     Box(Modifier.fillMaxWidth().pointerInput(shownScreen==screen){if(shownScreen!=screen)awaitPointerEventScope{while(true)awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial).changes.forEach{it.consume()}}}) {
-    Column(Modifier.fillMaxWidth().heightIn(max=if(compact)328.dp else 560.dp)) {
+    Column(Modifier.fillMaxWidth().heightIn(max=if(shownScreen=="list")512.dp else if(compact)328.dp else 560.dp)) {
       Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal=24.dp),verticalAlignment=Alignment.CenterVertically) {
         if(shownScreen!="list")MusicAction(R.drawable.ms_back,"返回音源列表",visual=20.dp){back()}
         MusicLabel(title,Modifier.weight(1f),size=20,line=28,weight=500)
         if(shownScreen=="list")MusicAction(R.drawable.ms_add,"添加音源",visual=20.dp){screen="add"}
       }
       if(shownScreen=="list") {
-        Column(Modifier.fillMaxWidth().height(216.dp).padding(horizontal=24.dp).verticalScroll(rememberScrollState())) {
+        val families=state.playbackFamilies
+        Column(Modifier.weight(1f,fill=false).fillMaxWidth().padding(horizontal=24.dp).verticalScroll(rememberScrollState())) {
+          val editable=families!=null && !busy
+          SourceFamilyRow("官方直连","使用 QQ 音乐、网易云音乐账号的播放权限",families?.official==true,editable) {
+            setFamily(OnlinePlaybackFamily.OFFICIAL,it)
+          }
+          SourceFamilyRow("第三方音源","控制已启用脚本的播放，不改变下方各脚本设置",families?.scripts==true,editable) {
+            setFamily(OnlinePlaybackFamily.SCRIPTS,it)
+          }
+          SourceFamilyRow("B 站","仅允许可用的授权通道；当前版本暂不能原生播放",families?.bili==true,editable) {
+            setFamily(OnlinePlaybackFamily.BILI,it)
+          }
+          if(families!=null && !families.official && !families.scripts) {
+            SourceHint("当前可用的在线播放音源均已关闭，本地歌曲和已有音频缓存仍可播放。",3)
+          }
+          if(state.sources.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            MusicLabel("已安装脚本",size=13,line=20,weight=500,color=MusicVisual.secondary)
+          }
           state.sources.forEach {s->
             Column {
               Row(Modifier.fillMaxWidth().height(71.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -100,7 +123,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
             }
           }
         }
-        Box(Modifier.padding(horizontal=24.dp)){SourceRow("检查已安装文件",trailing=state.fixed?.let {"音源 ${it.toString().padStart(2,'0')}"}?:"自动",height=56){screen="strategy"}}
+        Box(Modifier.padding(horizontal=24.dp)){SourceRow("检查已安装文件",trailing=state.fixed?.let {if(families?.scripts==false)"固定已暂停" else "音源 ${it.toString().padStart(2,'0')}"}?:"自动",height=56){screen="strategy"}}
       } else {
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal=24.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)) {
           when(shownScreen) {
@@ -133,7 +156,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
               SourceRow("移除音源",height=56,danger=true){screen="remove"}
             }
             "strategy"->{
-              SourceHint("固定后只使用所选音源。哔哩哔哩仅用于搜索，未启用站内音轨播放。",3)
+              SourceHint("第三方音源开启时，固定后只使用所选脚本。关闭第三方音源会暂停固定选择，再次开启时恢复。",3)
               SourceRow("自动","推荐",checked=state.fixed==null){if(state.connected)perform{state.backend!!.sourceAction("fixed","")} else state.fixed=null}
               state.sources.filter{it.authorized&&(state.connected||it.status.isEmpty())}.forEach{s->SourceRow(s.name,if(s.enabled)s.summary else "已停用，启用后可选择",checked=state.fixed==s.id,enabled=s.enabled){if(state.connected)perform{state.backend!!.sourceAction("fixed",s.nativeId)} else state.fixed=s.id}}
             }
@@ -174,6 +197,21 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
     }
   }
   state.error?.let{message->MediaDialog("提示",message,{state.error=null},"知道了",{state.error=null},showCancel=false){}}
+}
+
+@Composable private fun SourceFamilyRow(title:String,caption:String,checked:Boolean,enabled:Boolean,change:(Boolean)->Unit) {
+  Row(Modifier.fillMaxWidth().toggleable(value=checked,enabled=enabled,role=androidx.compose.ui.semantics.Role.Switch,
+    onValueChange=change).heightIn(min=64.dp).padding(vertical=7.dp),
+    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.weight(1f)) {
+      MusicLabel(title,size=16,line=24)
+      SourceHint(caption,3)
+    }
+    Switch(checked=checked,onCheckedChange=null,enabled=enabled,colors=SwitchDefaults.colors(
+      checkedTrackColor=MusicVisual.ink,checkedThumbColor=Color.White,uncheckedTrackColor=Color(0xFFCED4CF),
+      uncheckedThumbColor=Color.White,uncheckedBorderColor=Color.Transparent))
+  }
+  MusicRule(color=Color(0xFFE5E9E5))
 }
 
 @Composable private fun SourceToggle(on:Boolean,loading:Boolean,onClick:()->Unit) {

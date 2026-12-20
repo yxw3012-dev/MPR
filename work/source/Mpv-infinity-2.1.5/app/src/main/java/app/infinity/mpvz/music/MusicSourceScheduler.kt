@@ -320,7 +320,12 @@ internal class MusicSourceScheduler(
           }
           selected.get() ?: throw (mediaFailure.get() ?: last ?: MusicResolutionException(
             MusicFailureKind.NO_ROUTE,
-            if (options.lockedSource.isNotBlank()) "固定音源不可用，请检查授权、平台和音质" else "没有符合设置的可用音源",
+            when {
+              !options.playbackFamilies.official && !options.playbackFamilies.scripts && !options.playbackFamilies.bili ->
+                "在线播放音源已全部关闭，请在音源管理中开启"
+              options.playbackFamilies.scripts && options.lockedSource.isNotBlank() -> "固定音源不可用，请检查授权、平台和音质"
+              else -> "没有符合设置的可用音源"
+            },
           ))
         } finally {
           if (trace != null && unattempted != null) {

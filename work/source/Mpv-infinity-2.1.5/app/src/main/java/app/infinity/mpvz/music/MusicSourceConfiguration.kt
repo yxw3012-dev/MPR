@@ -7,15 +7,25 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 data class MusicOptionsPatch(val quality:String?=null,val autoSwitch:Boolean?=null,val downgrade:Boolean?=null,
-  val crossPlatform:Boolean?=null,val attempts:Int?=null,val timeoutSeconds:Int?=null,val lockedSource:String?=null,val audioCacheMb:Int?=null) {
-  internal fun apply(old:MusicOptions)=MusicOptions(quality ?: old.quality,autoSwitch ?: old.autoSwitch,downgrade ?: old.downgrade,
-    crossPlatform ?: old.crossPlatform,attempts ?: old.attempts,timeoutSeconds ?: old.timeoutSeconds,lockedSource ?: old.lockedSource,audioCacheMb ?: old.audioCacheMb)
+  val crossPlatform:Boolean?=null,val attempts:Int?=null,val timeoutSeconds:Int?=null,val lockedSource:String?=null,val audioCacheMb:Int?=null,
+  val officialPlayback:Boolean?=null,val scriptPlayback:Boolean?=null,val biliPlayback:Boolean?=null) {
+  internal fun apply(old:MusicOptions)=old.copy(quality=quality ?: old.quality,autoSwitch=autoSwitch ?: old.autoSwitch,downgrade=downgrade ?: old.downgrade,
+    crossPlatform=crossPlatform ?: old.crossPlatform,attempts=attempts ?: old.attempts,timeoutSeconds=timeoutSeconds ?: old.timeoutSeconds,
+    lockedSource=lockedSource ?: old.lockedSource,audioCacheMb=audioCacheMb ?: old.audioCacheMb,
+    playbackFamilies=old.playbackFamilies.run { copy(official=officialPlayback ?: official,scripts=scriptPlayback ?: scripts,bili=biliPlayback ?: bili) })
 }
 data class MusicSourceConfigurationState(val revision:Long,val options:MusicOptions,val sources:List<MusicSource>) {
   val lockedSourceNeedsAttention:Boolean get()=options.lockedSource.isNotBlank() && sources.none {
     it.id==options.lockedSource && it.enabled && runCatching{it.requireAuthorization()}.isSuccess
   }
 }
+/** A playback family is a network routing choice; toggling only it must not discard completed audio.
+ * Every other config mutation keeps the previous cache isolation rule. */
+internal fun MusicSourceConfigurationState.audioCacheRevisionAfter(
+  previous:MusicSourceConfigurationState,previousCacheRevision:Long,
+):Long = if (options.playbackFamilies != previous.options.playbackFamilies && sources == previous.sources &&
+  options.copy(playbackFamilies=previous.options.playbackFamilies) == previous.options) previousCacheRevision else revision
+
 class MusicSourceLockedException(val sourceId:String):IllegalStateException("此音源已固定，请明确确认解除固定后再停用或移除")
 data class MusicSourceMutationResult(val changed:Boolean,val invalidatedWork:Boolean=false,
   val sourceRemoved:Boolean=false,val cleanupPending:Boolean=false)

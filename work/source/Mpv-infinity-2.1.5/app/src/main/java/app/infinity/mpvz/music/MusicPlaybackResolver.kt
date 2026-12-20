@@ -75,7 +75,7 @@ internal class MusicPlaybackResolver(
       }
       current()
       trace?.record(MusicPlaybackStage.RESOLVE_QUEUE, MusicPlaybackOutcome.OK, System.nanoTime() - start)
-      val accounts = if (song.platform in setOf("wy", "tx") && repo.cookie(song.platform).isNotBlank())
+      val accounts = if (snapshot.options.playbackFamilies.official && song.platform in setOf("wy", "tx") && repo.cookie(song.platform).isNotBlank())
         setOf(song.platform) else emptySet()
       trace?.configuration(snapshot.revision, accounts.isNotEmpty())
       val routes = plan.routes(song, snapshot, accounts, playback, trace, exclude).toMutableList()

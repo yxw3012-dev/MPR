@@ -75,7 +75,15 @@ internal class MusicSourcePlan(
     excluded: Set<String> = emptySet(),
   ): List<MusicRoute> {
     val options = snapshot.options
-    val locked = options.lockedSource
+    val families = options.playbackFamilies
+    // A suspended script family keeps its per-script choices, including a pin, for re-enable.
+    val locked = if (families.scripts) options.lockedSource else ""
+    // A preference is not platform authorization. The production capability gate remains closed.
+    val biliUnavailable = when {
+      !allowBili -> MusicRouteDecision.BILIBILI_PATH_DISABLED
+      !families.bili -> MusicRouteDecision.PLAYBACK_FAMILY_OFF
+      else -> null
+    }
     val cross = options.autoSwitch && options.crossPlatform && locked.isEmpty()
     val routes = mutableListOf<MusicRoute>()
     val evidence = mutableMapOf<Pair<String, String>, MusicHealthSnapshot>()
@@ -115,14 +123,16 @@ internal class MusicSourcePlan(
         recordPlan()
         return emptyList()
       }
-      song.platform == "bili" && !allowBili -> {
-        excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.BILIBILI_PATH_DISABLED)
+      song.platform == "bili" && biliUnavailable != null -> {
+        excludedBy(MusicProvider.BILIBILI, biliUnavailable)
         recordPlan()
         return emptyList()
       }
       song.platform == "bili" -> add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 100, "explicit-video")
       else -> {
-        if (locked.isEmpty() && song.platform in setOf("tx", "wy")) {
+        if (!families.official) {
+          excludedBy(MusicProvider.ACCOUNT, MusicRouteDecision.PLAYBACK_FAMILY_OFF)
+        } else if (locked.isEmpty() && song.platform in setOf("tx", "wy")) {
           val account = "account.${song.platform}"
           val qualities = if (song.platform == "tx") listOf("flac", "320k", "128k")
             else listOf("hires", "flac", "320k", "128k")
@@ -142,7 +152,10 @@ internal class MusicSourcePlan(
         }
         val direct = routes.isNotEmpty()
         if (exclusions != null) configuredScripts = snapshot.sources.size
-        val scripts = snapshot.sources.filter { script ->
+        val scripts = if (!families.scripts) {
+          excludedBy(MusicProvider.SCRIPT, MusicRouteDecision.PLAYBACK_FAMILY_OFF)
+          emptyList()
+        } else snapshot.sources.filter { script ->
           val accepted = script.enabled && (locked.isEmpty() || script.id == locked)
           if (!accepted) excludedBy(MusicProvider.SCRIPT, if (!script.enabled) MusicRouteDecision.SCRIPT_DISABLED
             else MusicRouteDecision.FIXED_SOURCE)
@@ -150,7 +163,7 @@ internal class MusicSourcePlan(
         }
         if (locked.isNotEmpty() && scripts.isEmpty()) {
           excludedBy(MusicProvider.SCRIPT, MusicRouteDecision.FIXED_SCRIPT_UNAVAILABLE)
-        } else if (snapshot.sources.isEmpty()) {
+        } else if (families.scripts && snapshot.sources.isEmpty()) {
           excludedBy(MusicProvider.SCRIPT, MusicRouteDecision.NO_SCRIPTS_CONFIGURED)
         }
         val platforms = listOf(song.platform) + if (cross) musicPlatforms.keys.filter {
@@ -187,9 +200,11 @@ internal class MusicSourcePlan(
           }
         }
         if (playback && options.autoSwitch && locked.isEmpty()) {
-          if (cross && allowBili) add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 74, "independent-video", fallback = true)
-          else excludedBy(MusicProvider.BILIBILI, if (!cross) MusicRouteDecision.CROSS_PLATFORM_OFF
-            else MusicRouteDecision.BILIBILI_PATH_DISABLED)
+          when {
+            !cross -> excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.CROSS_PLATFORM_OFF)
+            biliUnavailable != null -> excludedBy(MusicProvider.BILIBILI, biliUnavailable)
+            else -> add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 74, "independent-video", fallback = true)
+          }
         } else excludedBy(MusicProvider.BILIBILI, when {
           !playback -> MusicRouteDecision.NOT_APPLICABLE
           !options.autoSwitch -> MusicRouteDecision.AUTO_SWITCH_OFF

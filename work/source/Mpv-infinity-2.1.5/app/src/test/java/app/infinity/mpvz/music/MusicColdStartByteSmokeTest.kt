@@ -29,7 +29,7 @@ class MusicColdStartByteSmokeTest {
         private val plan = MusicSourcePlan(health, traffic, allowBili = true)
         private val scheduler = MusicSourceScheduler(health, MusicRouteBackoff(), traffic, hedgeMillis = 1)
         private val transport = MusicMediaTransport { _, base -> origin.client(base) }
-        private val options = MusicOptions(attempts = 3)
+        private val options = MusicOptions(attempts = 3, playbackFamilies = MusicPlaybackFamilies(bili = true))
         private val failing = MusicSource("fixture.script", "Configured fixture", "1",
             platforms = mapOf("tx" to listOf("320k"), "mg" to listOf("320k")), digest = "fixture-digest")
         private val snapshot = MusicResolutionSnapshot(1, options, listOf(failing), 0)

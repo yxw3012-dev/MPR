@@ -28,9 +28,14 @@ internal fun musicSearchTargets(platform: String, forResolution: Boolean = false
   val previousVersion: MusicSource? = null,
   val musicFree: Boolean = false,
 )
+/** Online playback preferences, independent of the availability/authorization of each backend. */
+@Serializable data class MusicPlaybackFamilies(
+  val official: Boolean = true, val scripts: Boolean = true, val bili: Boolean = false,
+)
 @Serializable data class MusicOptions(
   val quality: String = "320k", val autoSwitch: Boolean = true, val downgrade: Boolean = true,
   val crossPlatform: Boolean = true, val attempts: Int = 3, val timeoutSeconds: Int = 15, val lockedSource: String = "", val audioCacheMb: Int = 256,
+  val playbackFamilies: MusicPlaybackFamilies = MusicPlaybackFamilies(),
 )
 @Serializable data class OnlineCollection(val song: OnlineSong, val favorite: Boolean = false, val lastPlayed: Long = 0)
 data class ResolvedMusic(val song: OnlineSong, val url: String, val source: String, val quality: String, val headers: Map<String,String> = emptyMap(),

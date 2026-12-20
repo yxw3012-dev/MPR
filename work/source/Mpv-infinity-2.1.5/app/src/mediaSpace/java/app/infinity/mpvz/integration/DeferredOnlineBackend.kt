@@ -51,6 +51,8 @@ internal class DeferredOnlineBackend(private val scope:CoroutineScope):OnlineBac
   override suspend fun refreshAccount(platform:Int)=backend.await().refreshAccount(platform)
   override suspend fun logout(platform:Int)=backend.await().logout(platform)
   override suspend fun previewSource(value:String,local:Boolean)=backend.await().previewSource(value,local)
+  override suspend fun setPlaybackFamily(family:OnlinePlaybackFamily,enabled:Boolean) =
+    backend.await().setPlaybackFamily(family,enabled)
   override suspend fun sourceAction(action:String,id:String,digest:String,internet:Boolean,http:Boolean)=backend.await().sourceAction(action,id,digest,internet,http)
   override fun clearError(){mutable.update{it.copy(error=null)};if(backend.isCompleted&&!backend.isCancelled)enqueue{it.clearError()}}
 }
