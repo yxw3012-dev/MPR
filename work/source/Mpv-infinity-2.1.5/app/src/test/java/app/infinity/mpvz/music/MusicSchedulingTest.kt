@@ -16,6 +16,69 @@ class MusicSchedulingTest {
       .routes(song, MusicResolutionSnapshot(1, options, scripts, 1), emptySet(), true, null)
   }
 
+  // The production run uses ConcurrentHashMap.newKeySet(), unlike select's nullable-friendly default.
+  private fun sessionMisses(trace: MusicPlaybackTrace, options: MusicOptions) =
+    MusicPlaybackRun(trace).catalogMisses(song, MusicResolutionSnapshot(1, options, scripts, 1))
+
+  @Test fun realSessionStartsAnAccountWithoutACatalog() = runBlocking {
+    val health = MusicResolutionHealth()
+    val upstreams = MusicUpstreams()
+    val trace = MusicPlaybackTrace()
+    val options = MusicOptions()
+    val account = MusicSourcePlan(health, upstreams)
+      .routes(song, MusicResolutionSnapshot(1, options, emptyList(), 1), setOf(song.platform), true, trace).single()
+    val selected = MusicSourceScheduler(health, MusicRouteBackoff(), upstreams).select(
+      listOf(account), options, trace, true, rejectedCatalogs = sessionMisses(trace, options),
+      resolve = { route, _, offer -> offer.offer(ResolvedMusic(song, "fixture", route.source, route.quality)) },
+      open = { _, _ -> "opened" })
+    assertEquals(MusicProvider.ACCOUNT, selected.route.provider)
+    assertEquals("opened", selected.media)
+  }
+
+  @Test fun realSessionReservesAnIndependentDirectScript() = runBlocking {
+    val upstreams = MusicUpstreams()
+    val direct = plan(upstreams).filter { it.provider == MusicProvider.SCRIPT }
+    val first = direct.first()
+    val cross = first.copy(needsCatalog = true, key = first.key.copy(platform = "tx"))
+    val other = direct.first { it.group != first.group }
+    val trace = MusicPlaybackTrace()
+    val options = MusicOptions(attempts = 2)
+    val opened = mutableListOf<String>()
+    // Isolate the reservation scan from the pending-route diagnostics in finally.
+    val selected = MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), upstreams).select(
+      listOf(cross, other), options, null, true, rejectedCatalogs = sessionMisses(trace, options),
+      resolve = { route, _, offer ->
+        repeat(if (route == cross) 6 else 1) { index ->
+          offer.offer(ResolvedMusic(song, "fixture-${route.source}-$index", route.source, route.quality))
+        }
+      }, open = { value, _ ->
+        opened += value.source
+        if (value.source == cross.source) throw musicHttpError(502)
+        "opened"
+      })
+    assertEquals(other, selected.route)
+    assertEquals(List(5) { cross.source } + other.source, opened)
+  }
+
+  @Test fun realSessionPreservesTheOriginalFailureWithDirectRoutesPending() = runBlocking {
+    val upstreams = MusicUpstreams()
+    val direct = plan(upstreams).first { it.provider == MusicProvider.SCRIPT }
+    val cross = direct.copy(needsCatalog = true, key = direct.key.copy(platform = "tx"))
+    val trace = MusicPlaybackTrace()
+    val options = MusicOptions(attempts = 1)
+    val failure = MusicResolutionException(MusicFailureKind.NOT_FOUND, "fixture")
+    // With one attempt there is no reservation scan. Only cleanup inspects the pending direct route.
+    val error = runCatching {
+      MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), upstreams).select<Unit>(
+        listOf(cross, direct), options, trace, true, rejectedCatalogs = sessionMisses(trace, options),
+        resolve = { _, _, _ -> throw failure }, open = { _, _ -> error("unexpected media") })
+    }.exceptionOrNull()
+    if (error !is MusicResolutionException) throw error ?: AssertionError("expected resolution failure")
+    assertSame(failure, error)
+    assertEquals(listOf(MusicRouteDecisionCount(MusicProvider.SCRIPT, MusicRouteDecision.ROUTE_LIMIT, 1)),
+      trace.report(MusicResult.FAILED).routesNotStarted)
+  }
+
   @Test fun noRouteReportsTheActualPlannerGatesWithoutTryingAnything() = runBlocking {
     val settings = MusicOptions(quality = "320k", downgrade = false, autoSwitch = true, crossPlatform = true)
     val disabled = scripts.first().copy(enabled = false, platforms = mapOf("tx" to listOf("320k")))

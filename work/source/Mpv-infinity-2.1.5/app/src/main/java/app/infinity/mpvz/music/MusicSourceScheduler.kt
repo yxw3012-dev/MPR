@@ -65,6 +65,7 @@ internal class MusicSourceScheduler(
         // A selection has a single target, query and immutable account/configuration snapshot.
         // Serialize only alternate catalogue lookups. Independent sources can still prepare.
         fun MusicRoute.catalog() = platform.takeIf { needsCatalog && provider == MusicProvider.SCRIPT }
+        fun MusicRoute.catalogRejected() = catalog()?.let { it in rejectedCatalogs } == true
         var spent = 0
         var last: Throwable? = null
         val mediaFailure = AtomicReference<Throwable?>()
@@ -94,7 +95,7 @@ internal class MusicSourceScheduler(
             val child = trace?.operation(route.platform, route.quality, route.label) { hash ->
               publish { upstreams.observed(route, hash) }
             }
-            if (route.catalog() in rejectedCatalogs) {
+            if (route.catalogRejected()) {
               unattempted?.add(route.provider, MusicRouteDecision.CATALOG_REJECTED)
               if (child != null && detailedSkips < 8) {
                 detailedSkips++
@@ -121,7 +122,7 @@ internal class MusicSourceScheduler(
             // A single multi-CDN response must not consume every slot before another
             // independent provider gets a chance to try its first link.
             val reserved = if (!playback || cached) 0 else pending.asSequence()
-              .filter { it.catalog() !in rejectedCatalogs && !upstreams.related(route, it) && backoff.available(it.key, manualRetry) }
+              .filter { !it.catalogRejected() && !upstreams.related(route, it) && backoff.available(it.key, manualRetry) }
               .distinctBy { upstreams.group(it) }.take(minOf(2, limit - spent)).count()
             active.add(route)
             child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.START, score = route.priority,
@@ -327,7 +328,7 @@ internal class MusicSourceScheduler(
             val cancelled = !currentCoroutineContext().isActive
             for (route in pending) unattempted.add(route.provider, when {
               selected.get() != null -> MusicRouteDecision.OTHER_SOURCE_WON
-              route.catalog() in rejectedCatalogs -> MusicRouteDecision.CATALOG_REJECTED
+              route.catalogRejected() -> MusicRouteDecision.CATALOG_REJECTED
               spent >= limit -> MusicRouteDecision.ROUTE_LIMIT
               policy.exhausted -> MusicRouteDecision.MEDIA_LIMIT
               cancelled -> MusicRouteDecision.CANCELLED
