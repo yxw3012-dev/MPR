@@ -52,13 +52,17 @@ internal class MusicFixtureBackend(
     if (pinned != null) {
       return MusicProxyMedia(pinned, transport.open(request, requireNotNull(pinned.resolved), pinned.trace, timeoutMs))
     }
-    val paths = routes.mapIndexed { i, _ ->
+    val native = videoApi?.let { NativeVideoPlayback(it) }
+    val opts = if (native == null) MusicOptions() else MusicOptions(crossPlatform = false, attempts = 2, playbackFamilies = MusicPlaybackFamilies(true, false, true))
+    val paths = if (native != null) native.plan(health, MusicUpstreams()).routes(track,
+      MusicResolutionSnapshot(1, opts, emptyList(), 1), setOf("tx"), true, request.trace)
+    else routes.mapIndexed { i, _ ->
       val platform = listOf("tx", "bili", "wy")[i]
       val label = listOf("account.tx", "bilibili", "fixture-script")[i]
       MusicRoute(listOf(MusicProvider.ACCOUNT, MusicProvider.BILIBILI, MusicProvider.SCRIPT)[i],
         MusicResolutionRoute(platform, label, "", "fixture"), 100 - i, "controlled-fixture", i > 0)
     }
-    val chosen = scheduler.select(paths, MusicOptions(), request.trace, request.ticket != null,
+    val chosen = scheduler.select(paths, opts, request.trace, request.ticket != null,
       resolve = resolve@{ route, child, offer ->
         requested.incrementAndGet()
         val index = paths.indexOf(route)
@@ -67,8 +71,8 @@ internal class MusicFixtureBackend(
           if (index == 0 && race == "blocked" || index == 1)
             throw MusicResolutionException(MusicFailureKind.NOT_FOUND, "fixture")
         }
-        if (route.provider == MusicProvider.BILIBILI && videoApi != null) {
-          videoApi.fallbackCandidates(track, child, health) { grant ->
+        if (route.provider == MusicProvider.BILIBILI && native != null) {
+          native.resolve(track, child, health, MusicOffer { grant ->
             // The metadata API is intercepted. Keep all grants on our controlled HTTP origin too.
             val kind = when (grant.song.id.substringBefore(':')) {
               "BVone" -> "document"
@@ -76,7 +80,7 @@ internal class MusicFixtureBackend(
               else -> error("Unexpected candidate")
             }
             offer.offer(grant.copy(url = origin.link(kind)))
-          }
+          }, SongRoutes())
           return@resolve
         }
         val path = routes[index]

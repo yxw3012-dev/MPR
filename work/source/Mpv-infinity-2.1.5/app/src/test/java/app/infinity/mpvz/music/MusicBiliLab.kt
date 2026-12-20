@@ -17,15 +17,15 @@ internal object MusicBiliLab {
           val monitor = MusicPlaybackMonitor({ ticket.source?.trace ?: trace })
           val evidence = MusicPlaybackEvidence(fixture.requests, fixture.health, ticket) { -1 }
           trace.record(MusicPlaybackStage.REQUEST, MusicPlaybackOutcome.START, detail = "Linux MPV · intercepted video API")
-          val result = MusicPlaybackLab.probe(args.single(), fixture.gateway, ticket, monitor, evidence)
+          val result = MusicPlaybackLab.probe(args.single(), fixture.gateway, ticket, monitor, evidence, length = 12)
           println("MPR-BILI api=${video.calls.get()} search=${video.search.get()} play=${video.play.get()} " +
             "media=${origin.calls} status=${result.status} playedMs=${result.playedMs} position=${result.lastPosition}")
           check(video.search.get() == 1 && video.play.get() == 2)
           check(origin.calls.take(3) == listOf("502", "document", "ok"))
-          check(result.status == 0 && result.playedMs != null && monitor.confirmed && result.lastPosition > .4)
+          check(result.status == 0 && result.playedMs != null && monitor.confirmed && monitor.stable && result.lastPosition > 10.0)
           val selected = requireNotNull(ticket.source)
           check(selected.fallback && selected.resolved?.song?.id?.substringBefore(':') == "BVtwo")
-          selected.trace.record(MusicPlaybackStage.END, MusicPlaybackOutcome.OK, detail = "lab-stop 1s")
+          selected.trace.record(MusicPlaybackStage.END, MusicPlaybackOutcome.OK, detail = "lab-stop 12s")
           val report = trace.report(MusicResult.ENDED).indexed()
           val json = MusicDiagnosticStore.export(report)
           check(report.played && report.selected == "bilibili" && !json.contains("fixtureSecret"))
