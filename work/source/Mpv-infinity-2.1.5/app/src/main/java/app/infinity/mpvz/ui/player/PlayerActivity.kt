@@ -90,7 +90,6 @@ import app.infinity.mpvz.domain.torrent.TorrentStreamResult
 import app.infinity.mpvz.domain.torrent.TorrentStreamingEngine
 import app.infinity.mpvz.domain.torrent.canonicalInfoHash
 import app.infinity.mpvz.domain.torrent.isTorrentSource
-import app.infinity.mpvz.music.MusicFailureKind
 import app.infinity.mpvz.music.MusicRedaction
 import app.infinity.mpvz.network.AndroidCookieJar
 import app.infinity.mpvz.network.NetworkUserAgent
@@ -203,7 +202,6 @@ class PlayerActivity :
   private val nativeEngine by lazy {
     NativeMedia3Engine(this).also {
       it.onEnded = { runOnUiThread { handleNativePlaybackEnded() } }
-      it.onMusicFailure = { owner, kind -> transferNativeMusic(owner, kind) }
     }
   }
   val nativePlaybackSnapshot get() = nativeEngine.snapshot
@@ -372,45 +370,6 @@ class PlayerActivity :
 
   override fun nativeSetRepeatMode(repeatMode: RepeatMode) {
     nativeEngine.setRepeatMode(repeatMode)
-  }
-
-  private var nativeMusicGeneration = -1L
-
-  private fun transferNativeMusic(owner: NativeMusicBridge, failure: MusicFailureKind? = null): Boolean {
-    if (!owner.current() || !isCurrentMediaRequest(nativeMusicGeneration) ||
-      activeEngineMode != PlaybackEngineMode.NATIVE ||
-      PlaybackSession.queue.value.currentItem?.originalUri != owner.ticket.identity) return false
-    if (!mpvInitialized) {
-      val setupError = setupMPV()
-      if (setupError != null) {
-        owner.handoffFailed(setupError, terminal = failure != null)
-        if (failure != null) nativeEngine.stop()
-        viewModel.showToast(getString(R.string.toast_playback_load_failed))
-        return false
-      }
-    }
-    return PlaybackActivityOwner.runIfOwner(playbackOwnerToken, false) {
-      if (nativeMusicGeneration != mediaRequestGeneration || !owner.current()) return@runIfOwner false
-      engineHandoffJob?.cancel()
-      val paused = !nativeEngine.currentPlayer.playWhenReady
-      val position = nativeEngine.currentPlayer.currentPosition
-      nativeEngine.setPlaying(false)
-      if (!PlaybackSession.transferNativeMusic(owner.ticket, paused, position, failure)) {
-        owner.handoffFailed("MPV did not accept the active MV", terminal = true)
-        nativeEngine.stop()
-        viewModel.showToast(getString(R.string.toast_playback_load_failed))
-        return@runIfOwner false
-      }
-      // Stop only the old ticket. MPV already owns its own generation and position.
-      nativeEngine.stop()
-      activeEngineMode = PlaybackEngineMode.MPV
-      forceMpvAudioTrackAutoOnNextLoad = true
-      viewModel.setNativeEngineActive(false)
-      setNativeVideoSurfaceVisible(false)
-      binding.player.alpha = 1f
-      binding.player.visibility = View.VISIBLE
-      true
-    }
   }
 
   private fun handleNativePlaybackEnded() {
@@ -875,8 +834,7 @@ class PlayerActivity :
           engineSelectionRequests,
         ).collect { engine ->
           val currentQueueItem = PlaybackSession.queue.value.currentItem
-          if (currentQueueItem?.originalUri?.startsWith("lxmusic://") == true &&
-            currentQueueItem.declaredMediaKind() != DeclaredPlaybackMediaKind.VIDEO) return@collect
+          if (currentQueueItem?.originalUri?.startsWith("lxmusic://") == true) return@collect
           val effectiveEngine =
             when (engine) {
               PlaybackEngineMode.AUTO ->
@@ -893,12 +851,6 @@ class PlayerActivity :
           // renderer; otherwise selecting AUTO while MPV is already active unnecessarily enters
           // the handoff path and can stop an active torrent proxy.
           if (effectiveEngine == activeEngineMode) return@collect
-          if (activeEngineMode == PlaybackEngineMode.NATIVE) {
-            nativeEngine.musicBridge?.let {
-              transferNativeMusic(it)
-              return@collect
-            }
-          }
           engineHandoffJob?.cancel()
           val outgoingEngine = activeEngineMode
           val outgoingPositionMs =
@@ -950,7 +902,6 @@ class PlayerActivity :
               setNativeVideoSurfaceVisible(true)
               binding.player.alpha = 0f
               binding.player.visibility = View.GONE
-              nativeMusicGeneration = mediaRequestGeneration
               nativeEngine.play(
                 nativeUri,
                 outgoingPositionMs,
@@ -6526,7 +6477,7 @@ class PlayerActivity :
         ?: decoderPreferences.playbackEngine.get()
     val selectedEngine =
       when {
-        item.originalUri.startsWith("lxmusic://") && item.declaredMediaKind() != DeclaredPlaybackMediaKind.VIDEO ->
+        item.originalUri.startsWith("lxmusic://") ->
           PlaybackEngineMode.MPV
         isStreamTabPlayback && !requiresYtdlp && item.declaredMediaKind() == DeclaredPlaybackMediaKind.VIDEO -> PlaybackEngineMode.NATIVE
         configuredEngine == PlaybackEngineMode.AUTO ->
@@ -6569,7 +6520,6 @@ class PlayerActivity :
         viewModel.clearNativeExternalSubtitles()
         val nativePlayableUri = PlaybackSession.resolvePlayableUriForNative(nativeItem)
         nativeEngine.setRepeatMode(viewModel.repeatMode.value)
-        nativeMusicGeneration = requestGeneration
         nativeEngine.play(
           nativePlayableUri.toUri(),
           startPositionMs = (initialPositionSeconds?.times(1000.0)?.toLong() ?: 0L),
@@ -7526,10 +7476,7 @@ class PlayerActivity :
       return false
     }
 
-    val music = if (isNativeEngineActive()) nativeEngine.musicBridge else null
-    if (music != null) {
-      if (!transferNativeMusic(music)) return false
-    } else if (isNativeEngineActive()) {
+    if (isNativeEngineActive()) {
       // MediaPlaybackService is MPV-backed. Hand native playback to MPV before the service is
       // started; otherwise the service and Media3 decode the same item independently and the
       // Activity resumes with a stale native surface or no playable session.

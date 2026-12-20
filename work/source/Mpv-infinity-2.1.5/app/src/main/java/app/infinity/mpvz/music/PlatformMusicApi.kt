@@ -23,18 +23,18 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
   private val client=OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
   private fun JsonObject.text(vararg keys:String)=PlatformContentCodec.text(this,*keys)
   private fun cookies(p:String)=if(p=="kg")repo.kugou.credentials() else readCookie(p).split(';').mapNotNull{v->val x=v.trim().split('=',limit=2);if(x.size==2)x[0] to x[1]else null}.toMap()
-  private suspend fun http(platform:String,url:String,params:Map<String,String> = emptyMap(),body:JsonObject?=null,headers:Map<String,String> = emptyMap(),postEmpty:Boolean=false,trace:MusicPlaybackTrace?=null):JsonObject {
+  private suspend fun http(platform:String,url:String,params:Map<String,String> = emptyMap(),body:JsonObject?=null,headers:Map<String,String> = emptyMap(),postEmpty:Boolean=false,trace:MusicPlaybackTrace?=null,session:String?=null):JsonObject {
     val target = url.toHttpUrl()
     require(MusicGrantPolicy.accountDestination(platform, target))
     val request=Request.Builder().url(target.newBuilder().apply{params.forEach{(k,v)->addQueryParameter(k,v)}}.build())
-      .header("Cookie",readCookie(platform)).header("Referer",when(platform){"tx"->"https://y.qq.com/";"wy"->"https://music.163.com/";else->"https://www.kugou.com/"}).header("User-Agent","Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+      .header("Cookie",session ?: readCookie(platform)).header("Referer",when(platform){"tx"->"https://y.qq.com/";"wy"->"https://music.163.com/";else->"https://www.kugou.com/"}).header("User-Agent","Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
     headers.forEach{(k,v)->request.header(k,v)}
     if(body!=null)request.post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
     else if(postEmpty)request.post("".toRequestBody("application/json".toMediaType()))
     return client.musicJson(request.build(), repo.json, trace)
   }
   internal val playback = MusicPlatformPlayback({ request ->
-    http(request.platform, request.url, request.query, request.body, trace = request.trace)
+    http(request.platform, request.url, request.query, request.body, trace = request.trace, session = request.session)
   }, readCookie)
   private val wySongIds = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, List<JsonElement>>(8,.75f,true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,List<JsonElement>>?) = size > 8
@@ -68,49 +68,6 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
     return execute("__wyContent(${JsonPrimitive(kind)},$page,${JsonPrimitive(id)})")
   }
   private var qqOwner:Pair<String,String>?=null
-  suspend fun searchMvs(query: String, platform: String, page: Int = 1): MusicPage =
-    repo.tracedSearch(query, platform, "mv") { trace -> searchVideos(query, platform, page, trace) }
-
-  private suspend fun searchVideos(query:String,platform:String,page:Int,trace:MusicPlaybackTrace):MusicPage=supervisorScope {
-    require(query.trim().isNotEmpty());require(page>0)
-    val targets=if(platform=="all")listOf("wy","tx")else listOf(platform)
-    require(targets.all{it in listOf("wy","tx")}){"当前MV搜索支持网易云和QQ音乐，请切换平台"}
-    val results=targets.map{p->async{
-      val child = trace.operation(p, "mv", "mv.$p")
-      try {
-        child.measure(MusicPlaybackStage.SEARCH, kind = MusicFailureKind.SEARCH_FAILED, detail = query) {
-      withTimeout(15_000){
-        if(p=="wy"){
-          val response=http("wy","https://music.163.com/api/search/get",mapOf("s" to query.trim().take(200),"type" to "1004","limit" to "20","offset" to ((page-1)*20).toString()),trace=child)
-          if (response.text("code") != "200") throw musicBusinessError(response.text("code"), "网易云MV搜索暂不可用", MusicFailureKind.SEARCH_FAILED)
-          val data=response["result"] as? JsonObject ?: buildJsonObject{}
-          val rows=(data["mvs"] as? JsonArray).orEmpty().mapNotNull{(it as? JsonObject)?.let{r->MusicMvCodec.item(p,r)}}
-          MusicPage(rows,(data["mvCount"]?.jsonPrimitive?.intOrNull?:0)>page*20)
-        }else{
-          val data=repo.runtime.run("","__lxQqMvSearch(${JsonPrimitive(query.trim().take(200))},$page)",15,true,readCookie("tx"),"tx",trace=child).jsonObject
-          val body=data["body"] as? JsonObject?:data
-          val rows=((body["mv"] as? JsonObject)?.get("list") as? JsonArray?:body["item_mv"] as? JsonArray).orEmpty().mapNotNull{(it as? JsonObject)?.let{r->MusicMvCodec.item(p,r)}}
-          if(rows.isNotEmpty())MusicPage(rows,((data["meta"] as? JsonObject)?.get("nextpage")?.jsonPrimitive?.intOrNull?:-1)!=-1)
-          else {
-            // Some account/API versions return an empty MV tab. Reuse validated song-to-VID associations.
-            val songs=repo.search(query,"tx",page,trace=child).songs
-            val associated=songs.mapNotNull{song->song.raw.text("vid").takeIf{it.matches(Regex("[A-Za-z0-9]+"))}?.let{vid->song.copy(id=vid,kind="mv")}}.distinctBy{it.id}.take(6)
-            // Detail is checked when this MV is opened. Do not fan out six requests per search.
-            MusicPage(associated, songs.size >= 30)
-          }
-        }
-      }.also { page ->
-        child.record(MusicPlaybackStage.SEARCH, if (page.songs.isEmpty()) MusicPlaybackOutcome.EMPTY else MusicPlaybackOutcome.OK,
-          count = page.songs.size)
-        repo.resolutionHealth.record(p, child.source, MusicMetric.SEARCH, page.songs.isNotEmpty())
-      }
-      } to null
-    }catch(e:TimeoutCancellationException){currentCoroutineContext().ensureActive();repo.resolutionHealth.record(p, child.source, MusicMetric.SEARCH, false, MusicFailureKind.TIMEOUT);MusicPage(emptyList(),false) to "${musicPlatforms[p]}：MV搜索超时"}
-    catch(e:CancellationException){throw e}catch(e:Exception){repo.resolutionHealth.record(p, child.source, MusicMetric.SEARCH, false, musicFailure(e, MusicFailureKind.SEARCH_FAILED));MusicPage(emptyList(),false) to "${musicPlatforms[p]}：${OnlineMusicRepository.safeMessage(e)}"}}}.awaitAll()
-    val songs=results.flatMap{it.first.songs}.distinctBy{it.key};val errors=results.mapNotNull{it.second}
-    if(songs.isEmpty()&&errors.isNotEmpty())error(errors.joinToString("；"))
-    MusicPage(songs,results.any{it.first.hasMore})
-  }
   private fun qqUid()=cookies("tx").let{it["uin"]?:it["web_uin"]?:it["wxuin"]?:""}.removePrefix("o").also{require(it.matches(Regex("[0-9]+"))){"请先登录 QQ 音乐"}}
   private fun qqParams():Map<String,String>{
     val c=cookies("tx");val key=c["qqmusic_key"]?.takeIf{it.isNotBlank()}?:c["qm_keyst"].orEmpty();var hash=5381

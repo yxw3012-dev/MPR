@@ -68,7 +68,8 @@ internal class MusicSourceUpdates(private val lock:Mutex,private val sources:()-
           tasks.ensure(token);check(current(id)==base){"音源状态已变化，请重新确认更新"}
         }
         try {
-          val platforms=musicSourceCompatiblePlatforms(withTimeout(15_000){initialize(lease)})
+          val declaration=withTimeout(15_000){initialize(lease)}
+          val platforms=musicSourceCompatiblePlatforms(declaration)
           lock.withLock {
             currentCoroutineContext().ensureActive();lease.validate();previews.verify(candidate)
             // No old bytes are overwritten. Any failure before the atomic pointer commit leaves the old source intact.
@@ -80,7 +81,7 @@ internal class MusicSourceUpdates(private val lock:Mutex,private val sources:()-
             versions.storage.reserve(sources(),writes)
             val previous=if(canKeepOld)
               versions.prepare(base,oldBytes) else null
-            val prepared=versions.prepare(proposed.copy(platforms=platforms),bytes)
+            val prepared=versions.prepare(proposed.copy(platforms=platforms,musicFree=(declaration as? kotlinx.serialization.json.JsonObject)?.containsKey("__musicfree")==true),bytes)
             val result=prepared.copy(previousVersion=previous)
             tasks.commit(token){versions.storage.commit{commit(sources().map{if(it.id==id)result else it})}}
             versions.storage.collect(sources())

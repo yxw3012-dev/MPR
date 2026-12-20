@@ -27,7 +27,7 @@ internal class AccountDemoState(val connected:Boolean=false) {
   var logout:(suspend (Int)->Unit)?=null
   var loginOutcome by mutableIntStateOf(0)
   fun nickname(index:Int)=names[index]
-  fun summary(index:Int)=if(loggedIn[index])"${nickname(index)} · ${if(!connected||verified[index])"已验证" else "有效性待确认"}" else "未登录"
+  fun summary(index:Int)=if(loggedIn[index])"${nickname(index)} · ${if(!connected||verified[index])"资料有效" else "有效性待确认"}" else "未登录"
 }
 internal val LocalAccountDemo=staticCompositionLocalOf<AccountDemoState>{error("Missing account UI state")}
 
@@ -60,9 +60,9 @@ internal val LocalAccountDemo=staticCompositionLocalOf<AccountDemoState>{error("
                 }
               }
             }
-            MusicLabel(if(mode=="refresh"||refreshing)"正在刷新" else if(accounts.loggedIn[platform])"${if(!accounts.connected||accounts.verified[platform])"已验证" else "有效性待确认"}${if(platform==selected)" · 当前平台" else ""}" else "未登录",size=16,line=24)
+            MusicLabel(if(mode=="refresh"||refreshing)"正在刷新" else if(accounts.loggedIn[platform])"${if(!accounts.connected||accounts.verified[platform])"资料有效" else "有效性待确认"}${if(platform==selected)" · 当前平台" else ""}" else "未登录",size=16,line=24)
           }
-          MusicLabel("每个平台保存一个账号。详情不展示 Cookie 或登录凭证。",color=MusicVisual.secondary,maxLines=3)
+          MusicLabel("账号资料有效不代表每首歌都有播放权限。详情不展示登录凭证。",color=MusicVisual.secondary,maxLines=3)
 
           AccountAction(if(accounts.loggedIn[platform])"更换账号" else "登录账号",height=44){onMode(if(accounts.loggedIn[platform])"replace" else "login")}
           if(accounts.loggedIn[platform])AccountAction("退出登录",height=44,danger=true){onMode("logout")}

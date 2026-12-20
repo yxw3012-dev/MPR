@@ -71,7 +71,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private val artworkUpdates=Channel<ArtworkReady>(Channel.UNLIMITED)
   private var pendingSequence=-1L
   private var physicalDownloads=emptyList<OnlineDownloadData>()
-  private fun publishDownloads(){mutable.update{it.copy(downloads=(pendingDownloads.values+physicalDownloads).filter{row->visible(row.trackId)}.distinctBy{row->row.trackId})}}
+  private fun publishDownloads(){mutable.update{it.copy(downloads=(pendingDownloads.values+physicalDownloads).filter{row->visibleSong(row.trackId)}.distinctBy{row->row.trackId})}}
   private val pageJobs=mutableMapOf<String,Job>()
   private val stores=mutableMapOf<String,PlatformPageStore>()
   private val profileChecks=mutableMapOf<String,Long>()
@@ -90,6 +90,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private fun prefix(p:Int)="online:${platforms[p]}:${owner(p)}:"
   private fun historyKey()=if(searchPlatform<0)platforms.indices.joinToString("|"){prefix(it)} else prefix(searchPlatform)
   private fun trackId(song:OnlineSong)=prefix(platforms.indexOf(song.platform))+song.kind+":"+song.id
+  private fun visibleSong(id:String)=visible(id)&&MusicTrackScope.songId(id)
   private fun visible(id:String)=platforms.indices.any{id.startsWith(prefix(it))}
   private fun safe(error:Throwable)=error.message?.takeIf{it.isNotBlank()&&!Regex("cookie|token|authorization",RegexOption.IGNORE_CASE).containsMatchIn(it)}?.replace(Regex("https?://[^\\s]+"),"[接口地址]")?.take(240)?:"在线请求失败，请稍后重试"
   private fun fail(error:Throwable){mutable.update{it.copy(error=safe(error))}}
@@ -183,8 +184,8 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         originalJob?.cancel();originalEpoch++;mutable.update{s->s.copy(original=null,originalNotice=null)}
       }
     }
-    scope.launch{combine(repo.sources,repo.options){sources,options->sources to options}.collect{(sources,options)->
-      mutable.update{it.copy(sources=sources.map{s->OnlineSourceData(s.id,s.name,s.version,s.digest,s.origin,s.enabled,runCatching{s.requireAuthorization()}.isSuccess,s.authorization?.permissions?.publicInternet==true,s.authorization?.permissions?.insecureHttp==true,s.status)},fixedSource=options.lockedSource.takeIf{it.isNotBlank()})}
+    scope.launch{combine(repo.sources,repo.options,repo.diagnostics.changes){sources,options,_->sources to options}.collect{(sources,options)->
+      mutable.update{it.copy(sources=sources.map{s->OnlineSourceData(s.id,s.name,s.version,s.digest,s.origin,s.enabled,runCatching{s.requireAuthorization()}.isSuccess,s.authorization?.permissions?.publicInternet==true,s.authorization?.permissions?.insecureHttp==true,repo.resolver.sourceStatus(s,sources))},fixedSource=options.lockedSource.takeIf{it.isNotBlank()})}
     }}
     scope.launch {
       combine(playlists.observeAudioFavoritePaths(),repo.songs,repo.accounts){paths,songs,_->paths.toSet() to songs}.collect{(keys,songs)->
@@ -217,7 +218,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private suspend fun stage(songs:List<OnlineSong>,fetchArtwork:Boolean=true):List<String> {
     if(songs.isEmpty())return emptyList()
     val expected=songs.map{platforms.indexOf(it.platform)}.distinct().associateWith{owner(it)}
-    val prepared=songs.map{song->if(song.cover.isBlank())song.copy(cover=repo.normalize(song.platform,song.raw)?.cover.orEmpty()) else song}
+    val prepared=songs.filter(MusicTrackScope::playable).map{song->if(song.cover.isBlank())song.copy(cover=repo.normalize(song.platform,song.raw)?.cover.orEmpty()) else song}
     val changedSongs=prepared.filter{rawSongs[trackId(it)]!=it}
     if(changedSongs.isNotEmpty())repo.rememberSongs(changedSongs)
     if(expected.any{(p,value)->owner(p)!=value})return emptyList()
@@ -347,7 +348,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     val additions=linkedMapOf<String,OnlineTrackData>()
     val ordered=ArrayList<String>(songs.size)
     for(song in songs){
-      val p=platforms.indexOf(song.platform);if(p<0)continue
+      val p=platforms.indexOf(song.platform);if(p<0||!MusicTrackScope.playable(song))continue
       val id=trackId(song);ordered.add(id)
       val old=rawSongs[id]
       if((preferKnown&&old!=null||old==song)&&id in mutable.value.tracks)continue
@@ -490,7 +491,6 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
           }
         }
         val result=when{
-          contentType=="mv"->repo.platformApi.searchMvs(q,requested,next)
           contentType=="song"&&!append->coroutineScope{
             // Snapshots are cumulative; only the most recent is needed. Registration and
             // publication run serially on Main before the final page, never on provider threads.
@@ -502,8 +502,8 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
           else->repo.search(q,requested,next)
         }
         if(!current())return@launch
-        if(contentType=="song"||contentType=="mv")publish(result.songs)
-        val tracks=if(contentType=="song"||contentType=="mv")result.songs.map(::trackId) else emptyList()
+        if(contentType=="song")publish(result.songs)
+        val tracks=if(contentType=="song")result.songs.map(::trackId) else emptyList()
         val entities=if(contentType=="artist"||contentType=="album")deriveEntities(result.songs).filter{it.kind==contentType} else emptyList()
         searchHistory[historyScope]=(listOf(q)+searchHistory[historyScope].orEmpty().filterNot{it==q}).take(20)
         searchPage=next;mutable.update{s->s.copy(searchHistory=searchHistory[historyScope].orEmpty(),
@@ -542,9 +542,9 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     if(enabled){load(platform,"heartbeat");val ids=state.value.pages[onlinePageKey(platform,"heartbeat")]?.tracks.orEmpty();check(ids.isNotEmpty()){"平台没有返回心动歌单，请检查登录状态"};play(ids.first(),ids)}
     mutable.update{it.copy(heartbeat=if(enabled)it.heartbeat+platform else it.heartbeat-platform)}
   }}
-  override fun play(id:String,queue:List<String>){if(!visible(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};prepareSearchAction(queue+id);audio.play(id,queue.filter(::visible))}
+  override fun play(id:String,queue:List<String>){if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};prepareSearchAction(queue+id);audio.play(id,queue.filter(::visibleSong))}
   override fun favorite(id:String){
-    if(!visible(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return}
+    if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return}
     prepareSearchAction(listOf(id));audio.toggleFavorite(id)
   }
   override fun saveEntity(id:String){perform{
@@ -562,7 +562,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   override fun addToPlaylist(entity:String,tracks:List<String>){perform{
     require(entity in localEntities&&visible(entity)){"当前平台未提供此云端歌单的编辑接口，未修改平台数据"}
     val platform=localEntities.getValue(entity).platform
-    val accepted=tracks.filter{it.startsWith(prefix(platform))&&!it.contains(":mv:")};require(accepted.isNotEmpty()){"请选择当前平台的歌曲"}
+    val accepted=tracks.filter{it.startsWith(prefix(platform))&&MusicTrackScope.songId(it)};require(accepted.isNotEmpty()){"请选择当前平台的歌曲"}
     val previous=localMembers[entity].orEmpty();localMembers[entity]=(previous+accepted).distinct();persist()
     val value=localEntities.getValue(entity).copy(subtitle="${localMembers.getValue(entity).size} 首");localEntities[entity]=value
     mutable.update{it.copy(entities=it.entities+(entity to value),pages=it.pages+(onlinePageKey(platform,"playlist",entity) to OnlinePageData(localMembers.getValue(entity))))}
@@ -579,7 +579,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     pendingDownloads[ticket]=OnlineDownloadData(ticket,id,"RESOLVING",0f);publishDownloads()
     pendingJobs[ticket]=scope.launch{
       try {
-        require(visible(id));val song=rawSongs[id]?:error("歌曲信息失效，请重新打开列表");require(song.kind!="mv"){"MV暂不支持添加到音乐下载"}
+        require(visible(id));val song=rawSongs[id]?:error("歌曲信息失效，请重新打开列表");require(MusicTrackScope.playable(song)){"该条目不支持音乐下载"}
         val message=MusicUserActions.download(app,song,expectedTrackId=id)
         pendingDownloads.remove(ticket);Toast.makeText(app,message,Toast.LENGTH_SHORT).show()
       }catch(e:CancellationException){pendingDownloads.remove(ticket);throw e}catch(e:Exception){pendingDownloads[ticket]=OnlineDownloadData(ticket,id,"FAILED",0f,safe(e));fail(e)}

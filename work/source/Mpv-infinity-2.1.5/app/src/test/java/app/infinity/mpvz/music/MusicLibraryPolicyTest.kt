@@ -22,7 +22,7 @@ class MusicLibraryPolicyTest {
     assertEquals(first,index[first]);assertEquals(second,index[second]);assertNull(index["lxmusic://tx/123"])
   }
   @Test fun videoFallbacksDoNotClaimOriginalLosslessQuality(){
-    assertEquals("MV音轨",resolvedMusicQualityLabel("mv.tx","flac"))
+    assertEquals("平台音质",resolvedMusicQualityLabel("fixture-script","platform"))
     assertEquals("B站音轨",resolvedMusicQualityLabel("bilibili","flac"))
   }
   @Test fun grantedLowerQualityIsPresentedInsteadOfPreferredQuality(){

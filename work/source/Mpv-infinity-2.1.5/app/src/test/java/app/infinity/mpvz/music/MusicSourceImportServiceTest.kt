@@ -236,7 +236,7 @@ class MusicSourceImportServiceTest {
     val source=installedSource();val manager=service()
     val state=MusicResolutionState();val song=OnlineSong("wy","fixture","fixture")
     val snapshot=state.snapshot({MusicOptions()},{installed.toList()},{1})
-    val cached=state.remember(song,snapshot,ResolvedMusic(song,"https://fixture.invalid/audio","installed","320k"))
+    val cached=state.remember(song,snapshot,ResolvedMusic(song,"https://fixture.invalid/audio","installed","320k",expiresAtMillis=Long.MAX_VALUE))
     val started=CompletableDeferred<Unit>()
     val active=launch { state.using(snapshot){started.complete(Unit);awaitCancellation()} }
     started.await()

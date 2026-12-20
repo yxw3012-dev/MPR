@@ -18,10 +18,10 @@ data class LocalAudioSnapshot(
   val indexingAlbums: Boolean = false,
   val favoriteOrder:List<String> = emptyList(),
 ){
-  fun favoriteTracks(musicVideos:Boolean):List<LocalAudioTrack> {
+  fun favoriteTracks():List<LocalAudioTrack> {
     val byId=tracks.associateBy{it.id}
     return (favoriteOrder+favorites).distinct().asSequence().filter{it in favorites}
-      .mapNotNull(byId::get).filter{it.id.contains(":mv:")==musicVideos}.distinctBy{if(it.id.startsWith("online:"))it.id else it.uri}.toList()
+      .mapNotNull(byId::get).distinctBy{if(it.id.startsWith("online:"))it.id else it.uri}.toList()
   }
 }
 interface LocalAudioBackend {

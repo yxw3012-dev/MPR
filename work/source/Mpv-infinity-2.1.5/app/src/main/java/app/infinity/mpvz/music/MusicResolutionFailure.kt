@@ -35,6 +35,8 @@ internal class MusicResolutionException(
   cause: Throwable? = null,
   val httpStatus: Int? = null,
   val businessCode: String? = null,
+  val completeCatalogMiss: Boolean = false,
+  val unsatisfiedSize: Long? = null,
 ) : IOException(message, cause)
 
 internal fun musicFailure(error: Throwable, default: MusicFailureKind = MusicFailureKind.SCRIPT): MusicFailureKind {
@@ -100,6 +102,9 @@ internal class MusicRouteBackoff(private val now: () -> Long = { System.nanoTime
   private val routes = linkedMapOf<MusicResolutionRoute, State>()
   @Synchronized fun clear() { routes.clear() }
   @Synchronized fun retainSources(versions:Map<String,String>) { routes.keys.removeAll{versions[it.source]!=it.digest} }
+  @Synchronized fun cooldown(route: MusicResolutionRoute): Pair<MusicFailureKind, Long>? =
+    routes[route.endpoint]?.let { it.kind to (it.until - now()).coerceAtLeast(0) }
+
   @Synchronized fun available(route: MusicResolutionRoute, manual: Boolean = false): Boolean {
     val state = routes[route.endpoint] ?: return true
     return state.probe == 0L && (now() >= state.until || (manual && state.kind != MusicFailureKind.RATE_LIMIT && now() >= state.manualAfter))

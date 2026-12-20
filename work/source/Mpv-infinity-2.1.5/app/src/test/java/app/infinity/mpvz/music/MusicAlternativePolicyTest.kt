@@ -12,8 +12,8 @@ import java.lang.reflect.Proxy
 class MusicAlternativePolicyTest {
   private val original=OnlineSong("wy","1959528822","紫荆花盛开","李荣浩、梁咏琪",duration=211)
   private fun media(source: String) = ResolvedMusic(original, "https://example.invalid/$source", source, "test")
-  private val routes = listOf("account.wy", "bilibili", "mv.wy").mapIndexed { index, id ->
-    MusicRoute(listOf(MusicProvider.ACCOUNT, MusicProvider.BILIBILI, MusicProvider.MV)[index],
+  private val routes = listOf("account.wy", "bilibili", "fixture-script").mapIndexed { index, id ->
+    MusicRoute(listOf(MusicProvider.ACCOUNT, MusicProvider.BILIBILI, MusicProvider.SCRIPT)[index],
       MusicResolutionRoute(if (index == 1) "bili" else "wy", id, "", "320k"), 100 - index, "test", index != 0)
   }
 
@@ -35,7 +35,7 @@ class MusicAlternativePolicyTest {
     assertEquals(listOf("account.wy"), started)
   }
 
-  @Test fun readyVideoCanWinAndCancelsSlowerBili() = runBlocking {
+  @Test fun readyScriptCanWinAndCancelsSlowerBili() = runBlocking {
     val started = CompletableDeferred<Unit>()
     var cancelled = false
     val result = race { source ->
@@ -45,12 +45,12 @@ class MusicAlternativePolicyTest {
         else -> { started.await(); media(source) }
       }
     }
-    assertEquals("mv.wy", result.source)
+    assertEquals("fixture-script", result.source)
     assertTrue(cancelled)
   }
 
-  @Test fun biliFailureFallsThroughToMv() = runBlocking {
-    assertEquals("mv.wy", race { source -> if (source == "mv.wy") media(source) else throw IOException() }.source)
+  @Test fun biliFailureFallsThroughToScript() = runBlocking {
+    assertEquals("fixture-script", race { source -> if (source == "fixture-script") media(source) else throw IOException() }.source)
   }
 
   @Test fun preparedAlternativeSurvivesPrimaryConnectionFailure() = runBlocking {
@@ -105,7 +105,7 @@ class MusicAlternativePolicyTest {
   }
   @Test fun descriptionChaptersNeedAnOrderedUnambiguousTimeline(){
     val rows=MusicAlternativeMatch.descriptionSegments("00:00 开场\n00:20 紫荆花盛开\n03:51 下一首",500.0)
-    assertEquals(3,rows.size);assertEquals(20.0,rows[1].second,0.0);assertEquals(231.0,rows[1].third,0.0)
+    assertEquals(2,rows.size);assertEquals(20.0,rows[1].second,0.0);assertEquals(231.0,rows[1].third,0.0)
     assertTrue(MusicAlternativeMatch.descriptionSegments("03:00 A\n01:00 B",500.0).isEmpty())
     assertTrue(MusicAlternativeMatch.descriptionSegments("01:00 一首歌",500.0).isEmpty())
   }

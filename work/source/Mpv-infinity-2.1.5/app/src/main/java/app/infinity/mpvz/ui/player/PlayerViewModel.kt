@@ -5837,7 +5837,7 @@ class PlayerViewModel : ViewModel(),
       val path = localPath ?: resolvedUri.path?.takeIf { File(it).exists() } ?: resolvedUri.toString()
       val isAudio =
         item.mimeType?.startsWith("audio/")==true ||
-        (uri.scheme=="lxmusic"&&!uri.path.orEmpty().startsWith("/mv:")) ||
+        uri.scheme == "lxmusic" ||
         path
           .substringBefore('?')
           .substringBefore('#')

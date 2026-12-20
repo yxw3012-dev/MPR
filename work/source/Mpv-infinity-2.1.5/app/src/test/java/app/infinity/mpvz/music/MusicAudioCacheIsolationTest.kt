@@ -45,6 +45,8 @@ class MusicAudioCacheIsolationTest {
     val song=OnlineSong("tx","fixture","Example","Artist")
     val resolved=ResolvedMusic(song,"https://example.invalid/media","fixture-source","320k")
     assertTrue(scope.allowsCapture(song,resolved))
+    assertFalse(scope.allowsCapture(song,resolved.copy(noStore=true)))
+    assertFalse(scope.allowsCapture(song,resolved.copy(headers=mapOf("Cookie" to "fixture"))))
     assertFalse(scope.copy(locked=true).allowsCapture(song,resolved))
     assertFalse(scope.copy(quality="flac").allowsCapture(song,resolved))
     assertFalse(scope.allowsCapture(song,resolved.copy(quality="128k")))

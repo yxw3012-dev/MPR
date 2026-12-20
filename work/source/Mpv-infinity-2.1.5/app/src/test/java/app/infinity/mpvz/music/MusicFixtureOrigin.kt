@@ -42,6 +42,8 @@ internal class MusicFixtureOrigin(val data: ByteArray) : NanoHTTPD("127.0.0.1", 
     calls += path
     val range = session.headers["range"]?.let { HttpByteRange.parse(it, data.size.toLong()) }
     when (path) {
+      "short-text" -> return newFixedLengthResponse(Response.Status.OK, "audio/mpeg", "oops")
+      "head-error" -> if (session.method == Method.HEAD) return newFixedLengthResponse(Response.Status.METHOD_NOT_ALLOWED, "text/plain", "")
       "502" -> return newFixedLengthResponse(object : Response.IStatus {
         override fun getRequestStatus() = 502
         override fun getDescription() = "502 Bad Gateway"

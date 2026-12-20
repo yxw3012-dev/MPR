@@ -116,7 +116,14 @@ class PlatformWebLoginActivity:AppCompatActivity() {
     var verifying by mutableStateOf(false)
     fun complete(){if(verifying)return;verifying=true;lifecycleScope.launch{
       try {
-        val cookie=hosts.flatMap{CookieManager.getInstance().getCookie("https://$it")?.split(';').orEmpty()}.map{it.trim()}.filter{it.contains('=')}.distinctBy{it.substringBefore('=')}.joinToString("; ")
+        val endpoint=when(platform){
+          "tx" -> "https://u.y.qq.com/cgi-bin/musicu.fcg"
+          "wy" -> "https://music.163.com/"
+          else -> "https://www.kugou.com/"
+        }
+        val cookie=CookieManager.getInstance().getCookie(endpoint).orEmpty()
+        val names=cookie.split(';').map{it.trim().substringBefore('=')}
+        require(names.size==names.distinct().size){"登录会话冲突，请重新登录"}
         OnlineMusic.get(applicationContext).verifyWebLogin(platform,cookie)
         CookieManager.getInstance().flush();setResult(Activity.RESULT_OK);finish()
       }catch(e:CancellationException){throw e}catch(_:Exception){status.text="请先完成平台网页登录，再点击完成登录"}finally{verifying=false}

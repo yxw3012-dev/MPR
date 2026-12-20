@@ -68,6 +68,21 @@ class MusicSourceAuthorizationTest {
     gate.installed(source.id,code,OnlineSong("wy","1","fixture"),"320k",10)
     assertEquals(2,executions)
   }
+  @Test fun catalogCredentialsAndSignedUrlsStayOutsideTheScript() = runBlocking {
+    val source = testAuthorizedSource("fixture", code)
+    val guarded = MusicScriptExecutionGate({ source }) { request ->
+      assertFalse(request.expression.contains("privateMarker"))
+      assertTrue(request.expression.contains("publicMid"))
+      assertTrue(request.expression.contains("publicHash"))
+      assertTrue(request.cookie.isEmpty())
+      declaration
+    }
+    val raw = Json.parseToJsonElement("""{"cookie":"privateMarker","file":{"media_mid":"publicMid","token":"privateMarker"},
+      "types":[{"hash":"publicHash","url":"https://fixture.invalid/privateMarker"}]}""").jsonObject
+    guarded.installed(source.id, code, OnlineSong("wy","1","fixture",cover="https://fixture.invalid/art.jpg?token=privateMarker",raw=raw),"320k",10)
+    Unit
+  }
+
   @Test fun digestChangeCannotBorrowAuthorizationOrRun()=runBlocking {
     val manager=manager();val source=install(manager);manager.authorize(source.id,source.digest,MusicSourcePermissions())
     rejected { gate.initialize(source.id,code+" ") }

@@ -11,12 +11,15 @@ import android.util.Log
 import android.view.LayoutInflater
 import androidx.core.content.ContextCompat
 import app.infinity.mpvz.R
+import app.infinity.mpvz.music.MUSIC_STARTUP_MS
 import app.infinity.mpvz.music.OnlineMusic
 import app.infinity.mpvz.music.MusicFailureKind
 import app.infinity.mpvz.music.MusicLayer
 import app.infinity.mpvz.music.MusicPlaybackOutcome
 import app.infinity.mpvz.music.MusicPlaybackStage
 import app.infinity.mpvz.music.MusicPlaybackTrace
+import app.infinity.mpvz.music.MusicTrigger
+import app.infinity.mpvz.music.MusicTrackScope
 import app.infinity.mpvz.music.MusicResult
 import app.infinity.mpvz.database.repository.PlaylistRepository
 import app.infinity.mpvz.preferences.AudioPreferences
@@ -49,18 +52,25 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   private val playbackMutations=Mutex()
   private data class PendingSave(val state:LocalAudioSnapshot,val timeline:LocalAudioTimeline)
   private val writes=Channel<PendingSave>(Channel.CONFLATED)
-  private val restored=runCatching{JSONObject(prefs.getString("state","{}")!!)}.getOrDefault(JSONObject())
+  private val restored=runCatching{JSONObject(prefs.getString("state_v2",null) ?: prefs.getString("state","{}")!!)}.getOrDefault(JSONObject())
   private fun JSONObject.strings(key:String)=optJSONArray(key)?.let{a->List(a.length()){a.getString(it)}}?:emptyList()
-  private fun readTracks()=restored.optJSONArray("tracks")?.let{a->List(a.length()){index->a.getJSONObject(index).let{j->
+  private fun readTracks()=restored.optJSONArray("tracks")?.let{a->(0 until a.length()).mapNotNull { index ->
+    val j = a.optJSONObject(index) ?: return@mapNotNull null
+    if (listOf("id", "uri", "title").any { j.opt(it) !is String }) return@mapNotNull null
     LocalAudioTrack(j.getString("id"),j.getString("uri"),j.getString("title"),j.optString("artist"),
       j.optLong("duration"),j.optString("artwork").takeIf{it.isNotBlank()},
       album=j.optString("album").takeIf{j.has("album")},albumArtist=j.optString("albumArtist"))
-  }}}?:emptyList()
-  private val mutableState=MutableStateFlow(LocalAudioSnapshot(tracks=readTracks(),imports=restored.strings("imports"),history=restored.strings("history"),
-    queue=restored.strings("queue"),currentId=restored.optString("current").takeIf{it.isNotBlank()},
-    mode=runCatching{LocalAudioMode.valueOf(restored.optString("mode","SEQUENCE"))}.getOrDefault(LocalAudioMode.SEQUENCE)))
+  }}?:emptyList()
+  private val initial = restoreAudioQueue(
+    LocalAudioSnapshot(
+      tracks=readTracks(), imports=restored.strings("imports"), history=restored.strings("history"),
+      queue=restored.strings("queue"), currentId=restored.optString("current").takeIf { it.isNotBlank() },
+      mode=runCatching{LocalAudioMode.valueOf(restored.optString("mode","SEQUENCE"))}.getOrDefault(LocalAudioMode.SEQUENCE),
+    ), LocalAudioTimeline(restored.optLong("position"),restored.optLong("duration")),
+  )
+  private val mutableState=MutableStateFlow(initial.first)
   override val state=mutableState.asStateFlow()
-  private val mutableTimeline=MutableStateFlow(LocalAudioTimeline(restored.optLong("position"),restored.optLong("duration")))
+  private val mutableTimeline=MutableStateFlow(initial.second)
   override val timeline=mutableTimeline.asStateFlow()
   private val mutableMusicPlaylists=MutableStateFlow<List<MusicPlaylistData>>(emptyList())
   override val musicPlaylists=mutableMusicPlaylists.asStateFlow()
@@ -79,7 +89,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   var artworkRecovery:(suspend (String)->String?)?=null
   override suspend fun recoverArtwork(path:String):String?=artworkRecovery?.invoke(path)
   internal val activeFavoriteScopes=MutableStateFlow<Set<String>>(emptySet())
-  private fun availableToCurrentAccount(id:String)=!id.startsWith("online:")||activeFavoriteScopes.value.any(id::startsWith)
+  private fun availableToCurrentAccount(id:String)=!id.startsWith("online:")||MusicTrackScope.songId(id)&&activeFavoriteScopes.value.any(id::startsWith)
   private fun LocalAudioTrack.favoriteKey()=LocalAudioPolicy.favoriteKey(id,uri)
   private fun LocalAudioTrack.playbackArtworkUri()=artworkPath?.let{Uri.fromFile(File(it)).toString()}
   fun stageOnlineTracks(tracks:List<LocalAudioTrack>){
@@ -153,7 +163,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       for(snapshot in writes){
         val encoded=codec.encode(snapshot.state,snapshot.timeline)
         if(encoded==previous)continue
-        if(prefs.edit().putString("state",encoded).commit())previous=encoded
+        if(prefs.edit().putString("state_v2",encoded).commit())previous=encoded
         else withContext(Dispatchers.Main){fail("无法保存本地音乐状态，请检查设备存储空间")}
       }
     }
@@ -305,7 +315,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       }finally{retriever.release()}
     }catch(e:Exception){created?.delete();throw e}
   }
-  private fun LocalAudioTrack.playbackItem()=PlaybackItem.fromUri(uri=uri,stableId=id,title=title,artist=artist,mimeType=if(id.contains(":mv:"))"video/mp4"else"audio/*",
+  private fun LocalAudioTrack.playbackItem()=PlaybackItem.fromUri(uri=uri,stableId=id,title=title,artist=artist,mimeType="audio/*",
     artworkUri=playbackArtworkUri(),durationSeconds=(durationMs/1000).toInt())
   private suspend fun ensureEngine(){
     if(!PlaybackSession.isInitialized){
@@ -318,7 +328,9 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     }
     connectedToSession=true
   }
-  private suspend fun ensureService(item:PlaybackItem,requestAudioFocus:Boolean=true){
+  private suspend fun ensureService(item:PlaybackItem,requestAudioFocus:Boolean=true,trace:MusicPlaybackTrace?=null){
+    fun remaining() = trace?.let { MUSIC_STARTUP_MS - it.elapsedMs } ?: 10_000L
+    if(remaining()<=0)throw LocalAudioServiceTimeout("本次点歌等待已超时，请重试")
     state.value.tracks.firstOrNull{it.id==item.stableId}?.artworkPath?.let{path->scope.launch{recoverArtwork(path)}}
     val intent=Intent(app,MediaPlaybackService::class.java).putExtra("audio_background_playback",true)
     ContextCompat.startForegroundService(app,intent)
@@ -330,25 +342,27 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       connect={binding.ready.await()},
       isForegroundReady=MediaPlaybackService::isForegroundReady,
       releaseTimedOutBinding=binding::release,
+      remaining=::remaining,
     )
-    active.setPlaylistInfo(!item.stableId.contains(":mv:"))
+    active.setPlaylistInfo(true)
     check(!requestAudioFocus||active.takeAudioOwnership()){ "暂时无法获取音频焦点，请稍后重试" }
   }
   override fun play(id:String,queue:List<String>){
     if(!availableToCurrentAccount(id)){fail("账号已切换，请重新打开当前列表");return}
-    startPlayback(id,queue.filter(::availableToCurrentAccount),0)
+    startPlayback(id,queue.filter(::availableToCurrentAccount),0, trigger=MusicTrigger.MANUAL)
   }
   private class MusicQueueExhausted: IllegalStateException()
-  private fun startPlayback(id:String,queue:List<String>,resumePosition:Long,initiallyPaused:Boolean=false){
-    PlaybackSession.cancelMusicFailureRecovery()
+  private fun startPlayback(id:String,queue:List<String>,resumePosition:Long,initiallyPaused:Boolean=false,trigger:MusicTrigger=MusicTrigger.RESUME){
+    PlaybackSession.beginMusicSelection()
     selectionId=id
     clearError()
     val ticket=++generation
     selectionJob?.cancel()
     localLoadTimeout?.cancel()
-    val trace = if (id.startsWith("online:")) {
+    var trace = if (id.startsWith("online:")) {
       val repo = OnlineMusic.get(app)
       MusicPlaybackTrace(repo.diagnostics).also { trace ->
+        trace.intent(trigger,ticket)
         state.value.tracks.firstOrNull { it.id == id }?.uri?.let(repo::find)?.let(trace::identify)
         trace.record(MusicPlaybackStage.REQUEST, MusicPlaybackOutcome.START,
           detail = "selection=$ticket index=${queue.indexOf(id)} size=${queue.size}")
@@ -374,7 +388,8 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
             musicQueue=PlaybackQueueReducer.replace(seed,items,items.indexOfFirst{it.stableId==id},true,false)
           }
           suspend fun validate(track:LocalAudioTrack){
-            if(track.id.startsWith("online:"))require(track.uri.startsWith("lxmusic://"))
+            if(track.id.startsWith("online:"))require(availableToCurrentAccount(track.id) &&
+                MusicTrackScope.validTrack(track.id,track.uri))
             else withContext(Dispatchers.IO){
               requireNotNull(app.contentResolver.openAssetFileDescriptor(Uri.parse(track.uri),"r")).use{}
             }
@@ -393,6 +408,19 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
             musicQueue=validated
             selected=tracksById.getValue(validated.currentItem!!.stableId)
             selectionId=selected.id
+            if (selected.id != id) {
+              val previous = trace
+              trace = if (selected.id.startsWith("online:")) {
+                val repo = OnlineMusic.get(app)
+                MusicPlaybackTrace(repo.diagnostics).also { next ->
+                  next.intent(MusicTrigger.FAILURE_SKIP, ticket, previous)
+                  repo.find(selected.uri)?.let(next::identify)
+                }
+              } else null
+              previous?.record(MusicPlaybackStage.SKIP, MusicPlaybackOutcome.SKIPPED,
+                detail="preflight-failed", relatedTraceId=trace?.id)
+              previous?.publish(MusicResult.SKIPPED)
+            }
           }else validate(selected)
           selected to mode
         },
@@ -403,7 +431,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
           if(tracks.none{it.id==selected.id})tracks.add(selected)
           val items=musicQueue?.items?:tracks.map{it.playbackItem()}
           val index=musicQueue?.currentIndex?:tracks.indexOfFirst{it.id==selected.id}
-          ensureService(items[index],requestAudioFocus=!initiallyPaused)
+          ensureService(items[index],requestAudioFocus=!initiallyPaused,trace=trace)
           items to index
         },
         commit=commit@{(selected,wantedMode),(items,index)->
@@ -423,10 +451,6 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
           }
           check(loadGeneration>=0){"音频加载失败，请重新选择文件"}
           submitted = true
-          if (selected.id != id && !selected.uri.startsWith("lxmusic://")) {
-            trace?.record(MusicPlaybackStage.SKIP, MusicPlaybackOutcome.SKIPPED, detail="preflight-selected-local")
-            trace?.publish(MusicResult.SKIPPED)
-          }
           // The session owns watchdogs for its online ticket and for the local music queue.
           if(planned==null && !selected.uri.startsWith("lxmusic://")){
             localLoadTimeout=scope.launch{

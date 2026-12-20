@@ -52,6 +52,9 @@
     let plugin=module.exports;
     if(plugin&&plugin.default&&typeof plugin.default==='object')plugin=plugin.default;
     if(!plugin||typeof plugin.platform!=='string'||(!plugin.getMediaSource&&!plugin.search))return; // LX uses its event handler.
+    if(plugin.supportedSearchType!=null&&(!Array.isArray(plugin.supportedSearchType)||!plugin.supportedSearchType.includes('music')))
+      throw Error('插件未声明音乐搜索能力');
+    if(typeof plugin.getMediaSource!=='function')throw Error('仅能搜索，未声明播放处理器');
     const platform=nativePlatform(plugin);
     if(!platform&&typeof plugin.search!=='function')throw Error('无法确定 MusicFree 插件对应的平台，且插件没有搜索能力');
     globalThis.__sourceInfo=async()=>{
@@ -77,26 +80,33 @@
         if(!Array.isArray(rows))throw __musicFailure('PARSE','MusicFree 歌曲列表结构异常');
         __music_diagnostic(1,rows.length);
         if(!rows.length)throw __musicFailure('SEARCH_EMPTY','MusicFree 没有搜索结果');
-        let best=null,score=0;
+        let best=null,score=0,tied=false;
         for(const row of rows.slice(0,30)){
           if(!row||typeof row.title!=='string')continue;
           const exact=platform===p&&target.id!=null&&[row.id,row.songmid,row.songId,row.hash,row.rid]
             .some(id=>id!=null&&String(id)===String(target.id));
           const rank=__music_match(row.title.slice(0,256),artist(row.artist).slice(0,256),
             String(row.album?.name||row.album||'').slice(0,256),duration(row.duration),exact);
-          if(rank>score){score=rank;best=row}
+          if(rank>score){score=rank;best=row;tied=false}
+          else if(rank>0&&rank===score&&(row.id==null||best.id==null||String(row.id)!==String(best.id)))tied=true;
         }
         __music_diagnostic(2,score);
-        if(!best)throw __musicFailure('MATCH_REJECTED','MusicFree 未找到同一录音');
+        if(!best||tied)throw __musicFailure('MATCH_REJECTED','MusicFree 未找到同一录音');
         item={...best}; // Preserve plugin-specific identifiers and opaque fields.
       }
       item.platform=plugin.platform;
-      const result=typeof plugin.getMediaSource==='function'?await plugin.getMediaSource(item,qualities[q]||'standard'):item;
+      const result=await plugin.getMediaSource(item,qualities[q]||'standard');
       __musicGrant(result);
       if(!result||typeof result.url!=='string'||!/^https?:\/\//.test(result.url))throw Error('MusicFree 插件未返回可用播放地址（请求音质：'+(qualities[q]||'standard')+'）');
       const headers={...(result.headers||{})};
       if(result.userAgent&&!Object.keys(headers).some(k=>k.toLowerCase()==='user-agent'))headers['User-Agent']=String(result.userAgent);
-      return {url:result.url,headers,expiresAtMillis:result.expiresAtMillis};
+      const quality=Object.keys(qualities).find(key=>qualities[key]===result.quality);
+      const noStore=result.maxAge===0||result.maxAge==='0'||/no-store|no-cache/i.test(String(result.cacheControl||''));
+      const expiry=[result.expiresAtMillis];
+      if(Number.isSafeInteger(result.maxAge)&&result.maxAge>0)expiry.push(Date.now()+1000*Math.min(result.maxAge,3600));
+      const bounds=expiry.filter(value=>value!=null);
+      if(bounds.some(value=>!Number.isSafeInteger(value)||value<=0))throw __musicFailure('EXPIRED','授权有效期无效');
+      return {url:result.url,headers,quality,noStore,expiresAtMillis:bounds.length?Math.min(...bounds):undefined};
     };
   };
 })();

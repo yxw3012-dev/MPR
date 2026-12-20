@@ -14,6 +14,28 @@ class MusicPlatformPlaybackTest {
     raw = json("""{"vid":"video1","strMediaMid":"media"}"""))
   private val credentials = "uin=o12345; qqmusic_key=fixtureAuthorization"
 
+  @Test fun denialAtEachLevelKeepsItsOwnCodeAndNeverInventsMedia() {
+    for (body in listOf(
+      """{"code":104003}""",
+      """{"code":0,"req_0":{"code":"104003"}}""",
+      """{"code":0,"req_0":{"code":0,"data":{"midurlinfo":[{"result":104003}]}}}""",
+    )) {
+      val failure = assertThrows(MusicResolutionException::class.java) {
+        QqAccountPlaybackCodec.candidates(song, listOf("320k"), json(body))
+      }
+      assertEquals("104003", failure.businessCode)
+    }
+  }
+
+  @Test fun rejectAmbiguousAndForeignMediaEvenWithMatchingSongId() {
+    for (name in listOf("", "M800other.mp3", "M500media.mp3")) {
+      val root = json("""{"code":0,"req_0":{"code":0,"data":{"midurlinfo":[
+        {"filename":"$name","songmid":"one","result":0,"purl":"https://one.qq.com/file"}
+      ]}}}""")
+      assertThrows(MusicResolutionException::class.java) { QqAccountPlaybackCodec.candidates(song, listOf("320k"), root) }
+    }
+  }
+
   @Test fun qqBatchesTiersTriesGrantedCdnNodesAndNeverSendsAccountDataToMedia() = runBlocking {
     val requests = mutableListOf<MusicPlatformRequest>()
     val api = MusicPlatformPlayback({ request ->
@@ -41,7 +63,7 @@ class MusicPlatformPlaybackTest {
 
   @Test fun qqRejectsIncompleteCredentialsBeforeAnyCallAndPreservesBusinessCode() = runBlocking {
     val trace = MusicPlaybackTrace().operation("tx", "320k", "account.tx")
-    for (cookie in listOf("", "uin=1234", credentials)) {
+    for (cookie in listOf("", "uin=1234", "$credentials; wxuin=999", "$credentials; uin=999", credentials)) {
       var calls = 0
       val api = MusicPlatformPlayback({ calls++; json("""{"code":0,"req_0":{"code":1000}}""") }, { cookie })
       val error = runCatching { api.account(song, MusicOptions(), trace) { error("unexpected media") } }.exceptionOrNull()
@@ -51,72 +73,11 @@ class MusicPlatformPlaybackTest {
     assertTrue(trace.report(MusicResult.FAILED).events.any { it.code == "1000" && it.stage == MusicPlaybackStage.ACCOUNT })
   }
 
-  @Test fun neteaseRejectsMismatchedVideoAndNeverRequestsTheAudio() = runBlocking {
-    var calls = 0
-    val api = MusicPlatformPlayback({ request ->
-      calls++
-      assertTrue(request.url.endsWith("/mv/detail"))
-      json("""{"code":200,"data":{"id":55,"duration":185000,"name":"灯塔之光 翻唱","artistName":"甲乐队"}}""")
-    }, { "" })
-    val trace = MusicPlaybackTrace().operation("wy", "mv", "mv.wy")
-    val error = runCatching {
-      api.video(song, song.copy(platform = "wy", id = "7", raw = json("""{"mv":55}""")), trace)
-    }.exceptionOrNull()
-    assertEquals(1, calls)
-    assertEquals(MusicFailureKind.MATCH_REJECTED, (error as MusicResolutionException).kind)
-    assertTrue(trace.report(MusicResult.FAILED).events.any {
-      it.stage == MusicPlaybackStage.MATCH && it.outcome == MusicPlaybackOutcome.REJECTED && it.score != null
-    })
-  }
-
-  @Test fun neteaseVerifiesAssociationDetailAndTheFinalGrant() = runBlocking {
-    val track = song.copy(platform = "wy", id = "7", raw = json("{}"))
-    for ((extra, reason) in listOf(
-      "" to null, ""","is_preview":1""" to MusicFailureKind.PREVIEW,
-      ""","drm":{}""" to MusicFailureKind.PERMISSION, ""","id":56""" to MusicFailureKind.MATCH_REJECTED,
-      ""","code":403""" to MusicFailureKind.PERMISSION,
-    )) {
-      var calls = 0
-      val api = MusicPlatformPlayback({ request ->
-        calls++
-        when {
-          request.url.endsWith("/song/detail/") -> json("""{"code":200,"songs":[{"id":7,"mv":55}]}""")
-          request.url.endsWith("/mv/detail") -> json("""{"code":200,"data":{"id":55,"name":"灯塔之光","duration":185000,"artistName":"甲乐队"}}""")
-          else -> json("""{"code":200,"data":{"url":"https://media.126.net/test.mp4"$extra}}""")
-        }
-      }, { "" })
-      val trace = MusicPlaybackTrace().operation("wy", source = "mv.wy")
-      val result = runCatching { api.video(track, track, trace) }
-      assertEquals(3, calls)
-      if (reason == null) {
-        assertEquals("https://media.126.net/test.mp4", result.getOrThrow().single().url)
-      } else {
-        assertEquals(reason, (result.exceptionOrNull() as MusicResolutionException).kind)
-        assertTrue(trace.report(MusicResult.FAILED).events.any { it.stage == MusicPlaybackStage.AUDIO && it.error?.kind == reason })
-      }
-    }
-  }
-
-  @Test fun qqVideoRejectsProtectedTracksAndKeepsTheOtherGrantedNodes() = runBlocking {
-    val api = MusicPlatformPlayback({ request ->
-      val method = request.body!!["req_0"]!!.jsonObject["method"]!!.jsonPrimitive.content
-      val data = if (method == "get_video_info_batch") {
-        """{"vid":"video1","name":"灯塔之光","duration":185,"singers":[{"name":"甲乐队"}]}"""
-      } else {
-        """{"mp4":[{"drm":1,"url":["https://a.qq.com/protected.mp4"]},
-          {"code":0,"url":["https://a.qq.com/test.mp4","https://b.qq.com/test.mp4","https://x.invalid/wrong"]}]}"""
-      }
-      json("""{"code":0,"req_0":{"code":0,"data":{"video1":$data}}}""")
-    }, { "" })
-    val trace = MusicPlaybackTrace().operation("tx", source = "mv.tx")
-    val candidates = api.video(song, song, trace)
-    assertEquals(listOf("https://a.qq.com/test.mp4", "https://b.qq.com/test.mp4"), candidates.map { it.url })
-    assertTrue(trace.report(MusicResult.READY).events.any { it.error?.kind == MusicFailureKind.PERMISSION })
-  }
-
   @Test fun credentialScopeUsesCanonicalHttpsHostAndStandardPort() {
     for ((platform, domain) in mapOf("wy" to "music.163.com", "tx" to "qq.com", "kg" to "kugou.com")) {
-      assertTrue(MusicGrantPolicy.accountDestination(platform, "https://api.$domain/".toHttpUrl()))
+      val host = if (platform == "tx") "u.y.qq.com" else "api.$domain"
+      assertTrue(MusicGrantPolicy.accountDestination(platform, "https://$host/".toHttpUrl()))
+      assertFalse(MusicGrantPolicy.accountDestination("tx", "https://mail.qq.com/".toHttpUrl()))
       for (url in listOf("https://$domain.evil.test", "http://$domain", "https://$domain:8080/",
           "https://example.org@$domain", "https://other$domain", "https://$domain@evil.test")) {
         assertFalse(MusicGrantPolicy.accountDestination(platform, url.toHttpUrl()))

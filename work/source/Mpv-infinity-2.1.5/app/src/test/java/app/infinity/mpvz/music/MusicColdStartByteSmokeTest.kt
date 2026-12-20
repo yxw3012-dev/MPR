@@ -26,7 +26,7 @@ class MusicColdStartByteSmokeTest {
         val ticket = requests.select(catalogId, run = MusicPlaybackRun(trace))
         private val health = MusicResolutionHealth()
         private val traffic = MusicUpstreams()
-        private val plan = MusicSourcePlan(health, traffic)
+        private val plan = MusicSourcePlan(health, traffic, allowBili = true)
         private val scheduler = MusicSourceScheduler(health, MusicRouteBackoff(), traffic, hedgeMillis = 1)
         private val transport = MusicMediaTransport { _, base -> origin.client(base) }
         private val options = MusicOptions(attempts = 3)
@@ -49,11 +49,12 @@ class MusicColdStartByteSmokeTest {
             if (pinned != null) return MusicProxyMedia(pinned,
                 transport.open(request, requireNotNull(pinned.resolved), pinned.trace, 2500L))
             // Record equivalent prior failures so the actual planner ranks the independent
-            // route fourth. The already unavailable video platform is omitted in this fixture.
+            // route fourth. Bilibili is simulated locally with explicit test permission.
             repeat(4) { health.record("tx", "account.tx", MusicMetric.RESOLVE, false, MusicFailureKind.PERMISSION) }
             repeat(3) { health.record("tx", MusicRedaction.source(failing.id, failing.digest), MusicMetric.RESOLVE,
                 false, MusicFailureKind.SERVER) }
-            val routes = plan.routes(track, snapshot, setOf("tx"), true, request.trace, excluded = setOf("bilibili"))
+            repeat(2) { health.record("bili", "bilibili", MusicMetric.RESOLVE, false, MusicFailureKind.SERVER) }
+            val routes = plan.routes(track, snapshot, setOf("tx"), true, request.trace)
             planned = routes.map { it.provider to it.platform }
             val releaseAccount = CompletableDeferred<Unit>()
             val accountDone = CompletableDeferred<Unit>()
@@ -75,10 +76,10 @@ class MusicColdStartByteSmokeTest {
                             accountDone.await()
                             if (route.provider == MusicProvider.SCRIPT && route.platform == "mg")
                                 throw MusicResolutionException(MusicFailureKind.TLS, "Fixture script alias TLS failure")
-                            check(route.provider == MusicProvider.MV && route.platform == "wy")
+                            check(route.provider == MusicProvider.BILIBILI && route.platform == "bili")
                             if (!offerGranted)
                                 throw MusicResolutionException(MusicFailureKind.PERMISSION, "Fixture independent source has no grant")
-                            offer.offer(ResolvedMusic(track.copy(platform = "wy"), origin.link("ok"), route.source, route.quality))
+                            offer.offer(ResolvedMusic(track.copy(platform = "bili"), origin.link("ok"), route.source, route.quality))
                         }
                     }
                 },
@@ -109,8 +110,8 @@ class MusicColdStartByteSmokeTest {
     }
 
     private val intendedOrder = listOf(MusicProvider.ACCOUNT to "tx", MusicProvider.SCRIPT to "tx",
-        MusicProvider.SCRIPT to "mg", MusicProvider.MV to "wy")
-    private val spentOrder = listOf(MusicProvider.ACCOUNT to "tx", MusicProvider.SCRIPT to "tx", MusicProvider.MV to "wy")
+        MusicProvider.SCRIPT to "mg", MusicProvider.BILIBILI to "bili")
+    private val spentOrder = listOf(MusicProvider.ACCOUNT to "tx", MusicProvider.SCRIPT to "tx", MusicProvider.BILIBILI to "bili")
 
     @Test fun coldDenialNeverOpensMediaOrInventsAnAuthorizedRoute() {
         MusicFixtureOrigin(ByteArray(64 * 1024) { (it % 251).toByte() }).use { origin ->
@@ -139,7 +140,7 @@ class MusicColdStartByteSmokeTest {
                 assertArrayEquals(payload, received.body)
                 assertEquals(listOf("ok"), origin.calls.toList())
                 assertEquals(1, fixture.opened.get())
-                assertEquals("mv.wy", fixture.found?.resolved?.source)
+                assertEquals("bilibili", fixture.found?.resolved?.source)
                 assertNull(fixture.found?.local)
                 assertNull(fixture.found?.cacheKey)
                 val range = get(fixture.url, "bytes=100-499")

@@ -24,6 +24,9 @@ internal data class MusicMedia(
 ) : Closeable {
   val lifetime = MusicMediaLifetime.from(response)
   val allowsCaching: Boolean get() = lifetime.valid(System.currentTimeMillis())
+  // A valid stream with no explicit freshness may serve seeks, never an automatic disk entry.
+  val allowsPersistentCache: Boolean get() = allowsCaching &&
+    (response.cacheControl.maxAgeSeconds > 0 || response.header("Expires") != null)
   override fun close() = response.close()
 
   fun stream(trace: MusicPlaybackTrace?, finished: () -> Unit, interrupted: (IOException) -> Unit): InputStream =
@@ -94,6 +97,15 @@ internal suspend fun openMusicMedia(
         acquired = response
         val head = response.request.method == "HEAD"
         val range = response.request.header("Range")
+        if (response.headers("Content-Range").size > 1 || response.header("Content-Encoding")?.equals("identity", true) == false)
+          throw MusicResolutionException(MusicFailureKind.INVALID_MEDIA, "媒体表示不明确", httpStatus = response.code)
+        if (response.code == 416) {
+          val evidence = response.header("Content-Range")
+          if (!musicTrusted416(range, evidence))
+            throw MusicResolutionException(MusicFailureKind.INVALID_MEDIA, "上游未证实越界", httpStatus = 416)
+          throw MusicResolutionException(MusicFailureKind.RANGE, "请求超出媒体长度", httpStatus = 416,
+            unsatisfiedSize = evidence?.trim()?.substringAfterLast('/')?.toLongOrNull())
+        }
         if (response.code !in setOf(200, 206)) throw musicHttpError(response.code, response.header("Retry-After"))
         val mime = response.header("Content-Type")?.substringBefore(';')?.trim().orEmpty().ifBlank { "application/octet-stream" }
         if (musicAudioResponseIsError(mime)) {
@@ -118,9 +130,12 @@ internal suspend fun openMusicMedia(
               ensureActive()
               val size = minOf(peek.buffer.size, MusicAudioContentCheck.PREFIX_BYTES.toLong())
               val prefix = peek.readByteArray(size)
+              if (bounds.second && size < 12)
+                throw MusicResolutionException(MusicFailureKind.INVALID_MEDIA, "媒体长度不足", httpStatus = response.code)
               if ((bounds.second || size >= 12) && MusicAudioContentCheck.reject(prefix, expectedSeconds)) {
                 throw MusicResolutionException(MusicFailureKind.INVALID_MEDIA, "媒体为错误文档、无效数据或短试听", httpStatus = response.code)
               }
+              if (size >= 12) trace?.record(MusicPlaybackStage.PREFIX, MusicPlaybackOutcome.OK, System.nanoTime() - started)
             }
           }
         }
@@ -189,8 +204,8 @@ internal fun OkHttpClient.builtinMediaClient(source: String): OkHttpClient =
     .addInterceptor(MusicSourceRedirectInterceptor({ raw ->
       val secure = when (source) {
         "bilibili" -> BilibiliAudio.secure(raw)
-        "account.tx", "mv.tx" -> MusicMvCodec.secureUrl(raw, "tx")
-        "account.wy", "mv.wy" -> MusicMvCodec.secureUrl(raw, "wy")
+        "account.tx" -> MusicMediaUrl.secureUrl(raw, "tx")
+        "account.wy" -> MusicMediaUrl.secureUrl(raw, "wy")
         else -> null
       }
       if (secure == null || !raw.startsWith("https://")) {
@@ -208,6 +223,8 @@ internal class MusicMediaTransport(
   suspend fun open(
     request: MusicProxyRequest, value: ResolvedMusic, trace: MusicPlaybackTrace?, timeoutMs: Long,
   ): MusicMedia {
+    if (value.expiresAtMillis?.let { it <= System.currentTimeMillis() + 1000 } == true)
+      throw MusicResolutionException(MusicFailureKind.EXPIRED, "媒体授权已过期")
     val http = try {
       clientFor(value, client)
     } catch (e: CancellationException) {

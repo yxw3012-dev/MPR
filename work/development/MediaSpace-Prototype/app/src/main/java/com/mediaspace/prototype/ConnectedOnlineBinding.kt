@@ -97,7 +97,7 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
       library.onCreate={name,_->backend.createPlaylist(p,name)}
       library.onRemove={ids->backend.removeEntities(ids.mapNotNull(::entityId))}
       library.onAdd={route,ids->entity(route)?.let{backend.addToPlaylist(it.id,ids.mapNotNull(::songId))}}
-      group.songs.value=value.favorites.filter{value.tracks[it]?.platform==p&&value.tracks[it]?.kind!="mv"}.mapNotNull(songs::get).toSet()
+      group.songs.value=value.favorites.filter{value.tracks[it]?.platform==p&&value.tracks[it]?.kind=="song"}.mapNotNull(songs::get).toSet()
       group.heartbeat.value=p in value.heartbeat
       group.library.localTracks={value.tracks.values.filter{it.platform==p}.mapNotNull{songs[it.id]}}
       val account=value.accounts.getOrElse(p){OnlineAccountData()}

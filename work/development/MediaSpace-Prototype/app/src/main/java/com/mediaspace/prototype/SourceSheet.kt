@@ -92,7 +92,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
               Row(Modifier.fillMaxWidth().height(71.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.weight(1f).fillMaxHeight().quietClick {selectedId=s.id;state.preview=null;screen="detail"},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                   Box(Modifier.width(32.dp),contentAlignment=Alignment.Center){MusicAsset(R.drawable.ms_puzzle,Modifier.size(20.dp))}
-                  Column(Modifier.weight(1f)){MusicLabel(s.name,size=16,line=24);MusicLabel(s.summary,size=12,line=16,color=MusicVisual.secondary)}
+                  Column(Modifier.weight(1f)){MusicLabel(s.name,size=16,line=24);MusicLabel(s.summary,size=12,line=16,color=MusicVisual.secondary,maxLines=3)}
                 }
                 SourceToggle(s.enabled,s.status=="初始化中"){toggle(s)}
                 MusicAction(R.drawable.ms_more,"${s.name}更多操作",visual=20.dp){selectedId=s.id;screen="menu"}
@@ -118,7 +118,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
               SourceHint("仅获取文件进行预览，不会运行脚本。")
             }
             "detail"->{
-              MusicLabel(source.name,size=20,line=28,weight=500);SourceHint(source.summary)
+              MusicLabel(source.name,size=20,line=28,weight=500);SourceHint(source.summary,3)
               Column(verticalArrangement=Arrangement.spacedBy(4.dp)){SourceHint("来源");MusicLabel(if(state.connected)source.origin.ifBlank{"本地文件"} else "https://example.invalid/source.js",size=16,line=24)}
               SourceRow("权限管理","互联网：${if(source.internet)"允许" else "未允许"} · HTTP：${if(source.http)"允许" else "未允许"}",R.drawable.ms_shield){openPermissions(!source.authorized)}
               SourceRow("检查更新","当前版本 v${source.version}",R.drawable.ms_refresh){screen="update";if(state.connected)perform{state.preview=state.backend!!.sourceAction("update",source.nativeId);screen="preview"}}
@@ -133,7 +133,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
               SourceRow("移除音源",height=56,danger=true){screen="remove"}
             }
             "strategy"->{
-              SourceHint("自动会在多个已启用音源之间选择；固定仅使用所选的可用音源。",3)
+              SourceHint("固定后只使用所选音源。哔哩哔哩仅用于搜索，未启用站内音轨播放。",3)
               SourceRow("自动","推荐",checked=state.fixed==null){if(state.connected)perform{state.backend!!.sourceAction("fixed","")} else state.fixed=null}
               state.sources.filter{it.authorized&&(state.connected||it.status.isEmpty())}.forEach{s->SourceRow(s.name,if(s.enabled)s.summary else "已停用，启用后可选择",checked=state.fixed==s.id,enabled=s.enabled){if(state.connected)perform{state.backend!!.sourceAction("fixed",s.nativeId)} else state.fixed=s.id}}
             }
@@ -149,7 +149,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
               SourceHint("静态格式检查通过");SourceHint("预览不会运行脚本，静态检查不能保证脚本安全。",3)
             }
             "authorize","permissions"->{
-              MusicLabel(source.name,size=20,line=28,weight=500);SourceHint(source.summary)
+              MusicLabel(source.name,size=20,line=28,weight=500);SourceHint(source.summary,3)
               if(shownScreen=="authorize")SourceCheck("允许执行此摘要的脚本",execute){execute=it}
               SourceCheck("允许访问互联网",internet){internet=it;if(!it)http=false}
               SourceCheck("允许不安全的 HTTP 连接",http,enabled=internet,caption="HTTP 连接可能泄露传输内容，仅在你信任音源时允许。"){http=it}

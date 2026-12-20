@@ -88,7 +88,7 @@ class MediaSpaceActivity : AppCompatActivity() {
           startActivity(Intent(this@MediaSpaceActivity,PlayerActivity::class.java).apply {
             action=MediaPlaybackService.ACTION_OPEN_PLAYER
             putExtra("uri",track.uri);putExtra("title",track.title);putExtra("media_identifier",track.id)
-            putExtra("is_audio",!track.id.contains(":mv:"));putExtra("media_library_audio",!track.id.contains(":mv:"));putExtra("internal_launch",true)
+            putExtra("is_audio",true);putExtra("media_library_audio",true);putExtra("internal_launch",true)
             putExtra("launch_source","mediaspace_cover")
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
           })

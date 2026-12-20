@@ -26,7 +26,7 @@ class MusicV15BehaviorTest {
       MusicSource(it, it, "1.0", digest = it, platforms = mapOf(platform to listOf("320k")))
     }
     val snapshot = MusicResolutionSnapshot(1, MusicOptions(), sources, 1)
-    return MusicSourcePlan(health, MusicUpstreams()).routes(OnlineSong(platform, "id", "song"),
+    return MusicSourcePlan(health, MusicUpstreams(), allowBili = true).routes(OnlineSong(platform, "id", "song"),
       snapshot, emptySet(), false, null).map { it.source }
   }
 

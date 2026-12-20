@@ -7,7 +7,7 @@ import java.net.InetAddress
 import java.net.Proxy
 import java.util.concurrent.atomic.AtomicInteger
 
-internal fun musicSourceUsesBuiltinTransport(source: String) = source in setOf("account.wy", "account.tx", "bilibili", "mv.wy", "mv.tx")
+internal fun musicSourceUsesBuiltinTransport(source: String) = source in setOf("account.wy", "account.tx", "bilibili")
 
 /** Extension-only transport. Bounded, validated redirects; no proxy or private destinations. */
 internal class MusicSourceNetworkPolicy(private val permissions: MusicSourcePermissions, private val resolver: Dns = Dns.SYSTEM) {

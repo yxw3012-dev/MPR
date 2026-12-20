@@ -10,7 +10,6 @@ internal fun musicAudioFormatLabel(codec:String?,bitrate:Int):String? {
 }
 
 internal fun resolvedMusicQualityLabel(source:String,quality:String):String=when {
-  source.startsWith("mv.")->"MV音轨"
   source=="bilibili"->"B站音轨"
   quality=="128k"->"128 kbps"
   quality=="320k"->"320 kbps"

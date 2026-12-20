@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 package app.infinity.mpvz.ui.player
 
-import androidx.media3.common.PlaybackException
 import app.infinity.mpvz.music.*
 import org.junit.Assert.*
 import org.junit.Test
 
-class NativeMusicBridgeTest {
+class MusicGenerationTest {
   @Test fun switchingRenderersDoesNotBorrowThePreviousOutputsBitrate() {
     val trace = MusicPlaybackTrace()
     trace.bind(1, 0, 1, "engine=media3")
@@ -22,40 +21,29 @@ class NativeMusicBridgeTest {
     assertTrue(report.events.any { it.detail == "Media3 AudioSink" })
   }
 
-  @Test fun backgroundHandoffKeepsProgressAndTraceWithoutSpendingARecovery() {
-    var now = 0L
-    val requests = MusicPlaybackRequests { now }
-    val mv = requests.select("lxmusic://wy/mv")
-    requests.remaining(mv, 12_000)
-    requests.connected(mv)
-    now = 60_000
-    assertTrue(requests.prepareHandoff(mv, 59_125L, paused = true))
-    val mpv = requests.select(mv.identity, run = mv.run)
-    requests.cancel(mv)
-    assertEquals(12_000L, requests.remaining(mpv, 12_000))
-    assertEquals(59.125, mpv.run.lastPosition, 0.001)
-    assertEquals(0, mpv.run.retry)
-    assertFalse(requests.prepareHandoff(mv, 1L, paused = false))
-    assertEquals(59.125, mpv.run.lastPosition, 0.001)
-    val report = mpv.trace.report(MusicResult.READY)
-    assertEquals(mv.trace.id, report.traceId)
-    assertEquals(0, report.recoveries)
-    val event = report.events.single { it.stage == MusicPlaybackStage.HANDOFF }
-    assertTrue(event.detail.contains("positionMs=59125 paused=true"))
+  @Test fun replayPreservesPositionAndRejectsOldTicket() {
+    val requests = MusicPlaybackRequests()
+    val prior = requests.select("lxmusic://wy/1")
+    prior.run.lastPosition = 59.125
+    val next = requests.select(prior.identity, run = prior.run)
+    requests.cancel(prior)
+    assertFalse(requests.ifCurrent(prior) { prior.run.lastPosition = 0.0 })
+    assertEquals(59.125, next.run.lastPosition, 0.001)
+    assertEquals(prior.trace.id, next.trace.id)
+    assertEquals(0, next.run.retry)
   }
 
   @Test fun togglingRendererBeforeAudioOutputDoesNotRenewStartupBudgetOrStealANewSelection() {
     var now = 0L
     val requests = MusicPlaybackRequests { now }
-    val mv = requests.select("lxmusic://wy/mv")
-    requests.remaining(mv, 12_000L)
+    val prior = requests.select("lxmusic://wy/1")
+    requests.remaining(prior, 12_000L)
     now = 10_000L
-    assertTrue(requests.prepareHandoff(mv, -1L, paused = false))
-    val mpv = requests.select(mv.identity, run = mv.run)
+    val mpv = requests.select(prior.identity, run = prior.run)
     assertEquals(2_000L, requests.remaining(mpv, 12_000L))
     assertEquals(0.0, mpv.run.lastPosition, 0.0)
-    val repeated = requests.select(mv.identity)
-    assertFalse(requests.prepareHandoff(mpv, 5_000L, paused = true))
+    val repeated = requests.select(prior.identity)
+    assertFalse(requests.ifCurrent(mpv) { mpv.run.lastPosition = 5.0 })
     assertSame(repeated, requests.current(repeated.run))
     assertEquals(0.0, repeated.run.lastPosition, 0.0)
   }
@@ -78,21 +66,21 @@ class NativeMusicBridgeTest {
     assertTrue(coalesced.acceptsEnd(null))
   }
 
-  @Test fun nativeErrorsAreSeparatedFromLoopbackAndOutputFailures() {
-    assertEquals(MusicFailureKind.AUDIO_OUTPUT, nativeMusicFailure(PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED))
-    assertEquals(MusicFailureKind.DECODE, nativeMusicFailure(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED))
-    assertEquals(MusicFailureKind.PROXY, nativeMusicFailure(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS))
-    assertEquals(MusicFailureKind.INVALID_MEDIA, nativeMusicFailure(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED))
-    assertEquals(MusicFailureKind.TIMEOUT, nativeMusicFailure(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
+  @Test fun playerAndTransportFailuresStayDistinct() {
+    val monitor = MusicPlaybackMonitor({ MusicPlaybackTrace() })
+    assertEquals(MusicFailureKind.AUDIO_OUTPUT, monitor.end(false, "audio output", null))
+    assertEquals(MusicFailureKind.DECODE, monitor.end(false, "codec", null))
+    for (kind in listOf(MusicFailureKind.PROXY, MusicFailureKind.INVALID_MEDIA, MusicFailureKind.TIMEOUT))
+      assertEquals(kind, monitor.end(false, "codec", kind))
   }
 
   @Test fun nativeOutputMustAdvanceAndAnOldRendererCannotCloseANewerTicket() {
     var now = 0L
     val requests = MusicPlaybackRequests { now }
-    val previous = requests.select("lxmusic://wy/mv")
-    val trace = previous.trace.operation("wy", "mv", "mv.wy")
+    val previous = requests.select("lxmusic://wy/1")
+    val trace = previous.trace.operation("wy", "320k", "account.wy")
     val monitor = MusicPlaybackMonitor({ trace }) { now }
-    monitor.loaded(200.0, MusicPlaybackStage.MEDIA3_LOADED)
+    monitor.loaded(200.0, MusicPlaybackStage.MPV_LOADED)
     val sample = MusicPlayerSample(0.0, codec = "mp4a", sampleRate = 44100)
     assertEquals(MusicPlaybackDecision.Wait, monitor.sample(sample))
     now = 250
@@ -100,8 +88,8 @@ class NativeMusicBridgeTest {
     now = 500
     assertEquals(MusicPlaybackDecision.Started, monitor.sample(sample.copy(seconds = 0.5, output = "Media3 AudioSink")))
     val events = trace.report(MusicResult.READY).events
-    assertTrue(events.any { it.stage == MusicPlaybackStage.MEDIA3_LOADED })
-    assertFalse(events.any { it.stage == MusicPlaybackStage.MPV_LOADED })
+    assertTrue(events.any { it.stage == MusicPlaybackStage.MPV_LOADED })
+    assertFalse(events.any { it.stage == MusicPlaybackStage.MEDIA3_LOADED })
     val next = requests.select(previous.identity, run = previous.run)
     requests.cancel(previous)
     assertSame(next, requests.current(previous.run))

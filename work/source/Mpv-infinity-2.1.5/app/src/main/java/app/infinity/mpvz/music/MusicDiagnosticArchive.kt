@@ -16,8 +16,9 @@ internal object MusicDiagnosticArchive {
     if (maxUtf8Bytes < 2) return MusicDiagnosticClipboard.TooLarge
     val text = StringBuilder().append('[')
     var remaining = maxUtf8Bytes - 2 // Opening and closing brackets.
+    val ids = ExportIds()
     reports.sortedByDescending { it.timeMillis }.forEachIndexed { index, report ->
-      val json = MusicDiagnosticStore.copy(report)
+      val json = MusicDiagnosticStore.copy(report, ids)
       val comma = if (index == 0) 0 else 1
       val bytes = json.toByteArray(Charsets.UTF_8).size
       if (bytes > remaining - comma) return MusicDiagnosticClipboard.TooLarge
@@ -30,63 +31,96 @@ internal object MusicDiagnosticArchive {
 
   fun write(reports: List<MusicDiagnosticReport>, out: Appendable) {
     out.append('[')
+    val ids = ExportIds()
     reports.sortedByDescending { it.timeMillis }.forEachIndexed { index, report ->
       if (index != 0) out.append(',')
-      out.append(MusicDiagnosticStore.copy(report))
+      out.append(MusicDiagnosticStore.copy(report, ids))
     }
     out.append(']')
   }
 }
 
 private val reportId = Regex("[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}")
-private val opaqueId = Regex("[a-f0-9]{12}")
 private val scriptId = Regex("js\\.[a-f0-9]{12}")
 private val diagnosticCode = Regex("-?[0-9]{1,12}")
-private val frame = Regex("[A-Za-z0-9_@$<>.]{1,100}:-?[0-9]{1,10}")
+private val exceptionNames = setOf(
+  "MusicResolutionException", "IllegalStateException", "IllegalArgumentException", "NullPointerException",
+  "UninitializedPropertyAccessException", "UnsupportedOperationException", "SecurityException",
+  "IndexOutOfBoundsException", "ArrayIndexOutOfBoundsException", "ConcurrentModificationException",
+  "ClassCastException", "NoSuchElementException", "IOException", "EOFException", "FileNotFoundException",
+  "UnknownHostException", "ConnectException", "SocketException", "SocketTimeoutException", "ProtocolException",
+  "SSLException", "SSLHandshakeException", "SSLPeerUnverifiedException", "TimeoutCancellationException",
+  "SerializationException", "JsonDecodingException", "MissingFieldException", "JSONException",
+)
+private val diagnosticFrame = Regex("""([A-Za-z][A-Za-z0-9]*)(?:[$][A-Za-z0-9_]+)*\.[A-Za-z0-9_@$<>-]{1,80}:([1-9][0-9]{0,3})""")
+private val diagnosticFiles = setOf(
+  "BilibiliMusicApi", "LxRuntime", "MusicAudioCache", "MusicCatalogSearch", "MusicGateway", "MusicHttpTrace",
+  "MusicMediaConnection", "MusicMediaProxy", "MusicPlatformPlayback", "MusicPlaybackRequests",
+  "MusicPlaybackResolver", "MusicPlaybackTrace", "MusicPlayerBridge", "MusicResolutionFailure",
+  "MusicScriptExecutionGate", "MusicSourcePlan", "MusicSourceScheduler", "OnlineMusicRepository",
+  "PlatformMusicApi", "QqAccountPlaybackCodec",
+)
+private val proxyResponses = setOf("response=410", "response=416", "response=503")
+
+internal fun diagnosticExceptionType(name: String): String? = name.takeIf(exceptionNames::contains)
+
+private fun diagnosticLocation(rawFrame: String): String? {
+  if (rawFrame.length > 100) return null
+  val match = diagnosticFrame.matchEntire(rawFrame) ?: return null
+  val declaringClass = match.groupValues[1].removeSuffix("Kt")
+  val file = diagnosticFiles.firstOrNull { it == declaringClass } ?: return null
+  // Project file symbol + numeric line only, never a path, method name or raw frame.
+  return "$file.kt:${match.groupValues[2].toInt()}"
+}
+
+internal fun MusicProblem.safeDiagnosticSummary(): MusicProblem = copy(
+  message = "",
+  type = diagnosticExceptionType(type).orEmpty(),
+  stack = stack.asSequence().take(16).mapNotNull(::diagnosticLocation).distinct().take(2).toList(),
+)
 private val sourceNames = setOf(
   "", "bilibili", "account.wy", "account.tx", "mv.wy", "mv.tx", "cache", "download", "library", "catalog", "local",
 )
-private val oldLocation = Regex("""(?im)(?:^|[\s"',;{])(?:location|redirect[-_ ]?(?:url|location|target))["']?\s*[:=][^\r\n]*""")
-private val oldUri = Regex("""(?i)(?:(?:\b[a-z][a-z0-9+.-]{1,20}:)?//|\bwww\.)[^\s"'<>]+""")
-
-private fun safeDiagnosticText(value: String, limit: Int): String {
-  val bounded = value.take(2048)
-  return MusicRedaction.clean(oldUri.replace(oldLocation.replace(bounded, " [地址已隐藏]"), "[地址已隐藏]"), limit)
+internal class ExportIds {
+  private val ids = mutableMapOf<String, String>()
+  private fun fresh(key: String) = ids.getOrPut(key) { java.util.UUID.randomUUID().toString() }
+  fun trace(id: String) = id.takeIf(reportId::matches)?.let(::fresh)
+  fun source(value: String) = when {
+    value in sourceNames -> value
+    scriptId.matches(value) -> "js." + fresh(value).replace("-", "").take(12)
+    else -> ""
+  }
 }
 
-private fun safePlatform(value: String) = value.takeIf { it == "other" || it in musicPlatforms }.orEmpty()
-private fun safeSource(value: String) = value.takeIf { it in sourceNames || scriptId.matches(it) }.orEmpty()
+private fun quality(value: String) =
+  value.takeIf { it in setOf("128k", "320k", "flac", "flac24bit", "hires", "audio", "dash", "platform") }.orEmpty()
 
+private fun safePlatform(value: String) = value.takeIf { it == "other" || it in musicPlatforms }.orEmpty()
 /** Reapply export policy to legacy stored snapshots, and derive summaries from sanitized events. */
-internal fun MusicDiagnosticReport.safeForDiagnosticExport(): MusicDiagnosticReport = copy(
-  traceId = traceId.takeIf(reportId::matches).orEmpty(),
+internal fun MusicDiagnosticReport.safeForDiagnosticExport(ids: ExportIds = ExportIds()): MusicDiagnosticReport = copy(
+  traceId = ids.trace(traceId).orEmpty(),
+  parent = parent?.let(ids::trace),
+  chain = chain?.let(ids::trace),
+  buildSha = buildSha.takeIf { it.matches(Regex("[a-fA-F0-9]{7,40}")) }.orEmpty(),
   platform = safePlatform(platform),
-  title = safeDiagnosticText(title, 120),
-  artist = safeDiagnosticText(artist, 100),
-  song = song.takeIf(opaqueId::matches).orEmpty(),
-  selected = safeSource(selected),
+  title = "", artist = "", song = "", queueIndex = -1,
+  selected = ids.source(selected),
   selectedPlatform = safePlatform(selectedPlatform),
-  selectedQuality = safeDiagnosticText(selectedQuality, 24),
+  selectedQuality = quality(selectedQuality),
   events = events.map { event ->
     event.copy(
       platform = safePlatform(event.platform),
-      source = safeSource(event.source),
-      quality = safeDiagnosticText(event.quality, 24),
+      source = ids.source(event.source),
+      quality = quality(event.quality),
       code = event.code?.takeIf(diagnosticCode::matches),
-      detail = safeDiagnosticText(event.detail, 220),
-      relatedTraceId = event.relatedTraceId?.takeIf(reportId::matches),
-      error = event.error?.let { problem ->
-        problem.copy(
-          message = safeDiagnosticText(problem.message, 240),
-          type = safeDiagnosticText(problem.type, 80),
-          stack = problem.stack.filter(frame::matches),
-        )
-      },
+      // The proxy writes this local response separately from the upstream event.status.
+      detail = event.detail.takeIf { event.stage == MusicPlaybackStage.PROXY && it in proxyResponses }.orEmpty(),
+      relatedTraceId = event.relatedTraceId?.let(ids::trace),
+      error = event.error?.safeDiagnosticSummary(),
     )
   },
   media = media?.copy(
-    container = safeDiagnosticText(media.container, 48),
-    codec = safeDiagnosticText(media.codec, 48),
-    output = safeDiagnosticText(media.output, 48),
+    container = "", output = "",
+    codec = media.codec.takeIf { it in setOf("aac", "vorbis", "mp3", "flac", "opus", "alac") }.orEmpty(),
   ),
 ).indexed()

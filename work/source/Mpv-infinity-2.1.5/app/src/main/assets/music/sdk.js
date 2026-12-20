@@ -894,7 +894,6 @@ module.exports.default = {
         songId: item.id,
         albumMid: item.album?.mid ?? '',
         strMediaMid: item.file.media_mid,
-        vid: item.mv?.vid || item.vid || '',
         songmid: item.mid,
         img:
           albumId === '' || albumId === '空'
@@ -1233,7 +1232,6 @@ module.exports.default = {
           fee: item.fee,
           originCoverType: item.originCoverType,
           noCopyrightRcmd: item.noCopyrightRcmd,
-          mv: item.mv,
         },
       }
     }).filter(Boolean)
@@ -1616,7 +1614,6 @@ module.exports.default = {
         fee: item.fee,
         originCoverType: item.originCoverType,
         noCopyrightRcmd: item.noCopyrightRcmd,
-        mv: item.mv,
         l: item.lMusic,
         m: item.mMusic,
         h: item.hMusic,
@@ -1726,7 +1723,6 @@ module.exports.default = {
             _qualitys: _types,
             originCoverType: item.originCoverType,
             noCopyrightRcmd: item.noCopyrightRcmd,
-            mv: item.mv,
           },
           releaseDate: item.publishTime ? dateFormat(item.publishTime, 'Y-M-D') : null,
           songmid: item.id,
@@ -2784,6 +2780,7 @@ const getSongId = songInfo => songInfo.songmid || songInfo.meta?.songId
 
 const getMusicUrl = (songInfo, type) => {
   const songId = getSongId(songInfo)
+  if (!/^[1-9][0-9]*$/.test(String(songId))) throw __musicFailure('PARSE', '网易云歌曲标识无效')
   const targetPrefer = {
     level: 'standard', // standard, higher, exhigh, lossless, hires, jyeffect, jymaster
     encodeType: 'flac',
@@ -2830,9 +2827,9 @@ const getMusicUrl = (songInfo, type) => {
   })
 
   requestObj.promise = requestObj.promise.then(({ body, statusCode }) => {
-    if (statusCode !== 200 || body?.code !== 200)
+    if (statusCode !== 200 || ![200, '200'].includes(body?.code))
       throw __musicFailure('PARSE', '网易云账号播放接口错误', body?.code)
-    const data = Array.isArray(body.data) ? body.data[0] : null
+    const data = Array.isArray(body.data) && body.data.length === 1 ? body.data[0] : null
     if (!data?.id) throw __musicFailure('PARSE', '网易云缺少歌曲标识')
     if (String(data.id) !== String(songId)) throw __musicFailure('MATCH_REJECTED', '网易云返回了其他歌曲')
     __musicGrant(data)
@@ -2841,7 +2838,9 @@ const getMusicUrl = (songInfo, type) => {
         throw __musicFailure('PERMISSION', '账号未取得此歌曲播放权限', data.code)
       throw __musicFailure('NOT_FOUND', '网易云未返回歌曲地址', data.code)
     }
-    if (data.code != null && data.code !== 200)
+    if (data.expi != null && !/^[1-9][0-9]*$/.test(String(data.expi)))
+      throw __musicFailure('EXPIRED', '授权有效期无效', data.code)
+    if (data.code != null && ![200, '200'].includes(data.code))
       throw __musicFailure('PERMISSION', '网易云拒绝播放', data.code)
     return { type, url: data.url, level: data.level, expi: data.expi }
   })
@@ -3070,7 +3069,6 @@ module.exports.default = {
             _qualitys: _types,
             originCoverType: item.originCoverType,
             noCopyrightRcmd: item.noCopyrightRcmd,
-            mv: item.mv,
           },
         })
       } else {
@@ -3100,7 +3098,6 @@ module.exports.default = {
             _qualitys: _types,
             originCoverType: item.originCoverType,
             noCopyrightRcmd: item.noCopyrightRcmd,
-            mv: item.mv,
           }
         })
       }
@@ -3227,7 +3224,7 @@ module.exports.default = {
   search(text, page, limit = 20) {
     return eapiRequest('/api/cloudsearch/pc', {
       s: text,
-      type: 1000, // 1: 单曲, 10: 专辑, 100: 歌手, 1000: 歌单, 1002: 用户, 1004: MV, 1006: 歌词, 1009: 电台, 1014: 视频
+      type: 1000, // 1: 单曲, 10: 专辑, 100: 歌手, 1000: 歌单, 1002: 用户, 1006: 歌词, 1009: 电台, 1014: 视频
       limit,
       total: page == 1,
       offset: limit * (page - 1),
@@ -3475,7 +3472,6 @@ const __cache={};
 function __default(x){return x&&x.default!==undefined?x.default:x;}
 function __require(k){if(__overrides[k])return __overrides[k];if(k.startsWith('@external/'))return require(k.slice(10));if(__cache[k])return __cache[k].exports;const m={exports:{}};__cache[k]=m;if(!__modules[k])throw Error('Module unavailable: '+k);__modules[k](m,m.exports);return m.exports;}
 globalThis.__lxSearch=async(p,q,page)=>__default(__require('utils/musicSdk/'+p+'/musicSearch')).search(q,page,30,0,{enableSerpApi:false});
-globalThis.__lxQqMvSearch=async(q,page)=>__default(__require('utils/musicSdk/tx/musicSearch')).musicSearch(q,page,20,0,4);
 globalThis.__lxLyric=async(p,info)=>{const m=__default(__require('utils/musicSdk/'+p+'/lyric'));const r=typeof m==='function'?m(info.songmid||info.id):m.getLyric(info.songmid||info.id,info);return r.promise?await r.promise:await r;};
 globalThis.__lxAccount=()=>__default(__require('utils/musicSdk/wy/user'));
 globalThis.__lxAccountUrl=(info,q)=>__require('utils/musicSdk/wy/api-cookie').getMusicUrl(info,q).promise;

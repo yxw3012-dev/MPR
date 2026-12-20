@@ -7,6 +7,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -25,6 +27,26 @@ internal data class MusicScriptInvocation(
   val permissions: MusicSourcePermissions? = null, val validateAuthorization: () -> Unit = {},
   val song: OnlineSong? = null,
 )
+
+// Keep catalog metadata required by LX. Do not forward account data, grants or signed addresses.
+private val musicScriptFields = setOf(
+  "id", "songmid", "songId", "songid", "mid", "hash", "rid", "copyrightId", "musicId", "source",
+  "title", "name", "artist", "singer", "album", "albumId", "albumName", "albumMid", "albummid",
+  "duration", "interval", "types", "_types", "type", "size", "file", "strMediaMid", "media_mid",
+  "128k", "320k", "flac", "flac24bit", "hires", "bitrate", "quality", "size128", "size320", "sizeflac",
+)
+private fun scriptMetadata(value: JsonElement, depth: Int = 0): JsonElement? {
+  if (depth > 5) return null
+  return when (value) {
+    is JsonObject -> buildJsonObject {
+      value.forEach { (name, item) ->
+        if (name in musicScriptFields) scriptMetadata(item, depth + 1)?.let { put(name, it) }
+      }
+    }
+    is JsonArray -> JsonArray(value.take(64).mapNotNull { scriptMetadata(it, depth + 1) })
+    is JsonPrimitive -> value.takeIf { it.content.length <= 1024 && !it.content.contains("://") }
+  }
+}
 
 /** Enforces registered content and consent for external scripts; static management remains execution-free. */
 internal class MusicScriptExecutionGate(
@@ -70,10 +92,13 @@ internal class MusicScriptExecutionGate(
     playback: Boolean = false, trace: MusicPlaybackTrace? = null): JsonElement {
     val (grant,validate)=authorized(id,code,false)
     val input=buildJsonObject {
-      song.raw.forEach{(key,value)->put(key,value)}
+      (scriptMetadata(song.raw) as JsonObject).forEach { (key, value) -> put(key, value) }
       put("__msMusicItem",buildJsonObject{
         put("id",song.id);put("title",song.title);put("artist",song.artist);put("album",song.album)
-        put("artwork",song.cover);put("duration",song.duration)
+        val cover = runCatching { java.net.URI(song.cover) }.getOrNull()
+        if (cover?.scheme == "https" && cover.host != null && cover.userInfo == null &&
+            cover.rawQuery == null && cover.fragment == null && cover.port in setOf(-1, 443)) put("artwork",song.cover)
+        put("duration",song.duration)
       })
     }
     return execute(MusicScriptInvocation(code,

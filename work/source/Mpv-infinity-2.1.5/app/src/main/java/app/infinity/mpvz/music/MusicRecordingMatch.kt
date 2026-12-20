@@ -17,6 +17,11 @@ object MusicRecordingMatch {
   private val titleSuffix = Regex("""^\s+([a-z0-9]+)""")
   private val decorations = setOf("official", "lyrics", "lyric", "audio", "music", "mv", "hd", "hq", "flac", "ep")
   private val versions = listOf(
+    """加速|sped\s*up|nightcore""", """降速|减速|慢速|慢放|slowed""",
+    """(?<![a-z])dj(?![a-z])""", """混音|remix""", """串烧|mashup""",
+    """伴奏|karaoke""", """纯音乐|instrumental""", """清唱|a cappella""",
+    """重录|重製|重制|remaster""", """粤语版|廣東話版""", """国语版|普通话版""",
+    """日语版|日文版|日本語版""", """韩语版|韩文版""", """英语版|英文版""",
     """翻唱|翻弹|(?<![a-z])cover(?:ed)?(?![a-z])""",
     """现场|演唱会|音乐节|(?<![a-z])live(?![a-z])""",
     """纯音乐|伴奏|无人声|人声分离|(?<![a-z])(?:instrumental|karaoke|ktv)(?![a-z])""",
@@ -43,6 +48,7 @@ object MusicRecordingMatch {
     original: String, artist: String, duration: Double,
     candidate: String, credited: String, seconds: Double, tolerance: Double,
   ): MusicMatch? {
+    if (maxOf(original.length, candidate.length, artist.length, credited.length) > 512) return MusicMatch(0, "too-long")
     val name = title(original)
     if (name.isBlank() || name != title(candidate)) return MusicMatch(0, "title")
     val wanted = artists(artist)
@@ -53,6 +59,7 @@ object MusicRecordingMatch {
   }
 
   internal fun recording(song: OnlineSong, candidate: OnlineSong): MusicMatch {
+    if (song.duration <= 0) return MusicMatch(0, "duration-missing")
     if (song.kind != candidate.kind) return MusicMatch(0, "kind")
     rejection(song.title, song.artist, song.duration.toDouble(), candidate.title, candidate.artist,
       candidate.duration.toDouble(), 8.0)?.let { return it }
@@ -63,15 +70,10 @@ object MusicRecordingMatch {
     return MusicMatch(80 + time + bonus, "title+artists+time album=$bonus", true)
   }
 
-  /** A native ID can disambiguate a missing artist field, never a different title or version. */
+  /** A plugin identifier is scoped to its own catalogue and cannot override conflicting credits. */
   internal fun plugin(song: OnlineSong, row: OnlineSong, exactId: Boolean): MusicMatch {
-    if (!exactId) return recording(song, row)
-    if (title(song.title).isBlank() || title(song.title) != title(row.title)) return MusicMatch(0, "title")
-    if (song.duration > 0 && row.duration > 0 && abs(song.duration.toLong() - row.duration) > 8)
-      return MusicMatch(65, "duration")
-    if (row.artist.isNotBlank() && song.artist.isNotBlank() &&
-      artists(row.artist).intersect(artists(song.artist)).isEmpty()) return MusicMatch(40, "artist")
-    return MusicMatch(100, "native-id", true)
+    val match = recording(song, row)
+    return if (exactId && match.accepted) match.copy(score = 100, reason = "native-id") else match
   }
 
   // Match complete words, while allowing spacing, apostrophes and punctuation to vary.
@@ -97,6 +99,7 @@ object MusicRecordingMatch {
   private fun isLatin(text: String) = text.all { it in 'a'..'z' || it in '0'..'9' }
 
   internal fun video(song: OnlineSong, label: String, context: String, seconds: Double): MusicMatch {
+    if (song.duration <= 0 || context.length + label.length >= 512) return MusicMatch(0, "insufficient-evidence")
     val name = title(song.title)
     val text = norm(label)
     if (name.isBlank() || name !in text) return MusicMatch(0, "title")
@@ -142,6 +145,10 @@ object MusicRecordingMatch {
       candidate to match
     }.filter { it.second.accepted }.sortedByDescending { it.second.score }
     val winner = ranked.firstOrNull()?.first
+    if (winner != null && ranked.drop(1).any { it.second.score == ranked.first().second.score && it.first.key != winner.key }) {
+      trace?.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.REJECTED, detail = "ambiguous")
+      return null
+    }
     if (winner != null) trace?.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.OK, count = ranked.size,
       detail = "chosen=${MusicRedaction.id(winner.key)}", score = ranked.first().second.score)
     return winner

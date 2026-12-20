@@ -231,3 +231,55 @@ test('imported modules retain status handling and cannot report account business
   assert.equal(calls.length, 1)
   assert.equal(codes.length, 0)
 })
+
+test('NetEase accepts canonical string codes but rejects zero TTL and ambiguous rows', async () => {
+  const row = {id: 12, code: '200', url:'https://fixture.126.net/song', expi: 123}
+  const resolve = data => replay({code:'200', data}).context.__lxAccountUrl({songmid:'12'}, '320k')
+  assert.equal((await resolve([row])).url, row.url)
+  await assert.rejects(resolve([{...row, expi:0}]))
+  await assert.rejects(resolve([row, {...row, id:13}]))
+})
+test('MusicFree lyrics-only search is never advertised for playback', () => {
+  const {context} = replay(null, 200, true)
+  assert.throws(() => context.__loadMusicSource(module => {
+    module.exports = {platform:'Fixture', supportedSearchType:['lyric'], search:async () => []}
+  }))
+})
+test('MusicFree keeps plugin identity, actual quality and no-store', async () => {
+  const {context} = replay(null, 200, true)
+  const target = {title:'Demo', artist:'Band', duration:180, id:'catalog'}
+  context.__loadMusicSource(module => {
+    module.exports = {default:{platform:'Fixture', supportedSearchType:['music'],
+      search:async () => [{...target, id:'plugin'}],
+      getMediaSource:async item => {
+        assert.equal(item.id, 'plugin')
+        return {url:'https://fixture.invalid/audio', quality:'low', maxAge:0}
+      }}}
+  })
+  const result = await context.__resolveMusic('tx', {__msMusicItem:target}, '320k')
+  assert.equal(result.quality, '128k')
+  assert.equal(result.noStore, true)
+})
+test('unsupported LX binary and multipart requests never send empty bodies', () => {
+  const {context, calls} = replay(null, 200, true)
+  for (const options of [{binary:true}, {formData:{test:'1'}}])
+    assert.throws(() => context.__httpFetch('https://fixture.invalid', options))
+  assert.equal(calls.length, 0)
+})
+test('MusicFree refuses tied identities before requesting media', async () => {
+  const {context} = replay(null, 200, true)
+  let calls = 0
+  const target = {title:'Demo', artist:'Band', duration:180}
+  context.__loadMusicSource(module => {
+    module.exports = {platform:'Example', search:async () => ['one','two'].map(id => ({...target,id})),
+      getMediaSource:async () => { calls++; return {url:'https://fixture.invalid/audio'} }}
+  })
+  await assert.rejects(context.__resolveMusic('wy',{__msMusicItem:target},'320k'), e => e.musicKind === 'MATCH_REJECTED')
+  assert.equal(calls,0)
+})
+test('MusicFree search alone cannot claim media capability', () => {
+  const {context} = replay(null, 200, true)
+  assert.throws(() => context.__loadMusicSource(module => {
+    module.exports = {platform:'Example',search:async () => []}
+  }),/仅能搜索/)
+})

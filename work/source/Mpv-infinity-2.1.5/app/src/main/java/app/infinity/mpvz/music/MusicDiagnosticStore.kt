@@ -8,7 +8,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,9 +26,13 @@ internal class MusicDiagnosticStore(
   private val revision = MutableStateFlow(0L)
   val changes = revision.asStateFlow()
   val dropped = AtomicInteger()
-  private val reports = Channel<MusicDiagnosticReport>(32, BufferOverflow.DROP_OLDEST) { dropped.incrementAndGet() }
+  val merged = AtomicInteger()
+  private val reports = Channel<Unit>(Channel.CONFLATED)
+  private val pending = linkedMapOf<String, MusicDiagnosticReport>()
+  private fun MusicDiagnosticReport.transient() = result in setOf(MusicResult.READY, MusicResult.PLAYING, MusicResult.RECOVERED)
   private val writer = scope.launch {
-    for (report in reports) {
+    for (signal in reports) while (true) {
+      val report = synchronized(pending) { pending.keys.firstOrNull()?.let(pending::remove) } ?: break
       try {
         save(report.indexed())
       } catch (_: IOException) {
@@ -44,7 +47,23 @@ internal class MusicDiagnosticStore(
   }
 
   override fun submit(report: MusicDiagnosticReport) {
-    if (!reports.trySend(report).isSuccess) dropped.incrementAndGet()
+    synchronized(pending) {
+      val old = pending[report.traceId]
+      if (old != null) {
+        merged.incrementAndGet()
+        if (!old.transient() && report.transient()) return
+      } else if (pending.size >= 32) {
+        dropped.incrementAndGet()
+        val victim = pending.values.firstOrNull { it.transient() }?.traceId
+          ?: if (report.transient()) return else pending.keys.first()
+        pending.remove(victim)
+      }
+      pending[report.traceId] = report
+      if (!reports.trySend(Unit).isSuccess) {
+        pending.remove(report.traceId)
+        dropped.incrementAndGet()
+      }
+    }
   }
 
   private fun files(): List<File> = directory.listFiles().orEmpty()
@@ -90,7 +109,7 @@ internal class MusicDiagnosticStore(
     return trim().mapNotNull { file ->
       if (file.length() > MAX_REPORT_BYTES) return@mapNotNull null
       try {
-        codec.decodeFromString<MusicDiagnosticReport>(file.readText()).takeIf { it.schema == 1 }
+        codec.decodeFromString<MusicDiagnosticReport>(file.readText()).takeIf { it.schema in 1..2 }
       } catch (_: IllegalArgumentException) { null }
         catch (_: IOException) { null }
     }.sortedByDescending { it.timeMillis }
@@ -117,6 +136,6 @@ internal class MusicDiagnosticStore(
     private val codec = Json { ignoreUnknownKeys = true }
     private val printable = Json { prettyPrint = true; encodeDefaults = true }
     fun export(report: MusicDiagnosticReport): String = printable.encodeToString(report.safeForDiagnosticExport())
-    fun copy(report: MusicDiagnosticReport): String = codec.encodeToString(report.safeForDiagnosticExport())
+    fun copy(report: MusicDiagnosticReport, ids: ExportIds = ExportIds()): String = codec.encodeToString(report.safeForDiagnosticExport(ids))
   }
 }

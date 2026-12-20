@@ -892,7 +892,7 @@ class MediaPlaybackService :
   }
 
   private fun resolveNotificationFavoriteIsAudio(item:PlaybackItem):Boolean =
-    (app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION&&item.stableId.startsWith("online:")&&item.stableId.contains(":mv:")) || resolveNotificationIsAudio(item, notificationIsAudio)
+    resolveNotificationIsAudio(item, notificationIsAudio)
 
   private fun resolveNotificationIsAudio(
     item: PlaybackItem,

@@ -37,7 +37,7 @@ object MusicUserActions {
     val song = source?.let(::stableIdentity)?.let(repo::find)
     if (scoped != null) {
       if (scoped.size != 5 || scoped[1] !in musicPlatforms || scoped[1] == "all" ||
-        scoped[3] !in setOf("song", "mv") || scoped[4].isBlank()) return null
+        !MusicTrackScope.songId(stableId) || scoped[4].isBlank()) return null
       if (song != null && (song.platform != scoped[1] || song.kind != scoped[3] || song.id != scoped[4])) return null
       val expected = MusicTrackScope.trackId(scoped[1], repo.accounts.value[scoped[1]]?.uid, scoped[3], scoped[4])
       return stableId.takeIf { it == expected }
@@ -46,7 +46,7 @@ object MusicUserActions {
     // A new explicit tap on a legacy queue can use its known catalog track, but no old
     // unowned Room row is read as a current account favorite or migrated to an account.
     song ?: return null
-    if (song.platform == "all" || song.platform !in musicPlatforms || song.kind !in setOf("song", "mv")) return null
+    if (song.platform == "all" || song.platform !in musicPlatforms || !MusicTrackScope.playable(song)) return null
     val account = repo.accounts.value[song.platform]
     if (!repo.accountLabels.value[song.platform].isNullOrBlank() &&
       (account?.verified != true || account.uid.isBlank() || account.uid == "0")) return null
@@ -101,7 +101,7 @@ object MusicUserActions {
 
   suspend fun download(context: Context, song: OnlineSong, expectedTrackId: String? = null): String =
     withContext(Dispatchers.IO) {
-      require(song.kind == "song") { "MV 暂不支持添加到音乐下载" }
+      require(song.kind == "song") { "该条目不支持音乐下载" }
       val repo = OnlineMusic.get(context)
       val account = repo.accounts.value[song.platform]
       require(repo.accountLabels.value[song.platform].isNullOrBlank() ||

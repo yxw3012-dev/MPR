@@ -1,10 +1,33 @@
 package app.infinity.mpvz.integration
 
 import com.mediaspace.prototype.LocalAudioTrack
+import com.mediaspace.prototype.LocalAudioSnapshot
+import com.mediaspace.prototype.LocalAudioTimeline
 import org.junit.Assert.*
 import org.junit.Test
 
 class LocalAudioPolicyTest {
+  @Test fun removedCurrentDoesNotDonateProgressOrHideItsNamesakeAndDownload() {
+    val owner = OnlineScopePolicy.prefix("tx","account")
+    val song = LocalAudioTrack(owner+"song:42","lxmusic://tx/42","A","B",240000)
+    val old = song.copy(id = owner+"mv:42", uri = "lxmusic://tx/mv%3A42")
+    val download = song.copy(id = "local:download:42", uri = "file:///Music/mv/42.mp3")
+    val rows = listOf(old,song,download)
+    val ids = rows.map { it.id }
+    val saved = LocalAudioSnapshot(tracks=rows,queue=ids,imports=ids,history=ids,currentId=old.id,playing=true)
+    val position = LocalAudioTimeline(8000,240000)
+    val (result,time) = restoreAudioQueue(saved,position)
+    assertEquals(ids.drop(1),result.queue)
+    assertEquals(result.queue,result.imports)
+    assertEquals(result.queue,result.history)
+    assertEquals(song.id,result.currentId)
+    assertFalse(result.playing)
+    assertEquals(LocalAudioTimeline(),time)
+    assertEquals(old.id,saved.currentId)
+    assertNull(restoreAudioQueue(saved.copy(queue=listOf(old.id)),position).first.currentId)
+    assertEquals(position,restoreAudioQueue(saved.copy(currentId=download.id),position).second)
+  }
+
   @Test fun favoriteProjectionIncludesTracksThatArriveAfterTheSavedFavorite(){
     val track=LocalAudioTrack("local:download:1","file:///storage/Music/a%20b.mp3","A","",0L)
     val keys=setOf("/storage/Music/a b.mp3")
@@ -22,7 +45,7 @@ class LocalAudioPolicyTest {
     val rows=LocalAudioPolicy.orderedFavoriteTrackIds(tracks,listOf(online.id,local.uri.removePrefix("file://"),other.id),setOf(owner))
     val snapshot=com.mediaspace.prototype.LocalAudioSnapshot(tracks=tracks,favorites=rows.toSet(),favoriteOrder=rows,currentId=online.id)
     assertTrue(snapshot.currentId in snapshot.favorites)
-    assertEquals(listOf(online,local),snapshot.favoriteTracks(false))
+    assertEquals(listOf(online,local),snapshot.favoriteTracks())
     val afterUnlike=LocalAudioPolicy.orderedFavoriteTrackIds(tracks,listOf(other.id),setOf(owner))
     assertTrue(afterUnlike.isEmpty())
   }

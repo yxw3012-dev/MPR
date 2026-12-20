@@ -18,8 +18,8 @@ class MusicCandidateQueueIntegrationTest {
     val ready=validateMusicCandidates(original,failed,validate={current->
       selected+=current.stableId
       if(current==first)orderedMusicFallback(
-        primary={throw MusicResolutionException(MusicFailureKind.NETWORK,"fixture failure")},bili={null},mv={null})
-      else orderedMusicFallback(primary={throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"fixture miss")},bili={media()},mv={null})
+        primary={throw MusicResolutionException(MusicFailureKind.NETWORK,"fixture failure")},bili={null},script={null})
+      else orderedMusicFallback(primary={throw MusicResolutionException(MusicFailureKind.UNAVAILABLE,"fixture miss")},bili={media()},script={null})
     },onFailure={_,error->reported+=musicFailure(error)})
     assertEquals(listOf(first.stableId,next.stableId),selected)
     assertEquals(listOf(MusicFailureKind.NETWORK),reported)
@@ -34,7 +34,7 @@ class MusicCandidateQueueIntegrationTest {
     val task=launch {
       requests.using(first) {
         orderedMusicFallback(primary={ready[0].complete(Unit);awaitCancellation()},
-          bili={ready[1].complete(Unit);awaitCancellation()},mv={ready[2].complete(Unit);awaitCancellation()},
+          bili={ready[1].complete(Unit);awaitCancellation()},script={ready[2].complete(Unit);awaitCancellation()},
           observer=MusicCandidateObserver{_,outcome,_->if(outcome==MusicCandidateOutcome.SELECTED)selected.incrementAndGet()})
       }
     }

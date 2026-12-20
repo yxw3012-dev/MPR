@@ -83,7 +83,7 @@ internal class MusicSourceManager(
         require(current(id) == pair.first) { "音源状态已变化，初始化结果已丢弃" }
         val old=current(id);old.requireAuthorization(read(old))
         val mf=(declared as? JsonObject)?.get("__musicfree") as? JsonObject
-        val result=old.copy(enabled=true,platforms=platforms,
+        val result=old.copy(enabled=true,platforms=platforms,musicFree=mf!=null,
           name=mf?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf{it.isNotBlank()}?.take(100)?:old.name,
           version=mf?.get("version")?.jsonPrimitive?.contentOrNull?.takeIf{it.isNotBlank()}?.take(100)?:old.version,
           status=if(mf!=null)"MusicFree 初始化成功 · 未验证实际播放" else "初始化成功 · 未验证实际播放")

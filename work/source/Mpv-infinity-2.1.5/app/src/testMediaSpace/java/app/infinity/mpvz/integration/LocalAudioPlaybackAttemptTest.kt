@@ -16,6 +16,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalAudioPlaybackAttemptTest {
+  @Test fun foregroundWaitCannotRenewTheSelectionDeadline() = kotlinx.coroutines.runBlocking {
+    var budget = 500L
+    val result = runCatching {
+      awaitLocalAudioService(
+        connect = { budget = 0L; "service" },
+        isForegroundReady = { true },
+        releaseTimedOutBinding = { error("Connected binding must be retained") },
+        remaining = { budget },
+      )
+    }
+    assertTrue(result.exceptionOrNull() is LocalAudioServiceTimeout)
+  }
+
   @Test fun unreadableSongSelectsNextThroughLibraryPlaybackAttempt() = runBlocking {
     val first = PlaybackItem.fromUri("file:///invalid.mp3", stableId = "local:saf:a", mimeType = "audio/*")
     val second = PlaybackItem.fromUri("file:///valid.mp3", stableId = "local:saf:b", mimeType = "audio/*")

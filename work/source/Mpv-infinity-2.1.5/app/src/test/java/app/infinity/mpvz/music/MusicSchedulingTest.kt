@@ -12,8 +12,64 @@ class MusicSchedulingTest {
     MusicSource(it, it, "1", platforms = mapOf("wy" to listOf("320k", "128k")), digest = it)
   }
   private fun plan(upstreams: MusicUpstreams, options: MusicOptions = MusicOptions()): List<MusicRoute> {
-    return MusicSourcePlan(MusicResolutionHealth(), upstreams)
+    return MusicSourcePlan(MusicResolutionHealth(), upstreams, allowBili = true)
       .routes(song, MusicResolutionSnapshot(1, options, scripts, 1), emptySet(), true, null)
+  }
+
+  @Test fun catalogRejectionCannotCrossSelectionOrAccountBoundaries() {
+    val run = MusicPlaybackRun(MusicPlaybackTrace())
+    val snapshot = MusicResolutionSnapshot(2, MusicOptions(), scripts, 3)
+    run.catalogMisses(song, snapshot).add("tx")
+    assertTrue("tx" in run.catalogMisses(song, snapshot))
+    assertTrue(MusicPlaybackRun(MusicPlaybackTrace()).catalogMisses(song, snapshot).isEmpty())
+    assertTrue(run.catalogMisses(song, snapshot.copy(accountRevision = 4)).isEmpty())
+  }
+
+  @Test fun cooldownCarriesReasonWithoutSpendingTheLastSlot() = runBlocking {
+    var now = 0L
+    val upstreams = MusicUpstreams()
+    val routes = plan(upstreams).take(2)
+    val backoff = MusicRouteBackoff { now }
+    backoff.failed(routes.first().key, musicHttpError(502))
+    now = 1_000L
+    val trace = MusicPlaybackTrace()
+    val winner = MusicSourceScheduler(MusicResolutionHealth(), backoff, upstreams).select(
+      routes, MusicOptions(attempts = 1), trace, true,
+      resolve = { route, _, offer -> offer.offer(ResolvedMusic(song, "fixture", route.source, route.quality)) },
+      open = { _, _ -> "fixture" })
+    assertEquals(routes.last(), winner.route)
+    val skipped = trace.report(MusicResult.READY).safeForDiagnosticExport().events.single { it.outcome == MusicPlaybackOutcome.COOLDOWN }
+    assertEquals(MusicFailureKind.SERVER, skipped.cooldownKind)
+    assertEquals(14_000L, skipped.cooldownMs)
+  }
+
+  @Test fun slowAccountAndTwoRejectedQualitiesLeaveRoomForIndependentSource() = runBlocking {
+    val upstreams = MusicUpstreams()
+    val routes = plan(upstreams)
+    val account = routes.first { it.provider == MusicProvider.SCRIPT }.copy(provider = MusicProvider.ACCOUNT, script = null)
+    val fork = routes.first { it.provider == MusicProvider.SCRIPT }
+    val cross = fork.copy(needsCatalog = true, reason = "cross-platform", key = fork.key.copy(platform = "tx"))
+    val other = routes.first { it.provider == MusicProvider.SCRIPT && it.group != fork.group }
+    var fetches = 0
+    val health = MusicResolutionHealth()
+    val catalog = MusicCatalogSearch({ 1L }, health) { _, _, _, _, _ ->
+      fetches++
+      MusicPage(listOf(song.copy(platform = "tx", title = "另一首")), false)
+    }
+    val trace = MusicPlaybackTrace()
+    val winner = MusicSourceScheduler(health, MusicRouteBackoff(), upstreams, 1).select(
+      listOf(account, cross, cross.copy(key = cross.key.copy(quality = "128k")), other),
+      MusicOptions(), trace, true, resolve = { route, child, offer ->
+        when {
+          route === account -> { delay(80); throw musicHttpError(403) }
+          route.platform == "tx" -> catalog.match(song, "tx", true, child)
+          else -> offer.offer(ResolvedMusic(song, "https://fixture.invalid/song", route.source, "320k"))
+        }
+      }, open = { _, _ -> "ok" })
+    assertEquals(other, winner.route)
+    assertEquals(1, fetches)
+    assertEquals(1, trace.report(MusicResult.READY).events.count {
+      it.stage == MusicPlaybackStage.ROUTE && it.platform == "tx" && it.outcome == MusicPlaybackOutcome.START })
   }
 
   // Model an already-degraded three-slot plan and the ordering of its cold route failures.
@@ -31,9 +87,9 @@ class MusicSchedulingTest {
     repeat(3) { health.record("tx", MusicRedaction.source(shared.id, shared.digest), MusicMetric.RESOLVE,
       false, MusicFailureKind.SERVER) }
     repeat(2) { health.record("bili", "bilibili", MusicMetric.RESOLVE, false, MusicFailureKind.SERVER) }
-    val plan = MusicSourcePlan(health, upstreams).routes(
+    val plan = MusicSourcePlan(health, upstreams, allowBili = true).routes(
       track, MusicResolutionSnapshot(1, settings, listOf(shared), 1), setOf("tx"), true, null,
-      excluded = if (independent) emptySet() else setOf("bilibili", "mv.wy"),
+      excluded = if (independent) emptySet() else setOf("bilibili"),
     )
     val originalRoutes = listOf(MusicProvider.ACCOUNT to "tx", MusicProvider.SCRIPT to "tx", MusicProvider.SCRIPT to "mg")
     assertEquals(originalRoutes, plan.take(3).map { it.provider to it.platform })
@@ -77,8 +133,8 @@ class MusicSchedulingTest {
     assertEquals(MusicFailureKind.SERVER, carried.kind)
     val (attempts, selected) = replayScriptAliasAfterError(independent = true, scriptError = carried, aliasUsable = false)
     assertEquals(listOf(MusicProvider.ACCOUNT to "tx", MusicProvider.SCRIPT to "tx",
-      MusicProvider.MV to "wy"), attempts)
-    assertEquals(MusicProvider.MV, selected.route.provider)
+      MusicProvider.BILIBILI to "bili"), attempts)
+    assertEquals(MusicProvider.BILIBILI, selected.route.provider)
   }
 
   @Test fun transportFailureKeepsTheSameScriptAliasWhenNoIndependentRouteIsEligible() = runBlocking {

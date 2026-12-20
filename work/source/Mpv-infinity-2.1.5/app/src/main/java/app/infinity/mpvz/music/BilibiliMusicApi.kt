@@ -351,7 +351,7 @@ class BilibiliMusicApi(
       if (score.accepted) part to score.score else null
     }
     ranked.maxByOrNull { it.second }?.let { return it.first }
-    val first = parts.firstOrNull() ?: return null
+    val first = parts.singleOrNull() ?: return null
     if (song.duration <= 0 || first.duration < song.duration * 1.5) return null
     fun chapter(segments: List<Triple<String, Double, Double>>): OnlineSong? {
       for ((title, start, end) in segments) {
@@ -365,7 +365,7 @@ class BilibiliMusicApi(
       }
       return null
     }
-    chapter(MusicAlternativeMatch.descriptionSegments(data.biliText("desc"), first.duration.toDouble()))?.let { return it }
+    val described = chapter(MusicAlternativeMatch.descriptionSegments(data.biliText("desc"), first.duration.toDouble()))
     val aid = data.biliText("aid").takeIf { it.toLongOrNull() != null } ?: return null
     val params = sign(mapOf("aid" to aid, "cid" to first.raw.biliText("cid")), trace)
     val info = request("x/player/wbi/v2", params, trace)
@@ -375,7 +375,12 @@ class BilibiliMusicApi(
       val end = row.biliText("to").toDoubleOrNull() ?: return@mapNotNull null
       Triple(row.biliText("content"), start, end)
     }
-    return chapter(points)
+    if (points.any { (_, a, b) -> !(a >= 0 && b > a && b <= first.duration) } ||
+        points.zipWithNext().any { (a, b) -> a.third > b.second }) return null
+    val structured = chapter(points)
+    if (described != null && points.isNotEmpty() &&
+        (structured == null || listOf("clipStart", "clipEnd").any { described.raw[it] != structured.raw[it] })) return null
+    return structured ?: described
   }
 
   internal fun clear() { matches.clear(); details.clear() }

@@ -39,6 +39,8 @@ internal class MusicPlaybackMonitor(
   private var observedBitrate = false
   val needsBitrate get() = !observedBitrate && startupMs < MUSIC_STARTUP_MS + 10_000
   private var output = false
+  private var continuousSince: Long? = null
+  private var evidenceAt: Long? = null
   private var duration = 0.0
   var confirmed = false
     private set
@@ -87,6 +89,10 @@ internal class MusicPlaybackMonitor(
       trace().record(MusicPlaybackStage.AUDIO_OUTPUT, MusicPlaybackOutcome.OK, (now - started) * 1_000_000,
         detail = "ao=${sample.output} hz=${sample.sampleRate}")
     }
+    if (!sample.codec.isNullOrBlank() && sample.codec !in setOf("unknown", "no", "null") &&
+        !sample.output.isNullOrBlank() && sample.output !in setOf("unknown", "no", "null") &&
+        (sample.sampleRate ?: 0) > 0) evidenceAt = now
+    if (sample.paused || sample.buffering || sample.seeking || delta > 2000) continuousSince = null
     if (sample.paused) {
       if (pausedAt == null) {
         pausedAt = now
@@ -122,7 +128,9 @@ internal class MusicPlaybackMonitor(
       previous = pos
       if (pos != null && !sample.buffering && step > .015 && step <= delta * .004 + .5) {
         position = pos
-        if (decoded && output) {
+        if (decoded && output && evidenceAt?.let { now - it <= 1500 } == true) {
+          if (now - progressAt > 2000 || continuousSince == null) continuousSince = now
+          if (now - requireNotNull(continuousSince) >= 10_000) trace().stable()
           progressAt = now
           if (!confirmed) {
             confirmed = true
@@ -149,7 +157,10 @@ internal class MusicPlaybackMonitor(
     natural: Boolean, error: String?, transport: MusicFailureKind?, nativePosition: Double? = null,
   ): MusicFailureKind? {
     val endPosition = nativePosition?.takeIf { it.isFinite() && it > 0 } ?: position
-    if (natural && confirmed && (duration <= 0 && transport == null || duration > 0 && endPosition >= duration - 3.0)) return null
+    if (natural && confirmed && (duration <= 0 && transport == null || duration > 0 && endPosition >= duration - 3.0)) {
+      if (duration > 0 && duration <= 10 && transport == null && endPosition >= duration - .5) trace().stable()
+      return null
+    }
     if (transport != null) return transport
     val text = error.orEmpty().lowercase()
     return when {

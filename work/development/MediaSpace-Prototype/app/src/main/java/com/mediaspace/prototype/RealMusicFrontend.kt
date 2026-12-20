@@ -92,6 +92,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   var storedSearchPlatform by rememberSaveable{mutableStateOf("全部平台")}
   val searchPlatform=visibleSearchPlatform(storedSearchPlatform)
   var searchType by rememberSaveable{mutableIntStateOf(0)}
+  LaunchedEffect(searchType){if(searchType !in 0..2)searchType=0}
   var platformPicker by remember{mutableStateOf(false)}
   var sourceSheet by remember{mutableStateOf(false)}
   var onlineEntry by remember{mutableStateOf<String?>(null)}
@@ -101,6 +102,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   var editing by remember{mutableStateOf(false)}
   var adding by remember{mutableStateOf(false)}
   var favoriteTab by rememberSaveable{mutableIntStateOf(0)}
+  LaunchedEffect(favoriteTab){if(favoriteTab !in 0..3)favoriteTab=0}
   var sorting by remember{mutableStateOf(false)}
   var sort by rememberSaveable{mutableIntStateOf(0)}
   val plusRotation by animateFloatAsState(if(adding)45f else 0f,tween(240),label="connected import plus")
@@ -115,7 +117,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   }
   fun navigate(target:String){clearSelection();menu=false;page=target;search=false;query="";adding=false}
   fun backFromLibrary(){navigate(if(page=="songlist")"liked"else"home")}
-  if(connected!=null){connected.transfers.pickFiles={importMusic()};connected.transfers.pickFolder={notice="文件夹导入尚未接通，请选择音乐文件"};connected.onSearchChoose={id,queue->online!!.play(id,queue);search=false;query="";if(id.contains(":mv:"))onFullPlayer()};connected.onSearchEntity={entity->if(entity.platform in 0..2){onlineEntry=connected.route(entity).name;navigate("online")}else notice="当前平台未提供歌手或专辑详情接口"}}
+  if(connected!=null){connected.transfers.pickFiles={importMusic()};connected.transfers.pickFolder={notice="文件夹导入尚未接通，请选择音乐文件"};connected.onSearchChoose={id,queue->online!!.play(id,queue);search=false;query=""};connected.onSearchEntity={entity->if(entity.platform in 0..2){onlineEntry=connected.route(entity).name;navigate("online")}else notice="当前平台未提供歌手或专辑详情接口"}}
   DisposableEffect(online,query,onlineSearch,searchPlatform,search,searchType,connected?.snapshot?.accountRevision){
     val wasOnlineSearch=search&&onlineSearch
     onDispose{if(wasOnlineSearch)online?.cancelSearch()}
@@ -130,8 +132,8 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   val selecting = editing || (page == "import" && importBatch.enabled.value)
   BackHandler(search||selecting||menu){when{selecting->clearSelection();search->search=false;else->menu=false}}
   fun rowsFor(route:String):List<LocalAudioTrack> {
-    if(route=="liked"&&favoriteTab !in listOf(0,4))return emptyList()
-    val tracks=if(route=="liked")state.favoriteTracks(favoriteTab==4) else {
+    if(route=="liked"&&favoriteTab!=0)return emptyList()
+    val tracks=if(route=="liked")state.favoriteTracks() else {
       val ids=when(route){"recent"->state.history;"songlist"->musicPlaylists.firstOrNull{it.id==selectedPlaylist}?.trackIds.orEmpty();else->state.imports}
       ids.filter{!it.startsWith("online:")||connected?.snapshot?.tracks?.containsKey(it)==true}.mapNotNull(tracksById::get)
     }
@@ -160,10 +162,10 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
           MusicSearchMotion(search,query,{query=it},{menu=false;search=true},{search=false;query=""},{},
             menu,{menu=!menu},{menu=false},{when(it){"设置"->{menu=false;onSettings()};"导入"->navigate("import");else->{menu=false;if(connected!=null)sourceSheet=true else notice="音源将在在线音乐阶段接入"}}}) {
             Row(Modifier.fillMaxWidth().padding(horizontal=24.dp).padding(top=8.dp).height(48.dp),verticalAlignment=Alignment.CenterVertically) {
-              SearchScopeSwitch(onlineSearch){onlineSearch=it;if(!it&&searchType==3)searchType=0};Spacer(Modifier.weight(1f))
+              SearchScopeSwitch(onlineSearch){onlineSearch=it};Spacer(Modifier.weight(1f))
               if(onlineSearch)Row(Modifier.height(48.dp).quietClick{platformPicker=true},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){MusicLabel(searchPlatform,size=13,line=20,color=MusicVisual.secondary);MusicAsset(R.drawable.ms_down,Modifier.size(16.dp))}
             }
-            SearchResultTabs(searchType,labels=if(onlineSearch)listOf("歌曲","歌手","专辑","MV")else listOf("歌曲","歌手","专辑")){searchType=it};MusicRule(Modifier.padding(horizontal=24.dp))
+            SearchResultTabs(searchType,labels=listOf("歌曲","歌手","专辑")){searchType=it};MusicRule(Modifier.padding(horizontal=24.dp))
             if(onlineSearch&&connected!=null)SearchResultsBody(query,searchType,true,searchPlatform,Modifier.weight(1f),emptySet(),{},{query=it},emptyList(),{},{_,_->})
             else LocalMusicSearchResults(query,searchType.coerceAtMost(2),state,backend,Modifier.weight(1f)){track,ids->
               backend.play(track.id,ids);search=false;query=""
@@ -183,7 +185,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             }
             MusicPageHeading(if(shown.name=="liked")"LIKED" else if(shown.name=="recent")"RECENT" else if(shown.name=="songlist")"PLAYLIST"else "IMPORT",
               if(shown.name=="liked")"YOUR FAVORITES" else if(shown.name=="recent")"PICK UP YOUR SOUND." else if(shown.name=="songlist")musicPlaylists.firstOrNull{it.id==selectedPlaylist}?.name.orEmpty()else "BRING YOUR SOUND.",homeEyebrow=shown.name=="import")
-            if(shown.name=="liked")SearchResultTabs(favoriteTab,listOf("歌曲","歌单","歌手","专辑","MV"),modifier=Modifier.padding(horizontal=24.dp),equalWidth=true){favoriteTab=it;editing=false;selected=emptySet()}
+            if(shown.name=="liked")SearchResultTabs(favoriteTab,listOf("歌曲","歌单","歌手","专辑"),modifier=Modifier.padding(horizontal=24.dp),equalWidth=true){favoriteTab=it;editing=false;selected=emptySet()}
             if(shown.name=="import") {
               AnimatedVisibility(adding,enter=expandVertically(tween(220)),exit=shrinkVertically(tween(220))) {
                 Column(Modifier.fillMaxWidth().padding(horizontal=24.dp)) {
@@ -203,7 +205,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             Row(Modifier.fillMaxWidth().padding(horizontal=24.dp).height(48.dp),verticalAlignment=Alignment.CenterVertically) {
               if(editing)MusicLabel("已选 ${selected.size} 首",Modifier.weight(1f),size=14,line=24,weight=500)
               else if(shown.name=="import")MusicLabel("最近导入",Modifier.weight(1f),size=18,line=28)
-              else Row(Modifier.weight(1f).height(48.dp).quietClick{rows.firstOrNull()?.let{backend.play(it.id,rows.map{track->track.id});if(it.id.contains(":mv:"))onFullPlayer()else navigate("home")}},verticalAlignment=Alignment.CenterVertically) {
+              else Row(Modifier.weight(1f).height(48.dp).quietClick{rows.firstOrNull()?.let{backend.play(it.id,rows.map{track->track.id});navigate("home")}},verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.size(32.dp).background(Color.Black,androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center){MusicAsset(R.drawable.ms_play_all,Modifier.size(18.dp))}
                 Spacer(Modifier.width(16.dp));MusicLabel("全部播放 (${rows.size})",size=14,line=24,weight=500)
               }
@@ -216,7 +218,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
               QuietTextButton(onClick={importMusic()}){MusicLabel("选择音乐文件")}
             }
             RealTrackList(rows,state,editing,selected,{id->selected=if(id in selected)selected-id else selected+id},
-              {track,ids->backend.play(track.id,ids);if(track.id.contains(":mv:"))onFullPlayer()else navigate("home")},backend::toggleFavorite,Modifier.weight(1f),
+              {track,ids->backend.play(track.id,ids);navigate("home")},backend::toggleFavorite,Modifier.weight(1f),
               removalOwner=if(shown.name=="liked")"liked:$favoriteTab:$query:$sort"else null,
               onStartSelection={id->if(shown.name==page){editing=true;selected=setOf(id)}})
             }
@@ -379,7 +381,7 @@ private data class LocalMusicSearchGroup(
           }
         },verticalAlignment=Alignment.CenterVertically) {
           MusicCover(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=track.artworkPath);Spacer(Modifier.width(16.dp))
-          Column(Modifier.weight(1f)){MusicTrackTitle(track.title);MusicTrackArtist(track.artist+if(track.id.contains(":mv:"))" · "+musicTime(track.durationMs/1000)else "")}
+          Column(Modifier.weight(1f)){MusicTrackTitle(track.title);MusicTrackArtist(track.artist)}
         }
         BatchRowControls(editing,track.id in selected,track.id in state.favorites,track.id,{onLike(track.id)},{onSelect(track.id)})
       }

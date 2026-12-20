@@ -33,6 +33,16 @@ class MusicMediaIntegrityTest {
     return MusicMedia(response, http.newCall(request), range == null, length, "audio/ogg")
   }
 
+  @Test fun diskRequiresAnExplicitFreshnessGrant() {
+    media().use {
+      assertTrue(it.allowsCaching)
+      assertFalse(it.allowsPersistentCache)
+    }
+    for (directive in listOf("no-store", "no-cache", "max-age=0", "no-store, max-age=120"))
+      media(directive = directive).use { assertFalse(it.allowsPersistentCache) }
+    media(directive = "max-age=120").use { assertTrue(it.allowsPersistentCache) }
+  }
+
   private fun MusicRangeWindow.consume(value: MusicMedia, bytes: ByteArray = data) {
     capture(value, bytes.inputStream()).use { input ->
       val scratch = ByteArray(13)

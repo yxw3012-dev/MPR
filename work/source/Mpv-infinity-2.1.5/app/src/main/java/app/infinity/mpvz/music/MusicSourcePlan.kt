@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 package app.infinity.mpvz.music
 
-internal enum class MusicProvider { ACCOUNT, SCRIPT, BILIBILI, MV, CACHE }
+internal enum class MusicProvider { ACCOUNT, SCRIPT, BILIBILI, CACHE }
 
 internal data class MusicRoute(
   val provider: MusicProvider,
@@ -11,6 +11,7 @@ internal data class MusicRoute(
   val fallback: Boolean = false,
   val script: MusicSource? = null,
   val cached: ResolvedMusic? = null,
+  val needsCatalog: Boolean = false,
 ) {
   val platform get() = key.platform
   val source get() = key.source
@@ -45,6 +46,14 @@ internal class MusicUpstreams(private val now: () -> Long = { System.nanoTime() 
   @Synchronized fun related(a: MusicRoute, b: MusicRoute): Boolean =
     a.group == b.group || active(a).let { left -> active(b).any { it in left } }
 
+  @Synchronized fun shared(label: String, others: List<String>): Boolean {
+    val cutoff = now() - 600_000
+    val recent = observations[label]?.filterValues { it > cutoff }?.keys ?: return false
+    return others.any { other ->
+      other != label && observations[other]?.any { (key, time) -> key in recent && time > cutoff } == true
+    }
+  }
+
   @Synchronized fun group(route: MusicRoute): String = active(route).firstOrNull() ?: route.group
   @Synchronized fun clear() { observations.clear() }
 }
@@ -52,6 +61,7 @@ internal class MusicUpstreams(private val now: () -> Long = { System.nanoTime() 
 internal class MusicSourcePlan(
   private val health: MusicResolutionHealth,
   private val upstreams: MusicUpstreams,
+  private val allowBili: Boolean = false,
 ) {
   fun routes(
     song: OnlineSong,
@@ -77,11 +87,11 @@ internal class MusicSourcePlan(
       val stats = evidence.getOrPut(platform to id) { health.snapshot(platform, MusicRedaction.source(id, revision)) }
       val adjustment = stats.adjustment()
       routes += MusicRoute(type, key, base + adjustment,
-        "$reason base=$base health=$adjustment plays=${stats.play.successes}/${stats.play.attempts}", fallback, script)
+        "$reason base=$base health=$adjustment plays=${stats.play.successes}/${stats.play.attempts}", fallback, script, needsCatalog = type == MusicProvider.SCRIPT && platform != song.platform)
     }
 
     when {
-      song.kind == "mv" -> add(MusicProvider.MV, song.platform, "mv.${song.platform}", "mv", 100, "explicit-mv")
+      !MusicTrackScope.playable(song) || song.platform == "bili" && !allowBili -> return emptyList()
       song.platform == "bili" -> add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 100, "explicit-video")
       else -> {
         if (locked.isEmpty() && song.platform in setOf("tx", "wy")) {
@@ -107,7 +117,8 @@ internal class MusicSourcePlan(
           for ((index, script) in scripts.withIndex()) {
             val supported = musicResolutionQualities(options, script.platforms[platform].orEmpty())
             for ((step, quality) in supported.withIndex()) {
-              if (!seen.add(Triple(platform, script.digest.ifBlank { script.id }, quality))) continue
+              val mapped = if (script.musicFree && quality in setOf("hires", "flac24bit")) "super" else quality
+              if (!seen.add(Triple(platform, script.digest.ifBlank { script.id }, mapped))) continue
               val priority = when {
                 alternate -> 76
                 step > 0 -> 81
@@ -125,13 +136,7 @@ internal class MusicSourcePlan(
           }
         }
         if (playback && options.autoSwitch && locked.isEmpty()) {
-          val linked = song.platform == "tx" && (song.raw["vid"] as? kotlinx.serialization.json.JsonPrimitive)
-            ?.content?.matches(Regex("[A-Za-z0-9]+")) == true
-          if (linked) add(MusicProvider.MV, "tx", "mv.tx", "mv", 79, "linked-video", fallback = true)
-          if (cross) add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 74, "independent-video", fallback = true)
-          if (song.platform == "wy" || cross) {
-            add(MusicProvider.MV, "wy", "mv.wy", "mv", 72, "verified-video", fallback = true)
-          }
+          if (cross && allowBili) add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 74, "independent-video", fallback = true)
         }
       }
     }
@@ -148,7 +153,6 @@ internal class MusicSourcePlan(
     val slots = options.attempts.coerceIn(1, 5)
     val video = ordered.indexOfFirst { it.provider == MusicProvider.BILIBILI && it.priority >= 65 }
     if (slots >= 2 && video >= slots && ordered.take(slots - 1).none { upstreams.related(it, ordered[video]) } &&
-        ordered.take(slots).none { it.provider == MusicProvider.MV && !upstreams.related(it, first) } &&
         (slots > 2 || upstreams.related(first, ordered[1]))) {
       val route = ordered.removeAt(video)
       ordered.add(slots - 1, route.copy(reason = "independent-reserve ${route.reason}"))

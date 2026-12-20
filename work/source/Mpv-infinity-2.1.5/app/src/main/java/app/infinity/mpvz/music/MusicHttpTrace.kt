@@ -76,7 +76,7 @@ internal class MusicHttpTrace(private val trace: MusicPlaybackTrace?) : EventLis
   override fun responseHeadersEnd(call: Call, response: Response) {
     val duration = if (headers != 0L) System.nanoTime() - headers else null
     trace?.record(MusicPlaybackStage.HTTP_HEADERS,
-      if (response.code >= 400) MusicPlaybackOutcome.ERROR else MusicPlaybackOutcome.OK, duration, status = response.code)
+      if (response.code !in 200..299) MusicPlaybackOutcome.ERROR else MusicPlaybackOutcome.OK, duration, status = response.code)
     headers = 0
   }
   override fun callFailed(call: Call, ioe: IOException) {

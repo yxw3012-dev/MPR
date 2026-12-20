@@ -130,7 +130,7 @@ internal class OriginalMetadata(
             put("meta",buildJsonObject {
                 put("songId",id.toLong());put("picUrl",cover);put("albumName",albumName)
                 album?.get("id")?.let {put("albumId",it)}
-                song["fee"]?.let {put("fee",it)};song["mv"]?.let{put("mv",it)}
+                song["fee"]?.let {put("fee",it)}
                 song["originCoverType"]?.let {put("originCoverType",it)}
                 put("qualitys",types);put("_qualitys",sizes)
             })
@@ -226,7 +226,6 @@ internal class OriginalMetadata(
             put("source","tx");put("songmid",id);if(sid!=null)put("songId",sid)
             put("singer",artist);put("name",effective);put("albumName",albumName);put("albumId",albumMid)
             put("albumMid",albumMid);put("strMediaMid",media);put("interval",interval(seconds));put("img",cover)
-            put("vid",str(obj(s,"mv"),"vid"))
             val sizes=buildJsonObject {
                 for((key,quality) in listOf("size_128mp3" to "128k","size_320mp3" to "320k","size_flac" to "flac","size_hires" to "hires")) {
                     val size=str(file,key).toLongOrNull() ?: continue

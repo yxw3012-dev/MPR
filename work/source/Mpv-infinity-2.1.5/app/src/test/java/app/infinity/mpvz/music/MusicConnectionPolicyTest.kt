@@ -64,7 +64,7 @@ class MusicConnectionPolicyTest {
 
   @Test fun brokenConnectionsContinueWithinTheRouteBudget() = runBlocking {
     val song = OnlineSong("wy", "id", "song")
-    val routes = listOf("account.wy", "bilibili", "mv.wy").map {
+    val routes = listOf("account.wy", "bilibili", "fixture-script").map {
       MusicRoute(MusicProvider.SCRIPT, MusicResolutionRoute("wy", it, "1", "320k"), 100, "case")
     }
     for (status in listOf(302, 403, 404, 410, 429, 500, 502, 503, 504)) {
@@ -88,7 +88,7 @@ class MusicConnectionPolicyTest {
     }
     val options = MusicOptions(lockedSource = "a")
     val snapshot = MusicResolutionSnapshot(1, options, sources, 1)
-    val plan = MusicSourcePlan(MusicResolutionHealth(), MusicUpstreams())
+    val plan = MusicSourcePlan(MusicResolutionHealth(), MusicUpstreams(), allowBili = true)
     val song = OnlineSong("wy", "1", "song")
     val routes = plan.routes(song, snapshot, setOf("wy"), true, null)
     assertEquals(listOf("a", "a"), routes.map { it.source })

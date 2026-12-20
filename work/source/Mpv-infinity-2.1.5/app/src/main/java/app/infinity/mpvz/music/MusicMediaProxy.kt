@@ -49,6 +49,9 @@ internal class MusicMediaProxy(private val backend: MusicProxyBackend) : NanoHTT
     return "http://127.0.0.1:$listeningPort/$secret/$route/$song"
   }
 
+  // The loopback protocol serves identity bytes. NanoHTTPD otherwise writes gzip framing even for HEAD.
+  override fun useGzipWhenAccepted(response: Response) = false
+
   override fun serve(session: IHTTPSession): Response {
     val head = session.method == Method.HEAD
     if (!head && session.method != Method.GET) return plain(Response.Status.METHOD_NOT_ALLOWED)
@@ -168,7 +171,9 @@ internal class MusicMediaProxy(private val backend: MusicProxyBackend) : NanoHTT
           backend.failed(e)
         }
       }
-      return plain(status)
+      return plain(status).apply {
+        (e as? MusicResolutionException)?.unsatisfiedSize?.let { addHeader("Content-Range", "bytes */$it") }
+      }
     } finally {
       pending?.close()
     }
@@ -186,17 +191,19 @@ internal class MusicMediaProxy(private val backend: MusicProxyBackend) : NanoHTT
       val edl = MusicAlternativeMatch.edl(raw, value.clipStartSeconds, value.clipEndSeconds)
       return newFixedLengthResponse(Response.Status.OK, "text/x-edl", edl).noStore()
     }
+    var interrupted = false
     val stream = if (request.head) {
       remote.close()
       ByteArrayInputStream(ByteArray(0))
     } else {
       val release = ticket?.let { requests.stream(it, remote.call::cancel) } ?: {}
       val incoming = remote.stream(source.trace, release) {
+        interrupted = true
         if (ticket != null) requests.ifCurrent(ticket) { ticket.failed(MusicFailureKind.STREAM_INTERRUPTED, MusicLayer.UPSTREAM) }
       }
       try {
         val lifetime = remote.lifetime.limitedBy(value.expiresAtMillis)
-        val windowed = ticket?.window?.capture(remote, incoming, allowFull = source.admission == null,
+        val windowed = ticket?.window?.takeUnless { value.noStore }?.capture(remote, incoming, allowFull = source.admission == null,
           lifetime = lifetime) ?: incoming
         val cache = backend.audioCache
         if (cache != null && remote.whole && ticket?.source == null && source.admission != null &&
@@ -208,8 +215,16 @@ internal class MusicMediaProxy(private val backend: MusicProxyBackend) : NanoHTT
       }
     }
     val status = if (remote.response.code == 206) Response.Status.PARTIAL_CONTENT else Response.Status.OK
-    val response = if (remote.length >= 0) newFixedLengthResponse(status, remote.mime, stream, remote.length)
-      else newChunkedResponse(status, remote.mime, stream)
+    // NanoHTTPD swallows read exceptions after writing the status. Close only the damaged
+    // downstream socket so a truncated response cannot wait for another request or timeout.
+    val response = object : Response(status, remote.mime, stream, remote.length) {
+      override fun send(outputStream: java.io.OutputStream) {
+        try { super.send(outputStream) } finally {
+          if (interrupted) runCatching { outputStream.close() }
+          runCatching { stream.close() }
+        }
+      }
+    }
     for (name in listOf("Content-Range", "Accept-Ranges", "Last-Modified", "ETag")) {
       remote.response.header(name)?.let { response.addHeader(name, it) }
     }

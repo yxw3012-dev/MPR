@@ -15,6 +15,32 @@ class MusicPlaybackMonitorTest {
     return monitor.sample(MusicPlayerSample(pos, paused, cache, seeking, codec, output, 44100, 192000))
   }
 
+  @Test fun queueConstructionAndFailedLoadShareOneDeadline() {
+    val requests = MusicPlaybackRequests { now }
+    val run = MusicPlaybackRun(trace)
+    now += 3_000
+    val ticket = requests.select("lxmusic://wy/1", run = run)
+    assertEquals(MUSIC_STARTUP_MS - 3_000, requests.startupRemaining(ticket))
+    now += 4_000
+    val retry = requests.select(ticket.identity, run = run)
+    assertEquals(MUSIC_STARTUP_MS - 7_000, requests.startupRemaining(retry))
+    now += MUSIC_STARTUP_MS
+    assertThrows(MusicResolutionException::class.java) { requests.startupRemaining(retry) }
+  }
+
+  @Test fun staleOutputCannotStartOrProveContinuousPlayback() {
+    monitor.loaded(180.0)
+    sample(0.0)
+    assertEquals(MusicPlaybackDecision.Wait, sample(.2, 3000, codec = null, output = null))
+    assertEquals(MusicPlaybackDecision.Started, sample(.4))
+    repeat(6) { sample(1.4 + it, 1000) }
+    sample(6.4, paused = true)
+    repeat(6) { sample(7.4 + it, 1000) }
+    assertFalse(trace.report(MusicResult.PLAYING).stable)
+    repeat(6) { sample(13.4 + it, 1000) }
+    assertTrue(trace.report(MusicResult.PLAYING).stable)
+  }
+
   @Test fun anEarlyTransportBreakSurvivesBufferedProgressButNotALoadReplacement() {
     val requests = MusicPlaybackRequests { now }
     val ticket = requests.select("lxmusic://tx/test", run = MusicPlaybackRun(trace))

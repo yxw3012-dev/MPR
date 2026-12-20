@@ -69,6 +69,7 @@ private data class DiagnosticList(
   val reports: List<MusicDiagnosticReport>,
   val health: List<MusicHealthSnapshot>,
   val dropped: Int,
+  val merged: Int,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,7 +95,7 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
       val repo = withContext(Dispatchers.IO) { OnlineMusic.get(context) }
       repo.diagnostics.changes.collectLatest {
         data = withContext(Dispatchers.IO) {
-          DiagnosticList(repo.diagnostics.read(), repo.resolutionHealth.snapshots(), repo.diagnostics.dropped.get())
+          DiagnosticList(repo.diagnostics.read(), repo.resolutionHealth.snapshots(), repo.diagnostics.dropped.get(), repo.diagnostics.merged.get())
         }
       }
     } catch (e: CancellationException) { throw e }
@@ -217,7 +218,7 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
         }
         val dropped = data?.dropped ?: 0
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text("${rows.size} 份报告 · 最多保留 7 天" + (if (dropped > 0) " · 未写入 $dropped 份快照" else ""),
+          Text("${rows.size} 份报告 · 最多保留 7 天 · 合并 ${data?.merged ?: 0} 份快照" + (if (dropped > 0) " · 未写入 $dropped 份快照" else ""),
             Modifier.weight(1f).padding(end = 4.dp), style = MaterialTheme.typography.labelMedium)
           TextButton(onClick = ::copyAll, enabled = !copyingAll && !data?.reports.isNullOrEmpty()) {
             Icon(Icons.RoundedFilled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -251,7 +252,7 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
     AlertDialog(
       onDismissRequest = { bulkCopyPrompt = "" },
       title = { Text("导出全部报告") },
-      text = { Text("$bulkCopyPrompt\n包含曲名、搜索词和已脱敏的故障详情，不受列表筛选影响。") },
+      text = { Text("$bulkCopyPrompt\n会隐藏曲名、艺人、搜索词和自由文本。复制范围不受筛选影响。") },
       confirmButton = { TextButton(onClick = {
         bulkCopyPrompt = ""
         pendingExport = ALL_REPORTS_EXPORT
@@ -302,6 +303,22 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         ReportTitle(report)
         Text(report.summary())
+        if (report.schema >= 2) {
+          val stages = mapOf(
+            MusicPlaybackStage.SEARCH to "检索", MusicPlaybackStage.MATCH to "匹配",
+            MusicPlaybackStage.RESOLVE to "取址", MusicPlaybackStage.HTTP_HEADERS to "响应头",
+            MusicPlaybackStage.PREFIX to "媒体前缀", MusicPlaybackStage.MPV_LOADED to "加载",
+            MusicPlaybackStage.PLAYBACK to "开始播放", MusicPlaybackStage.STABLE to "稳定播放",
+          )
+          val passed = report.stages.entries.lastOrNull { it.value in setOf(MusicPlaybackOutcome.OK,
+            MusicPlaybackOutcome.REUSED, MusicPlaybackOutcome.CACHE_HIT, MusicPlaybackOutcome.LOCAL_HIT) }
+          val last = passed?.let { stages[it.key] }
+          Text("最后通过阶段 ${last ?: "尚未确认"} · 构建 ${report.buildSha} · 版本 ${report.versionCode}",
+            style = MaterialTheme.typography.bodySmall)
+          if (report.result == MusicResult.FAILED) {
+            Text("请检查账号授权和音源状态，再重试当前歌曲。", style = MaterialTheme.typography.bodySmall)
+          }
+        }
         report.media?.let { info ->
           val format = listOf(info.container, info.codec, info.output).filter { it.isNotBlank() }
           Text((format + listOfNotNull(info.sampleRateHz?.let { "$it Hz" },
@@ -313,7 +330,7 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
             if (report.played) "已确认播放" else "未确认播放", style = MaterialTheme.typography.bodySmall)
         }
         SelectionContainer { Text(report.traceId, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium) }
-        Text("导出和复制会包含曲名、搜索词和已脱敏的故障详情。", style = MaterialTheme.typography.bodySmall,
+        Text("复制和导出时隐藏曲名、艺人、搜索词和自由文本，每次重新分配关联编号。", style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
     }
@@ -336,6 +353,7 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
         add("+${event.atMs} ms")
         if (event.operation > 0) add("#${event.operation}")
         if (event.http > 0) add("HTTP №${event.http}")
+        event.error?.causeId?.let { add("原因 #$it") }
         add(event.stage.name)
         add(event.outcome.name)
         if (event.repeats > 1) add("×${event.repeats}")
@@ -344,9 +362,15 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
         color = if (event.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
       val details = listOfNotNull(event.source, event.durationMs?.let { "$it ms" }, event.status?.let { "HTTP $it" },
         event.code?.let { "业务码 $it" }, event.count?.let { "$it 条" }, event.score?.let { "评分 $it" },
+        event.cooldownKind?.let { "冷却原因 ${it.label}" }, event.cooldownMs?.let { "剩余 $it ms" },
         event.detail, event.error?.let { "${it.layer} / ${it.kind.label} · ${it.message}" })
         .filter { it.isNotBlank() }.joinToString(" · ")
       if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodySmall)
+      event.error?.safeDiagnosticSummary()?.let { safe ->
+        val origin = (listOf(safe.type) + safe.stack).filter { it.isNotBlank() }
+        if (origin.isNotEmpty()) Text(origin.joinToString(" · "), fontFamily = FontFamily.Monospace,
+          style = MaterialTheme.typography.bodySmall)
+      }
       event.relatedTraceId?.let { linked ->
         SelectionContainer { Text("关联追踪 $linked", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall) }
       }

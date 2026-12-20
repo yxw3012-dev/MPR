@@ -133,6 +133,11 @@ internal class MusicPlayerBridge(
   }
 
   private fun tick() {
+    if (!monitor.confirmed && !desiredPaused() &&
+        System.nanoTime() / 1_000_000 >= (run.deadline ?: Long.MAX_VALUE)) {
+      interrupt(ticket.failure ?: MusicFailureKind.TIMEOUT, "startup-deadline")
+      return
+    }
     val loaded = monitor.loaded
     if (ended) {
       // A repeat or user seek can resume the same MPV file.
@@ -152,9 +157,9 @@ internal class MusicPlayerBridge(
         paused = desiredPaused() || (monitor.confirmed && MPVLib.getPropertyBoolean("pause") == true),
         buffering = MPVLib.getPropertyBoolean("paused-for-cache") == true,
         seeking = MPVLib.getPropertyBoolean("seeking") == true,
-        codec = if (inspect) MPVLib.getPropertyString("audio-codec-name") else null,
-        output = if (inspect) MPVLib.getPropertyString("current-ao") else null,
-        sampleRate = if (inspect) MPVLib.getPropertyInt("audio-out-params/samplerate") else null,
+        codec = MPVLib.getPropertyString("audio-codec-name"),
+        output = MPVLib.getPropertyString("current-ao"),
+        sampleRate = MPVLib.getPropertyInt("audio-out-params/samplerate"),
         bitrate = if (inspect || pendingBitrate) MPVLib.getPropertyInt("audio-bitrate") else null,
         duration = if (inspect) MPVLib.getPropertyDouble("duration") else null,
         format = if (inspect) MPVLib.getPropertyString("file-format") else null,

@@ -58,7 +58,8 @@ class OnlineMusicRepository(val context: Context) {
   private val mutableConfiguration=MutableStateFlow(MusicSourceConfigurationState(prefs.getLong("source_configuration_revision",0),options.value,sources.value))
   val sourceConfiguration:StateFlow<MusicSourceConfigurationState> = mutableConfiguration.asStateFlow()
   val audioCache=MusicAudioCache(File(context.cacheDir,"music_audio")){options.value.audioCacheMb.coerceIn(0,1024)*1024L*1024}
-  val songs=MutableStateFlow(read<List<OnlineSong>>("songs") ?: emptyList())
+  val songs=MutableStateFlow((read<List<OnlineSong>>("songs_v2") ?: read<List<OnlineSong>>("songs").orEmpty())
+    .filter(MusicTrackScope::playable))
   val playbackQualities=MutableStateFlow<Map<String,String>>(emptyMap())
   val status=MutableStateFlow("")
   val history=MutableStateFlow(read<List<String>>("searches") ?: emptyList())
@@ -117,13 +118,13 @@ class OnlineMusicRepository(val context: Context) {
   }
   private fun persistSongCatalog() {
     val current = songs.value
-    if (current != persistedSongs) { save("songs", current); persistedSongs = current }
+    if (current != persistedSongs) { save("songs_v2", current); persistedSongs = current }
   }
   /** Register metadata before handing URIs to the player; disk encryption is not on the tap path. */
   fun stagePlaybackSongs(items: List<OnlineSong>) {
     songs.update { existing ->
       val byKey = existing.associateByTo(LinkedHashMap()) { it.key }
-      items.forEach { byKey[it.key] = it }
+      items.filter(MusicTrackScope::playable).forEach { byKey[it.key] = it }
       val merged = byKey.values.toList()
       if (merged == existing) existing else merged
     }

@@ -19,13 +19,14 @@ class MusicGateway private constructor(context: Context) {
 
   internal fun startPlayback(identity: String, run: MusicPlaybackRun, manualRetry: Boolean = false): String {
     val ticket = repo.playbackRequests.select(identity, manualRetry, run)
+    run.trace.ticket(ticket.id)
     repo.find(identity)?.let { song ->
       run.trace.identify(song)
       repo.searchTrace(song)?.let { run.trace.record(MusicPlaybackStage.SEARCH, MusicPlaybackOutcome.REUSED, relatedTraceId = it) }
     }
     run.trace.record(MusicPlaybackStage.REQUEST, MusicPlaybackOutcome.START,
       detail = "ticket=${ticket.id} recovery=${run.retry} manual=$manualRetry")
-    repo.playbackRequests.remaining(ticket, MUSIC_STARTUP_MS)
+    repo.playbackRequests.startupRemaining(ticket)
     return proxy.url(identity, ticket)
   }
 
@@ -105,8 +106,9 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
             val value = selection.resolved
             val scope = snapshot.audioCacheScope
             val cache = if (!request.head && ticket != null && scope != null && selection.media.whole &&
-              selection.media.allowsCaching && repo.audioCache.accepts(selection.media.length) &&
-              request.song.kind != "mv" && scope.allowsCapture(request.song, value))
+              selection.media.allowsPersistentCache &&
+              repo.audioCache.accepts(selection.media.length) &&
+              request.song.kind == "song" && scope.allowsCapture(request.song, value))
               scope.fileKey(ticket.identity) else null
             val source = MusicPlayingSource(
               selection.trace ?: request.trace, value, selection.route.fallback, revision = snapshot.revision,
@@ -131,7 +133,8 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
   }
 
   override fun current(source: MusicPlayingSource): Boolean =
-    source.resolved != null && repo.resolutionSnapshot().revision == source.revision
+    source.resolved != null && source.resolved.expiresAtMillis?.let { it <= System.currentTimeMillis() + 1000 } != true &&
+      repo.resolutionSnapshot().revision == source.revision
 
   override fun selected(request: MusicProxyRequest, source: MusicPlayingSource) {
     val ticket = request.ticket ?: return

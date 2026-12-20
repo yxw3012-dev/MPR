@@ -16,7 +16,9 @@ internal data class MusicAudioCacheScope(
   }
   // A downgraded result or a cross-platform match must not masquerade as the requested recording/quality.
   fun allowsCapture(song:OnlineSong,resolved:ResolvedMusic):Boolean =
-    !locked&&accountEpoch.isNotBlank()&&resolved.quality==quality&&resolved.song.key==song.key&&
+    !locked && accountEpoch.isNotBlank() && !resolved.noStore &&
+      resolved.headers.keys.all { it.equals("Referer", ignoreCase = true) } &&
+      resolved.quality == quality && resolved.song.key == song.key &&
       resolved.source!="bilibili"&&!resolved.source.startsWith("mv.")&&resolved.clipStartSeconds==null&&resolved.clipEndSeconds==null
 }
 

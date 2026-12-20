@@ -40,6 +40,7 @@ internal object MusicGrantPolicy {
       "kg" -> "kugou.com"
       else -> return false
     }
+    if (platform == "tx" && address.host !in setOf("u.y.qq.com", "c.y.qq.com", "y.qq.com")) return false
     return address.isHttps && address.port == 443 && address.username.isEmpty() && address.password.isEmpty() &&
       (address.host == suffix || address.host.endsWith(".$suffix"))
   }

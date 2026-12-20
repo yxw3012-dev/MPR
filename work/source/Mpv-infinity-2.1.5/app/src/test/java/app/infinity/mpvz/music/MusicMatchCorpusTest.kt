@@ -6,6 +6,20 @@ import org.junit.Test
 
 /** Labeled, deliberately difficult pairs. This is a regression corpus, not a sample of listener traffic. */
 class MusicMatchCorpusTest {
+  @Test fun unsafeSubstitutionsRemainBlocked() {
+    val source = OnlineSong("wy", "1", "晨光", "甲、乙", duration = 180)
+    val row = source.copy(platform = "tx")
+    assertEquals(false, MusicRecordingMatch.plugin(source, row.copy(artist = "甲"), true).accepted)
+    assertEquals(false, MusicRecordingMatch.recording(source.copy(duration = 0), row).accepted)
+    assertEquals(null, MusicRecordingMatch.best(source, listOf(row, row.copy(id = "2")), null))
+    for ((a, b) in listOf("加速" to "慢速", "DJ" to "Remix", "伴奏" to "纯音乐", "日语版" to "国语版")) {
+      val label = "甲、乙《晨光》 $b"
+      assertEquals(false, MusicRecordingMatch.video(source.copy(title = "晨光 $a"), label, label, 180.0).accepted)
+    }
+    assertEquals(false, MusicRecordingMatch.video(source.copy(duration = 0), "晨光", "甲、乙 晨光", 600.0).accepted)
+    assertEquals(emptyList<Any>(), MusicAlternativeMatch.descriptionSegments("00:75 歌曲\n03:30 片尾", 300.0))
+  }
+
   @Test fun compareIdentitiesAndVersions() {
     val errors = mutableListOf<String>()
     classify { type, name, expected, actual ->

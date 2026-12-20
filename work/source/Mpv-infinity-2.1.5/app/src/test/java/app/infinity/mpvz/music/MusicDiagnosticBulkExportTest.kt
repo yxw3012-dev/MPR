@@ -25,8 +25,8 @@ class MusicDiagnosticBulkExportTest {
     val complete = store.copyAll() as MusicDiagnosticClipboard.Complete
     val decoded = Json.decodeFromString<List<MusicDiagnosticReport>>(complete.text)
     assertEquals(3, complete.count)
-    assertEquals(listOf("较新歌曲", "另一首歌", "较早歌曲"), decoded.map { it.title })
-    assertEquals(retained, decoded)
+    assertEquals(listOf(30L, 20L, 10L), decoded.map { it.timeMillis })
+    assertTrue(decoded.all { it.title.isEmpty() && it.artist.isEmpty() })
     decoded.forEach {
       assertEquals(302, it.events.last().status)
       assertEquals(MusicPlaybackStage.SEARCH, it.attempts.single().stage)
@@ -54,7 +54,12 @@ class MusicDiagnosticBulkExportTest {
           relatedTraceId = address,
           error = event.error?.copy(
             message = "原故障 $address",
-            stack = listOf("BilibiliMusicApi.search:78", address, "Authorization: Bearer $marker"),
+            type = "Cookie: $marker",
+            stack = listOf(
+              "BilibiliMusicApi.search:78", address, "Authorization: Bearer $marker",
+              "MusicMediaProxy.open:/private/$marker", "ArbitraryClass.$marker:123",
+              "MusicMediaProxy.serve:-1",
+            ),
           ),
         )
       },
@@ -64,20 +69,77 @@ class MusicDiagnosticBulkExportTest {
     val clipboard = (store.copyAll() as MusicDiagnosticClipboard.Complete).text
     val file = StringWriter()
     assertEquals(1, store.exportAll { file })
-    assertEquals(clipboard, file.toString())
-    for (text in listOf(clipboard, MusicDiagnosticStore.copy(raw), MusicDiagnosticStore.export(raw))) {
+    assertNotEquals(clipboard, file.toString())
+    for (text in listOf(clipboard, file.toString(), MusicDiagnosticStore.copy(raw), MusicDiagnosticStore.export(raw))) {
       assertFalse(marker in text)
       assertFalse("private.invalid" in text)
       assertFalse("Authorization:" in text)
     }
     val payload = Json.decodeFromString<List<MusicDiagnosticReport>>(clipboard).single()
     val problem = payload.events.last().error!!
-    assertEquals(raw.traceId, payload.traceId)
+    assertNotEquals(raw.traceId, payload.traceId)
     assertEquals(302, payload.events.last().status)
-    assertTrue(problem.message.startsWith("原故障"))
-    assertTrue("搜索保留词" in payload.events.last().detail)
-    assertEquals(listOf("BilibiliMusicApi.search:78"), problem.stack)
+    assertTrue(problem.message.isEmpty())
+    assertTrue(payload.events.last().detail.isEmpty())
+    assertTrue(problem.type.isEmpty())
+    assertEquals(listOf("BilibiliMusicApi.kt:78"), problem.stack)
     assertEquals("aac", payload.media?.codec)
+  }
+
+  @Test fun proxyFaultRetainsCauseAndCodesInAllExportPaths() = runBlocking {
+    val store = MusicDiagnosticStore(folder.newFolder(), this)
+    val trace = MusicPlaybackTrace(store)
+    val marker = "syntheticPrivateValue"
+    val fault = IllegalArgumentException("Cookie=$marker Token=$marker https://private.invalid/$marker").apply {
+      stackTrace = arrayOf(
+        StackTraceElement("app.infinity.mpvz.music.MusicPlaybackResolver\$prepare\$1", "invokeSuspend", "/private/$marker", 122),
+        StackTraceElement("app.infinity.mpvz.music.MusicMediaProxy", "serve", "/private/$marker", 154),
+        StackTraceElement("app.infinity.mpvz.music.MusicPlatformPlayback", "prepare", "/private/$marker", 22),
+      )
+    }
+    trace.error(MusicPlaybackStage.PROXY, IllegalStateException("Bearer $marker", fault),
+      MusicLayer.PROXY, MusicFailureKind.PROXY, detail = "response=503")
+    trace.error(MusicPlaybackStage.PROXY,
+      MusicResolutionException(MusicFailureKind.PERMISSION, "Token=$marker", httpStatus = 403, businessCode = "104003"),
+      MusicLayer.UPSTREAM, MusicFailureKind.PROXY, detail = "response=503")
+    trace.error(MusicPlaybackStage.PROXY, MusicResolutionException(MusicFailureKind.NO_ROUTE, "No route"),
+      MusicLayer.SCHEDULER, MusicFailureKind.PROXY, detail = "response=503")
+    trace.publish(MusicResult.FAILED)
+    store.close()
+
+    val raw = store.read().single()
+    val clipboard = (store.copyAll() as MusicDiagnosticClipboard.Complete).text
+    val writer = StringWriter()
+    assertEquals(1, store.exportAll { writer })
+    val singleReports = listOf(MusicDiagnosticStore.copy(raw), MusicDiagnosticStore.export(raw))
+    val bulkReports = listOf(clipboard, writer.toString())
+    for (text in singleReports + bulkReports) {
+      for (privateValue in listOf(marker, "private.invalid", "/private/", "Bearer ", "Cookie=", "Token=")) {
+        assertFalse(privateValue in text)
+      }
+    }
+    val copies = singleReports.map { Json.decodeFromString<MusicDiagnosticReport>(it) } +
+      bulkReports.map { Json.decodeFromString<List<MusicDiagnosticReport>>(it).single() }
+    for (copy in copies) {
+      assertEquals(0, copy.httpRequests)
+      assertEquals(3, copy.events.size)
+      val (local, permission, noRoute) = copy.events
+      assertEquals(MusicLayer.PROXY, local.error?.layer)
+      assertEquals(MusicFailureKind.PROXY, local.error?.kind)
+      assertEquals("IllegalArgumentException", local.error?.type)
+      assertEquals(listOf("MusicPlaybackResolver.kt:122", "MusicMediaProxy.kt:154"), local.error?.stack)
+      assertEquals("response=503", local.detail)
+      assertNull(local.status)
+      assertEquals(MusicLayer.UPSTREAM, permission.error?.layer)
+      assertEquals(MusicFailureKind.PERMISSION, permission.error?.kind)
+      assertEquals(403, permission.status)
+      assertEquals("104003", permission.code)
+      assertEquals("response=503", permission.detail)
+      assertEquals(MusicLayer.SCHEDULER, noRoute.error?.layer)
+      assertEquals(MusicFailureKind.NO_ROUTE, noRoute.error?.kind)
+      assertEquals("response=503", noRoute.detail)
+      assertTrue(copy.events.all { it.error?.message == "" })
+    }
   }
 
   @Test fun emptyStoreNeitherCopiesNorOpensOutput() = runBlocking {
@@ -95,12 +157,12 @@ class MusicDiagnosticBulkExportTest {
 
     val full = store.copyAll() as MusicDiagnosticClipboard.Complete
     val bytes = full.text.toByteArray(Charsets.UTF_8).size
-    assertTrue(bytes > full.text.length)
-    assertEquals(full, store.copyAll(bytes))
+    assertTrue(bytes >= full.text.length)
+    assertTrue(store.copyAll(bytes) is MusicDiagnosticClipboard.Complete)
     assertEquals(MusicDiagnosticClipboard.TooLarge, store.copyAll(bytes - 1))
     val writer = StringWriter()
     assertEquals(2, store.exportAll { writer })
-    assertEquals(full.text, writer.toString())
+    assertEquals(bytes, writer.toString().toByteArray().size)
   }
 
   @Test fun defaultClipboardCapStillAllowsOneCompleteFileExport() = runBlocking {
@@ -108,8 +170,8 @@ class MusicDiagnosticBulkExportTest {
     for (i in 1..2) {
       val snapshot = report("长报告 $i", i.toLong())
       val event = snapshot.events.first()
-      store.submit(snapshot.copy(events = List(120) { offset ->
-        event.copy(atMs = offset.toLong(), operation = 0, detail = "步骤 $offset：" + "样".repeat(170))
+      store.submit(snapshot.copy(events = List(320) { offset ->
+        event.copy(atMs = offset.toLong(), operation = 0, durationMs = 234, http = offset + 1, status = 502, count = 123, score = 99, code = "104003", detail = "步骤 $offset：" + "样".repeat(170))
       }))
     }
     store.close()
@@ -119,14 +181,30 @@ class MusicDiagnosticBulkExportTest {
     assertEquals(2, store.exportAll { writer })
     assertTrue(writer.toString().toByteArray(Charsets.UTF_8).size > 96 * 1024)
     val decoded = Json.decodeFromString<List<MusicDiagnosticReport>>(writer.toString())
-    assertEquals(listOf("长报告 2", "长报告 1"), decoded.map { it.title })
-    assertTrue(decoded.all { it.events.size == 120 })
+    assertEquals(listOf(2L, 1L), decoded.map { it.timeMillis })
+    assertTrue(decoded.all { it.events.size == 320 })
   }
 
   @Test fun existingDetailCopyAndExportRemainAFullSingleReport() {
     val detail = report("一条完整记录", 20L)
-    assertEquals(detail, Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.copy(detail)))
-    assertEquals(detail, Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.export(detail)))
+    assertEquals(detail.safeForDiagnosticExport().let { it.copy(traceId = "") }, Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.copy(detail)).copy(traceId = ""))
+    assertEquals(detail.safeForDiagnosticExport().let { it.copy(traceId = "") }, Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.export(detail)).copy(traceId = ""))
+  }
+
+  @Test fun mixedSchemasKeepLocalTitlesAndRenewRelatedIdsPerExport() = runBlocking {
+    val store = MusicDiagnosticStore(folder.newFolder(), this)
+    val first = report("privateTitle", 20L).copy(schema = 1)
+    val second = report("privateQuery", 10L)
+    store.submit(first)
+    store.submit(second.copy(events = second.events.map { it.copy(relatedTraceId = first.traceId) }))
+    store.close()
+    assertEquals(setOf(1, 2), store.read().map { it.schema }.toSet())
+    assertTrue(store.read().any { it.matches("privateTitle", "", null, 0) })
+    val text = (store.copyAll() as MusicDiagnosticClipboard.Complete).text
+    assertFalse("private" in text || first.traceId in text || first.song in text)
+    val rows = Json.decodeFromString<List<MusicDiagnosticReport>>(text)
+    assertEquals(rows.first().traceId, rows.last().events.first().relatedTraceId)
+    assertNotEquals(text, (store.copyAll() as MusicDiagnosticClipboard.Complete).text)
   }
 
   private fun report(title: String, time: Long): MusicDiagnosticReport =

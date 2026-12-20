@@ -1,10 +1,29 @@
 package app.infinity.mpvz.integration
 
+import app.infinity.mpvz.music.MusicIdentity
+import app.infinity.mpvz.music.MusicTrackScope
 import com.mediaspace.prototype.LocalAudioSnapshot
 import com.mediaspace.prototype.LocalAudioTimeline
 import com.mediaspace.prototype.LocalAudioTrack
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** Project the legacy snapshot without editing the original preferences or downloaded files. */
+internal fun restoreAudioQueue(
+  saved: LocalAudioSnapshot, timeline: LocalAudioTimeline,
+): Pair<LocalAudioSnapshot, LocalAudioTimeline> {
+  val tracks = saved.tracks.filter { MusicTrackScope.validTrack(it.id, it.uri) }.map { track ->
+    MusicIdentity.stable(track.uri)?.let { track.copy(uri = it) } ?: track
+  }
+  val valid = tracks.mapTo(hashSetOf()) { it.id }
+  val queue = saved.queue.filter(valid::contains)
+  val reset = saved.currentId != null && saved.currentId !in valid
+  val current = if (reset) queue.firstOrNull() else saved.currentId
+  return saved.copy(
+    tracks = tracks, queue = queue, currentId = current, playing = false,
+    imports = saved.imports.filter(valid::contains), history = saved.history.filter(valid::contains),
+  ) to if (reset) LocalAudioTimeline() else timeline
+}
 
 /** Confined to the persistence consumer. Position ticks reuse the unchanged catalog JSON. */
 internal class LocalAudioSnapshotCodec {

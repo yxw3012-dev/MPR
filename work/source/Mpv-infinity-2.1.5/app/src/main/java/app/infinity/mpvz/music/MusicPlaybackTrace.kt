@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 package app.infinity.mpvz.music
 
+import app.infinity.mpvz.BuildConfig
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -10,7 +11,7 @@ enum class MusicPlaybackStage {
   REQUEST, QUEUE, ROUTE, RESOLVE_QUEUE, RESOLVE, ACCOUNT, SOURCE, SEARCH, MATCH, DETAIL, AUDIO,
   JS_QUEUE, JS_RUN, JS_PREPARE, JS_RESULT, HTTP_DNS, HTTP_CONNECT, HTTP_TLS, HTTP_HEADERS, HTTP_BODY,
   CACHE, CONNECT, FIRST_BYTE, SELECT, PROXY, STREAM, MPV_START, MPV_LOADED, MEDIA3_START, MEDIA3_LOADED, DECODE, AUDIO_OUTPUT,
-  PLAYBACK, BUFFER, INTERRUPT, RETRY, RECOVERY, HANDOFF, SKIP, END,
+  PREFIX, STABLE, PLAYBACK, BUFFER, INTERRUPT, RETRY, RECOVERY, HANDOFF, SKIP, END,
 }
 
 enum class MusicPlaybackOutcome {
@@ -19,6 +20,8 @@ enum class MusicPlaybackOutcome {
 }
 
 @Serializable
+internal enum class MusicTrigger { UNKNOWN, MANUAL, RESUME, QUEUE, FAILURE_SKIP, RETRY }
+
 internal enum class MusicLogLevel { DEBUG, INFO, WARN, ERROR }
 
 @Serializable
@@ -31,6 +34,7 @@ internal data class MusicProblem(
   val message: String,
   val type: String,
   val stack: List<String> = emptyList(),
+  val causeId: Int? = null,
 )
 
 @Serializable
@@ -53,6 +57,8 @@ internal data class MusicEvent(
   val error: MusicProblem? = null,
   val repeats: Int = 1,
   val relatedTraceId: String? = null,
+  val cooldownKind: MusicFailureKind? = null,
+  val cooldownMs: Long? = null,
 )
 
 @Serializable
@@ -85,6 +91,18 @@ internal data class MusicMediaInfo(
 @Serializable
 internal data class MusicDiagnosticReport(
   val schema: Int = 1,
+  val versionCode: Int = 0,
+  val buildSha: String = "",
+  val adapterVersion: Int = 0,
+  val trigger: MusicTrigger = MusicTrigger.UNKNOWN,
+  val parent: String? = null,
+  val chain: String? = null,
+  val intentGeneration: Long = 0,
+  val ticketGeneration: Long = 0,
+  val configuration: Long? = null,
+  val accountPresent: Boolean? = null,
+  val stable: Boolean = false,
+  val stages: Map<MusicPlaybackStage, MusicPlaybackOutcome> = emptyMap(),
   val traceId: String,
   val timeMillis: Long,
   val elapsedMs: Long,
@@ -133,7 +151,15 @@ internal data class MusicDiagnosticReport(
         steps.firstOrNull { it.stage == MusicPlaybackStage.FIRST_BYTE }?.durationMs,
         result.error?.kind, result.status ?: cause?.status, result.code ?: cause?.code)
     }
-    return copy(events = ordered, attempts = summaries, retries = events.filter { it.outcome == MusicPlaybackOutcome.RETRY }.sumOf { it.repeats })
+    val milestones = listOf(MusicPlaybackStage.SEARCH, MusicPlaybackStage.MATCH, MusicPlaybackStage.RESOLVE,
+      MusicPlaybackStage.HTTP_HEADERS, MusicPlaybackStage.PREFIX, MusicPlaybackStage.MPV_LOADED,
+      MusicPlaybackStage.PLAYBACK, MusicPlaybackStage.STABLE)
+    val timeline = milestones.associateWith { stage ->
+      val observations = ordered.filter { it.stage == stage }
+      observations.lastOrNull { it.outcome == MusicPlaybackOutcome.OK }?.outcome
+        ?: observations.lastOrNull()?.outcome ?: MusicPlaybackOutcome.SKIPPED
+    }
+    return copy(stages = timeline, events = ordered, attempts = summaries, retries = events.filter { it.outcome == MusicPlaybackOutcome.RETRY }.sumOf { it.repeats })
   }
 
   fun matches(query: String, filterPlatform: String, failure: MusicFailureKind?, since: Long): Boolean =
@@ -150,8 +176,23 @@ private class MusicTraceState(val sink: MusicReportSink?, val clock: () -> Long)
   val id = UUID.randomUUID().toString()
   val timeMillis = System.currentTimeMillis()
   val started = clock()
+  var trigger = MusicTrigger.UNKNOWN
+  var parent: String? = null
+  var chain: String? = null
+  var intent = 0L
+  var ticket = 0L
+  var revision: Long? = null
+  var account: Boolean? = null
+  var stable = false
   val operations = AtomicInteger()
   val requests = AtomicInteger()
+  // IDs are local to the report. Never retain an exception or its raw message for correlation.
+  private val causes = java.util.WeakHashMap<Throwable, Int>()
+  private var lastCause = 0
+  @Synchronized fun causeId(error: Throwable): Int {
+    val root = generateSequence(error) { it.cause }.take(8).last()
+    return causes.getOrPut(root) { ++lastCause }
+  }
   val events = ArrayList<MusicEvent>()
   // A canceled job may never enter launch. Track the operation from dispatch to completion so
   // the frozen terminal snapshot can close it even if its coroutine has not run yet.
@@ -233,6 +274,28 @@ class MusicPlaybackTrace private constructor(
   internal val expectedSeconds get() = synchronized(state) { state.seconds }
   internal val elapsedMs get() = ((state.clock() - state.started) / 1_000_000).coerceAtLeast(0)
 
+  internal fun intent(trigger: MusicTrigger, generation: Long, previous: MusicPlaybackTrace? = null) {
+    val root = previous?.let { synchronized(it.state) { it.state.chain ?: it.id } }
+    synchronized(state) {
+      state.trigger = trigger
+      state.intent = generation
+      state.parent = previous?.id
+      state.chain = root
+    }
+  }
+  internal fun ticket(id: Long) = synchronized(state) { state.ticket = id }
+  internal fun configuration(revision: Long, account: Boolean) = synchronized(state) {
+    state.revision = revision
+    state.account = account
+  }
+  internal fun stable() = synchronized(state) {
+    if (!state.stable && !state.terminal) {
+      state.stable = true
+      record(MusicPlaybackStage.STABLE, MusicPlaybackOutcome.OK)
+      if (state.startup != null) publish(if (state.recoveries > 0) MusicResult.RECOVERED else MusicResult.PLAYING)
+    }
+  }
+
   internal fun identify(song: OnlineSong) = synchronized(state) {
     state.platform = song.platform.takeIf { it in musicPlatforms }.orEmpty()
     state.title = MusicRedaction.clean(song.title, 120)
@@ -246,7 +309,7 @@ class MusicPlaybackTrace private constructor(
       state.generation = generation
       state.queueIndex = index
       state.queueSize = size
-      // A planned Media3 → MPV change has a new output, even with no failed attempts.
+      // A retry has its own output even if the player reuses the same URL.
       // Keep earlier observations in the event timeline, never in the new renderer's fields.
       state.media = null
       if (recovery) state.recoveries++
@@ -273,28 +336,6 @@ class MusicPlaybackTrace private constructor(
     }
     return child
   }
-  /** Compatibility for the bounded P162 fallback and HTTP callers; no raw network data. */
-  internal val candidateObserver = MusicCandidateObserver { route, outcome, kind ->
-    candidate(route, outcome, kind)
-  }
-
-  internal fun candidate(route: MusicCandidateRoute, outcome: MusicCandidateOutcome, kind: MusicFailureKind? = null) {
-    val stage = if (outcome == MusicCandidateOutcome.SELECTED || outcome == MusicCandidateOutcome.USED)
-      MusicPlaybackStage.SELECT else MusicPlaybackStage.MATCH
-    val result = when (outcome) {
-      MusicCandidateOutcome.START -> MusicPlaybackOutcome.START
-      MusicCandidateOutcome.MISS -> MusicPlaybackOutcome.EMPTY
-      MusicCandidateOutcome.TIMEOUT -> MusicPlaybackOutcome.TIMEOUT
-      MusicCandidateOutcome.ERROR -> MusicPlaybackOutcome.ERROR
-      MusicCandidateOutcome.CANCELLED -> MusicPlaybackOutcome.CANCELLED
-      MusicCandidateOutcome.SKIPPED -> MusicPlaybackOutcome.SKIPPED
-      MusicCandidateOutcome.REJECTED -> MusicPlaybackOutcome.REJECTED
-      MusicCandidateOutcome.HIT, MusicCandidateOutcome.SELECTED, MusicCandidateOutcome.USED -> MusicPlaybackOutcome.OK
-    }
-    val reason = kind?.let { " kind=" + it.name }.orEmpty()
-    record(stage, result, detail = "candidate=" + route.name + " outcome=" + outcome.name + reason)
-  }
-
   internal fun failure(kind: MusicFailureKind) {
     val outcome = when (kind) {
       MusicFailureKind.CANCELLED -> MusicPlaybackOutcome.CANCELLED
@@ -338,6 +379,7 @@ class MusicPlaybackTrace private constructor(
     score: Int? = null,
     problem: MusicProblem? = null,
     relatedTraceId: String? = null,
+    cooldown: Pair<MusicFailureKind, Long>? = null,
   ) {
     val level = when {
       outcome == MusicPlaybackOutcome.ERROR || outcome == MusicPlaybackOutcome.TIMEOUT -> MusicLogLevel.ERROR
@@ -349,6 +391,7 @@ class MusicPlaybackTrace private constructor(
     val event = MusicEvent(elapsedMs, stage, outcome, level, operation, platform, source, quality, http,
       nanos?.let { (it / 1_000_000).coerceAtLeast(0) }, status, code?.takeIf { it.matches(businessCode) },
       count, score, MusicRedaction.clean(detail, 220), problem,
+      cooldownKind = cooldown?.first, cooldownMs = cooldown?.second,
       relatedTraceId = relatedTraceId?.takeIf { it.matches(traceReference) })
     synchronized(state) { state.append(event) }
   }
@@ -363,12 +406,18 @@ class MusicPlaybackTrace private constructor(
       record(stage, MusicPlaybackOutcome.CANCELLED, nanos, detail.ifBlank { error.message.orEmpty() })
       return
     }
-    val typed = generateSequence(error) { it.cause }.take(8).filterIsInstance<MusicResolutionException>().firstOrNull()
+    val causes = generateSequence(error) { it.cause }.take(8).toList()
+    val typed = causes.filterIsInstance<MusicResolutionException>().firstOrNull()
+    val innermostFirst = causes.asReversed()
+    val type = innermostFirst.firstNotNullOfOrNull { diagnosticExceptionType(it.javaClass.simpleName) }
+      ?: error.javaClass.simpleName.take(80)
     val frames = if (kind in setOf(MusicFailureKind.SEARCH_EMPTY, MusicFailureKind.MATCH_REJECTED,
-        MusicFailureKind.NOT_FOUND, MusicFailureKind.PREVIEW)) emptyList() else error.stackTrace.asSequence()
-      .filter { it.className.startsWith("app.infinity.mpvz") || it.className.startsWith("okhttp3.") }
-      .take(4).map { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}".take(100) }.toList()
-    val message = generateSequence(error) { it.cause }.take(3).map { MusicRedaction.clean(it.message, 150) }
+        MusicFailureKind.NOT_FOUND, MusicFailureKind.PREVIEW)) emptyList() else innermostFirst.asSequence()
+      .flatMap { it.stackTrace.asSequence() }
+      .filter { it.className.startsWith("app.infinity.mpvz.") || it.className.startsWith("okhttp3.") }
+      .map { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}".take(100) }
+      .distinct().take(4).toList()
+    val message = causes.take(3).map { MusicRedaction.clean(it.message, 150) }
       .filter { it.isNotBlank() }.distinct().joinToString(" ← ").take(240)
     record(stage, when (kind) {
       MusicFailureKind.TIMEOUT, MusicFailureKind.BUFFER_TIMEOUT -> MusicPlaybackOutcome.TIMEOUT
@@ -376,7 +425,7 @@ class MusicPlaybackTrace private constructor(
       MusicFailureKind.MATCH_REJECTED -> MusicPlaybackOutcome.REJECTED
       else -> MusicPlaybackOutcome.ERROR
     }, nanos, detail, typed?.httpStatus, typed?.businessCode,
-      problem = MusicProblem(layer, kind, message, error.javaClass.simpleName.take(80), frames))
+      problem = MusicProblem(layer, kind, message, type, frames, state.causeId(error)))
   }
 
   internal fun report(result: MusicResult): MusicDiagnosticReport = synchronized(state) {
@@ -384,6 +433,9 @@ class MusicPlaybackTrace private constructor(
       if (state.startup == null) state.startup = elapsedMs
     }
     MusicDiagnosticReport(
+      schema = 2, versionCode = BuildConfig.VERSION_CODE, buildSha = BuildConfig.GIT_SHA, adapterVersion = 2,
+      trigger = state.trigger, parent = state.parent, chain = state.chain, intentGeneration = state.intent,
+      ticketGeneration = state.ticket, configuration = state.revision, accountPresent = state.account, stable = state.stable,
       traceId = state.id, timeMillis = state.timeMillis, elapsedMs = elapsedMs,
       platform = state.platform, title = state.title, artist = state.artist, song = state.song,
       durationSec = state.seconds, queueIndex = state.queueIndex, queueSize = state.queueSize,

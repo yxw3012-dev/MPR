@@ -110,13 +110,14 @@ internal class MusicCatalogSearch(
       trace?.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.CACHE_HIT, detail = MusicRedaction.id(it.key))
       return it
     }
-    val rows = search("${song.title} ${song.artist}", platform, 1, playback, trace).songs
-    if (rows.isEmpty()) throw MusicResolutionException(MusicFailureKind.SEARCH_EMPTY, "未找到跨平台候选")
+    val page = search("${song.title} ${song.artist}", platform, 1, playback, trace)
+    val rows = page.songs
+    val complete = page.warnings.isEmpty() && !page.hasMore && rows.size <= 30
+    if (rows.isEmpty()) throw MusicResolutionException(MusicFailureKind.SEARCH_EMPTY, "未找到跨平台候选", completeCatalogMiss = complete)
     val result = trace.measure(MusicPlaybackStage.MATCH, kind = MusicFailureKind.MATCH_REJECTED) {
       val recording = MusicRecordingMatch.best(song, rows, trace)
       if (recording == null) {
-        health.record(platform, trace?.source ?: "catalog", MusicMetric.MATCH, false)
-        throw MusicResolutionException(MusicFailureKind.MATCH_REJECTED, "没有通过同曲核验的候选")
+        throw MusicResolutionException(MusicFailureKind.MATCH_REJECTED, "没有通过同曲核验的候选", completeCatalogMiss = complete)
       }
       recording
     }

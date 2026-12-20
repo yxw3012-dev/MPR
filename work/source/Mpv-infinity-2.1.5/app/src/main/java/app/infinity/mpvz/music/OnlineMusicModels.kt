@@ -18,7 +18,7 @@ internal fun musicSearchTargets(platform: String, forResolution: Boolean = false
 @Serializable data class OnlineSong(
   val platform: String, val id: String, val title: String, val artist: String = "", val album: String = "",
   val cover: String = "", val duration: Int = 0, val raw: JsonObject = JsonObject(emptyMap()), val kind:String="song",
-) { val key get() = "$platform:${if(kind=="mv")"mv:" else ""}$id"; val identity get() = "lxmusic://$platform/${android.net.Uri.encode(if(kind=="mv")"mv:$id" else id)}" }
+) { val key get() = "$platform:${if(kind=="song")"" else "$kind:"}$id"; val identity get() = "lxmusic://$platform/${android.net.Uri.encode(if(kind=="song")id else "$kind:$id")}" }
 @Serializable data class MusicSource(
   val id: String, val name: String, val version: String, val enabled: Boolean = true,
   val origin: String = "", val updateUrl: String = "", val platforms: Map<String, List<String>> = emptyMap(),
@@ -26,6 +26,7 @@ internal fun musicSearchTargets(platform: String, forResolution: Boolean = false
   val versionedFile: Boolean = false, val versionRevision: Long = 0,
   val confirmedUpdateUrl: String = "", val lastFetchedUrl: String = "",
   val previousVersion: MusicSource? = null,
+  val musicFree: Boolean = false,
 )
 @Serializable data class MusicOptions(
   val quality: String = "320k", val autoSwitch: Boolean = true, val downgrade: Boolean = true,
@@ -34,7 +35,7 @@ internal fun musicSearchTargets(platform: String, forResolution: Boolean = false
 @Serializable data class OnlineCollection(val song: OnlineSong, val favorite: Boolean = false, val lastPlayed: Long = 0)
 data class ResolvedMusic(val song: OnlineSong, val url: String, val source: String, val quality: String, val headers: Map<String,String> = emptyMap(),
   val contextRevision: Long = -1, val sourceDigest: String = "", val expiresAtMillis: Long? = null,
-  val clipStartSeconds:Double?=null,val clipEndSeconds:Double?=null)
+  val clipStartSeconds:Double?=null,val clipEndSeconds:Double?=null, val noStore:Boolean=false)
 data class MusicPage(val songs: List<OnlineSong>, val hasMore: Boolean, val warnings: List<String> = emptyList()) {
   val incompleteWithoutResults: Boolean get() = songs.isEmpty() && warnings.isNotEmpty()
   val searchWarning: String? get() = warnings.takeIf { it.isNotEmpty() }?.joinToString("；", prefix="部分平台暂不可用：")

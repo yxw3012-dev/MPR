@@ -70,7 +70,7 @@ internal class MusicResolutionState(
     val key = key(song, snapshot, playback)
     links.remove(key)
     // A validated stream can outlive the right to reopen its signed URL.
-    if (stamped.expiresAtMillis?.let { it <= wallTime() + 15_000 } == true) return stamped
+    if (stamped.noStore || stamped.expiresAtMillis == null || stamped.expiresAtMillis <= wallTime() + 15_000) return stamped
     if (links.size >= 64) links.remove(links.keys.first())
     links[key] = Entry(now(), stamped)
     return stamped

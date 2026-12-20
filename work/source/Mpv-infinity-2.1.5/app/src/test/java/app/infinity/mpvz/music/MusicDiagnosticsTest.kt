@@ -16,6 +16,19 @@ class MusicDiagnosticsTest {
   @get:Rule val folder = TemporaryFolder()
   private val song = OnlineSong("tx", "raw-id", "灯塔", "样本", "专辑", duration = 182)
 
+  @Test fun layersShareOneCauseButIndependentEqualCodesStaySeparate() {
+    val trace = MusicPlaybackTrace()
+    val upstream = musicHttpError(502)
+    trace.error(MusicPlaybackStage.HTTP_HEADERS, upstream)
+    trace.error(MusicPlaybackStage.ROUTE, IllegalStateException("wrapper", upstream))
+    trace.error(MusicPlaybackStage.HTTP_HEADERS, musicHttpError(502))
+    val causes = trace.report(MusicResult.FAILED).safeForDiagnosticExport().events.map { it.error?.causeId }
+    assertEquals(3, causes.size)
+    assertNotNull(causes[0])
+    assertEquals(causes[0], causes[1])
+    assertNotEquals(causes[0], causes[2])
+  }
+
   @Test fun nativeObservationRetainsTheActualUpstreamStatusInItsSummary() {
     val root = MusicPlaybackTrace()
     val route = root.operation("tx", "320k", "account.tx")
@@ -169,7 +182,15 @@ class MusicDiagnosticsTest {
     assertTrue(report.matches(trace.id.take(7), "bili", null, 0))
     assertFalse(report.matches("灯塔", "tx", MusicFailureKind.DECODE, 0))
     assertFalse(report.matches("", "tx", null, report.timeMillis + 1))
-    assertEquals(report, Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.export(report)))
+    val exported = Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.export(report))
+    val alias = exported.attempts.first().source
+    assertTrue(alias.startsWith("js."))
+    assertNotEquals(report.attempts.first().source, alias)
+    assertNotEquals(report.traceId, exported.traceId)
+    val expected = report.safeForDiagnosticExport()
+    assertEquals(expected.copy(traceId = exported.traceId, events = expected.events.map {
+      if (it.operation == expected.attempts.first().operation) it.copy(source = alias) else it
+    }).indexed(), exported)
   }
 
   @Test fun reportsWithoutPlaybackAreValidInBothExportFormats() {
@@ -178,8 +199,9 @@ class MusicDiagnosticsTest {
       trace.operation("tx", source = "catalog").record(MusicPlaybackStage.SEARCH, MusicPlaybackOutcome.START)
       val report = trace.report(result).indexed()
       assertNull(report.startupMs)
-      assertEquals(report, Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.copy(report)))
-      assertEquals(report, Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.export(report)))
+      assertEquals(report.safeForDiagnosticExport().let { it.copy(traceId = "") }, Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.copy(report)).copy(traceId = ""))
+      val exported = Json.decodeFromString<MusicDiagnosticReport>(MusicDiagnosticStore.export(report))
+      assertEquals(report.safeForDiagnosticExport().copy(traceId = exported.traceId), exported)
     }
   }
 

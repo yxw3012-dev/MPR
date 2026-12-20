@@ -16,7 +16,7 @@ class MusicResolutionBackendTest {
   @Test fun sourceAccountAndQualityChangesRejectOldCacheAndLateResults() {
     val state=MusicResolutionState()
     val first=state.capture()
-    val value=state.remember(song,first,ResolvedMusic(song,"https://example.invalid/one","source","320k"))
+    val value=state.remember(song,first,ResolvedMusic(song,"https://example.invalid/one","source","320k",expiresAtMillis=Long.MAX_VALUE))
     assertEquals("v1",value.sourceDigest)
     assertEquals(value,state.cached(song,first))
     state.change()
@@ -33,7 +33,7 @@ class MusicResolutionBackendTest {
   @Test fun signedUrlUsesMonotonicTtlAndAnExplicitEarlierExpiry() {
     var clock=0L;var wall=1_000_000L
     val state=MusicResolutionState({clock},{wall});val snapshot=state.capture()
-    state.remember(song,snapshot,ResolvedMusic(song,"https://example.invalid/one","source","320k"))
+    state.remember(song,snapshot,ResolvedMusic(song,"https://example.invalid/one","source","320k",expiresAtMillis=Long.MAX_VALUE))
     clock=299_999;wall=1 // Clock correction must not extend the monotonic TTL.
     assertNotNull(state.cached(song,snapshot))
     clock=300_000;assertNull(state.cached(song,snapshot))
@@ -49,7 +49,7 @@ class MusicResolutionBackendTest {
         try { entered.complete(Unit);awaitCancellation() }
         finally {
           withContext(NonCancellable) {
-            try { state.remember(song,snapshot,ResolvedMusic(song,"https://example.invalid/one","source","320k")) }
+            try { state.remember(song,snapshot,ResolvedMusic(song,"https://example.invalid/one","source","320k",expiresAtMillis=Long.MAX_VALUE)) }
             catch(_:CancellationException){rejected=true}
           }
         }

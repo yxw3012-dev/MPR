@@ -54,8 +54,8 @@ internal class MusicFixtureBackend(
     }
     val paths = routes.mapIndexed { i, _ ->
       val platform = listOf("tx", "bili", "wy")[i]
-      val label = listOf("account.tx", "bilibili", "mv.wy")[i]
-      MusicRoute(listOf(MusicProvider.ACCOUNT, MusicProvider.BILIBILI, MusicProvider.MV)[i],
+      val label = listOf("account.tx", "bilibili", "fixture-script")[i]
+      MusicRoute(listOf(MusicProvider.ACCOUNT, MusicProvider.BILIBILI, MusicProvider.SCRIPT)[i],
         MusicResolutionRoute(platform, label, "", "fixture"), 100 - i, "controlled-fixture", i > 0)
     }
     val chosen = scheduler.select(paths, MusicOptions(), request.trace, request.ticket != null,
@@ -110,6 +110,42 @@ class MusicLoopbackTest {
       val content = if (code in 200..299) http.inputStream.use { it.readBytes() } else ByteArray(0)
       return Reply(code, http.getHeaderField("Content-Range"), content)
     } finally { http.disconnect() }
+  }
+
+  @Test fun compressedHeadFailureAndTruncatedTransfersNeverPolluteAGet() {
+    MusicFixtureOrigin(data).use { origin ->
+      val client = okhttp3.OkHttpClient.Builder().proxy(Proxy.NO_PROXY).readTimeout(3, TimeUnit.SECONDS).build()
+      for (header in listOf(null, "Accept-Encoding" to "identity", "Connection" to "close")) repeat(3) {
+        fun call(f: MusicFixtureBackend, head: Boolean = false, range: String? = null) =
+          client.newCall(okhttp3.Request.Builder().url(f.url).apply {
+            if (header != null) header(header.first, header.second)
+            if (head) head()
+            if (range != null) header("Range", range)
+          }.build()).execute()
+        MusicFixtureBackend(origin, listOf("head-error")).use { f ->
+          call(f, true).use { assertEquals(503, it.code) }
+          call(f).use { assertArrayEquals(data, it.body.bytes()) }
+          call(f, range = "bytes=40-89").use { assertArrayEquals(data.copyOfRange(40, 90), it.body.bytes()) }
+        }
+        MusicFixtureBackend(origin, listOf("truncated")).use { f ->
+          call(f).use {
+            assertEquals(200, it.code)
+            val failure = runCatching { it.body.bytes() }.exceptionOrNull()
+            assertTrue(failure is java.io.IOException && failure !is java.net.SocketTimeoutException)
+          }
+        }
+      }
+      client.connectionPool.evictAll()
+    }
+  }
+
+  @Test fun shortTextIsNotPlayable() {
+    MusicFixtureOrigin(data).use { origin ->
+      MusicFixtureBackend(origin, listOf("short-text")).use { f ->
+        assertEquals(503, request(f.url).status)
+        assertNull(f.ticket.source)
+      }
+    }
   }
 
   @Test fun chapterResolvesOnlyInsideTheCurrentTicket() {

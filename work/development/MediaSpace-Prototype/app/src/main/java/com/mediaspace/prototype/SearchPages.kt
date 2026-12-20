@@ -86,7 +86,7 @@ internal fun visibleSearchPlatform(platform:String):String =
   }
 }
 
-internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";3->"mv";else->"song"}
+internal fun searchContentType(tab:Int)=when(tab){1->"artist";2->"album";else->"song"}
 
 // Only ordinary search content has the 24 dp gutter. The OriginalCard already owns its 16 dp inset.
 private val ConnectedSearchRowInset = 24.dp
@@ -163,16 +163,16 @@ private val QqOriginalBadgeShape=GenericShape { size,_ ->
         }
       }
     }
-    if(type==0||type==3)itemsIndexed(rows,key={_,id->id},contentType={_,_->"track"}){_,id->
+    if(type==0)itemsIndexed(rows,key={_,id->id},contentType={_,_->"track"}){_,id->
       val track=snapshot.tracks[id]?:return@itemsIndexed
-      if((track.kind=="mv")!=(type==3))return@itemsIndexed
+      if(track.kind!="song")return@itemsIndexed
       val hidden=card?.hidesRow(id,selected)==true
       val row:@Composable ()->Unit={
         LaunchedEffect(track.id){withFrameNanos{};binding.backend.requestSearchArtwork(track.id)}
         Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
           Row(Modifier.weight(1f).quietClick{if(!hidden)binding.onSearchChoose?.invoke(id,if(id in queue)queue else rows)},verticalAlignment=Alignment.CenterVertically) {
             MusicCover(R.drawable.ms_cover_empty,Modifier.size(36.dp),artwork=track.artwork);Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)){MusicTrackTitle(track.title);MusicTrackArtist(track.artist+" · "+platformNames[track.platform]+if(type==3)" · "+musicTime(track.durationMs/1000)else "")}
+            Column(Modifier.weight(1f)){MusicTrackTitle(track.title);MusicTrackArtist(track.artist+" · "+platformNames[track.platform])}
           }
           FavoriteButton(id in snapshot.favorites,id,visualScale=.8f){if(!hidden)binding.backend.favorite(id)}
         }
@@ -194,7 +194,7 @@ private val QqOriginalBadgeShape=GenericShape { size,_ ->
           size=13,line=20,color=MusicVisual.secondary)
       }
     }
-    else if(card==null&&((type==0||type==3)&&rows.isEmpty()||type in 1..2&&entities.isEmpty()))connectedSearchInsetItem{MusicLabel("暂无相关内容",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
+    else if(card==null&&((type==0)&&rows.isEmpty()||type in 1..2&&entities.isEmpty()))connectedSearchInsetItem{MusicLabel("暂无相关内容",Modifier.padding(top=24.dp),color=MusicVisual.secondary)}
     if(originalNotice!=null)connectedSearchInsetItem(key="original:status") {
       val message=when(originalNotice.reason){
         OnlineOriginalReason.NOT_VERIFIED->"这次没有确认原唱"

@@ -30,6 +30,18 @@ internal class MusicPlaybackRun(
   @Volatile var played = false
   @Volatile var lastPosition = 0.0
   val rejected = MusicFailedLinks()
+  private var catalogKey: List<Any?>? = null
+  private var misses = mutableSetOf<String>()
+
+  // Per selection only. A new account, configuration or recording invalidates previous refusals.
+  @Synchronized fun catalogMisses(song: OnlineSong, snapshot: MusicResolutionSnapshot): MutableSet<String> {
+    val key = listOf(song.key, song.title, song.artist, song.album, song.duration, snapshot.revision, snapshot.accountRevision)
+    if (key != catalogKey) {
+      catalogKey = key
+      misses = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    }
+    return misses
+  }
 }
 
 /** No callback from a previously selected URL may update the next selection, even for the same song. */
@@ -94,17 +106,9 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
     if(selected !== ticket)return false
     block();return true
   }
-  /** A planned renderer change keeps the request and its retry count. A startup that never
-   * reached audio output must not gain extra time by repeatedly toggling the renderer. */
-  @Synchronized fun prepareHandoff(ticket: Ticket, positionMs: Long, paused: Boolean): Boolean {
-    if (selected !== ticket) return false
-    val position = positionMs.coerceAtLeast(0L)
-    ticket.run.lastPosition = position / 1_000.0
-    if (ticket.connected) ticket.run.deadline = null
-    ticket.trace.record(MusicPlaybackStage.HANDOFF, MusicPlaybackOutcome.START,
-      detail = "media3 to mpv positionMs=$position paused=$paused")
-    return true
-  }
+  /** Include time spent building the queue. Only confirmed playback earns a recovery budget. */
+  @Synchronized fun startupRemaining(ticket: Ticket): Long =
+    remaining(ticket, MUSIC_STARTUP_MS - if (ticket.run.played) 0L else ticket.trace.elapsedMs)
 
   @Synchronized fun remaining(ticket: Ticket, budget: Long): Long {
     ensureCurrent(ticket)

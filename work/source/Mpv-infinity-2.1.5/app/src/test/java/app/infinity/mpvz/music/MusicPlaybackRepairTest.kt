@@ -87,7 +87,7 @@ class MusicPlaybackRepairTest {
     assertEquals(1,request["comm"]!!.jsonObject["tmeLoginType"]!!.jsonPrimitive.int)
   }
   private fun reply(result:Int=0,path:String="file.mp3?test=1",mid:String="songmid",node:String="https://isure.stream.qqmusic.qq.com/")=buildJsonObject{
-    put("code",0);putJsonObject("req_0"){put("code",0);putJsonObject("data"){put("expiration",7200);putJsonArray("sip"){add(node)};putJsonArray("midurlinfo"){add(buildJsonObject{put("result",result);put("songmid",mid);put("purl",path)})}}}
+    put("code",0);putJsonObject("req_0"){put("code",0);putJsonObject("data"){put("expiration",7200);putJsonArray("sip"){add(node)};putJsonArray("midurlinfo"){add(buildJsonObject{put("result",result);put("songmid",mid);put("filename","M800mediamid.mp3");put("purl",path)})}}}
   }
   @Test fun qqResponseUsesReturnedCdnAndExpiryWithoutCookie(){
     val resolved=QqAccountPlaybackCodec.candidates(song,listOf("320k"),reply(),now=1000).first()

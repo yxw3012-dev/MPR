@@ -42,13 +42,14 @@ internal suspend fun <T : Any> awaitLocalAudioService(
   isForegroundReady: (T) -> Boolean,
   releaseTimedOutBinding: () -> Unit,
   timeoutMillis: Long = 10_000L,
+  remaining: () -> Long = { timeoutMillis },
 ): T {
-  val service = withTimeoutOrNull(timeoutMillis) { connect() }
+  val service = withTimeoutOrNull(minOf(timeoutMillis, remaining())) { connect() }
   if (service == null) {
     releaseTimedOutBinding()
     throw LocalAudioServiceTimeout("播放服务连接超时，请重试")
   }
-  withTimeoutOrNull(timeoutMillis) {
+  withTimeoutOrNull(minOf(timeoutMillis, remaining())) {
     while (!isForegroundReady(service)) delay(50)
   } ?: throw LocalAudioServiceTimeout("后台播放服务启动超时，请重试并检查系统后台运行限制")
   return service

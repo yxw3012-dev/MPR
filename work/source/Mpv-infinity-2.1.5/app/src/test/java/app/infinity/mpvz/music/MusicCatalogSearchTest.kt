@@ -20,7 +20,7 @@ class MusicCatalogSearchTest {
       delay(20)
       MusicPage(listOf(valid.copy(id = "different", album = "合集"), valid), false)
     }
-    val child = MusicPlaybackTrace().operation("wy", source = "mv.wy")
+    val child = MusicPlaybackTrace().operation("wy", source = "fixture-script")
     val rows = List(16) { async(Dispatchers.Default) { catalog.match(original, "wy", true, child) } }.awaitAll()
     assertTrue(rows.all { it.id == "1" })
     assertEquals(1, count.get())

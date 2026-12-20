@@ -49,6 +49,7 @@ internal class MusicSourceScheduler(
     open: suspend (ResolvedMusic, MusicPlaybackTrace?) -> T,
     discard: (T) -> Unit = {},
     failed: (ResolvedMusic, Throwable) -> Unit = { _, _ -> },
+    rejectedCatalogs: MutableSet<String> = mutableSetOf(),
   ): MusicSelection<T> {
     val selected = AtomicReference<MusicSelection<T>?>()
     try {
@@ -60,6 +61,9 @@ internal class MusicSourceScheduler(
         val completed = Channel<Completion>(Channel.UNLIMITED)
         val pending = routes.toMutableList()
         val active = mutableListOf<MusicRoute>()
+        // A selection has a single target, query and immutable account/configuration snapshot.
+        // Serialize only alternate catalogue lookups. Independent sources can still prepare.
+        fun MusicRoute.catalog() = platform.takeIf { needsCatalog && provider == MusicProvider.SCRIPT }
         var spent = 0
         var last: Throwable? = null
         val mediaFailure = AtomicReference<Throwable?>()
@@ -71,7 +75,8 @@ internal class MusicSourceScheduler(
         fun eligibleIndex(): Int {
           var deferred = -1
           for ((index, candidate) in pending.withIndex()) {
-            if (active.any { running -> upstreams.related(candidate, running) }) continue
+            if (active.any { running -> upstreams.related(candidate, running) ||
+                (candidate.catalog() != null && candidate.catalog() == running.catalog()) }) continue
             if (candidate.provider != MusicProvider.SCRIPT || candidate.group !in failedScriptGroups) return index
             if (deferred < 0) deferred = index
           }
@@ -86,10 +91,15 @@ internal class MusicSourceScheduler(
             val child = trace?.operation(route.platform, route.quality, route.label) { hash ->
               publish { upstreams.observed(route, hash) }
             }
+            if (route.catalog() in rejectedCatalogs) {
+              child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.SKIPPED, detail = "catalog-rejected")
+              continue
+            }
             val cached = route.provider == MusicProvider.CACHE
             val permit = if (!playback || cached) null else backoff.acquire(route.key, manualRetry)
             if (playback && !cached && permit == null) {
-              child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.COOLDOWN, detail = "route-backoff")
+              child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.COOLDOWN, detail = "route-backoff",
+                cooldown = backoff.cooldown(route.key))
               continue
             }
             if (!cached) spent++
@@ -98,7 +108,7 @@ internal class MusicSourceScheduler(
             // A single multi-CDN response must not consume every slot before another
             // independent provider gets a chance to try its first link.
             val reserved = if (!playback || cached) 0 else pending.asSequence()
-              .filter { !upstreams.related(route, it) && backoff.available(it.key, manualRetry) }
+              .filter { it.catalog() !in rejectedCatalogs && !upstreams.related(route, it) && backoff.available(it.key, manualRetry) }
               .distinctBy { upstreams.group(it) }.take(minOf(2, limit - spent)).count()
             active.add(route)
             child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.START, score = route.priority,
@@ -141,6 +151,10 @@ internal class MusicSourceScheduler(
                   currentCoroutineContext().ensureActive()
                   // A losing producer must never believe its untested candidate was accepted.
                   if (selected.get() != null) throw CancellationException("another-source-won")
+                  if (value.expiresAtMillis?.let { it <= System.currentTimeMillis() + 1000 } == true) {
+                    expired = MusicResolutionException(MusicFailureKind.EXPIRED, "排队时地址过期")
+                    return@withLock false
+                  }
                   if (!policy.admit(value.url, reserved)) {
                     child?.record(MusicPlaybackStage.CONNECT, MusicPlaybackOutcome.SKIPPED, detail = "duplicate-link")
                     return@withLock false
@@ -228,7 +242,9 @@ internal class MusicSourceScheduler(
                     else -> MusicLayer.UPSTREAM
                   }
                   child?.error(MusicPlaybackStage.ROUTE, error, layer, kind, System.nanoTime() - started)
-                  if (playback && (!offered || assessMedia) && kind != MusicFailureKind.BUDGET) publish {
+                  if (playback && (!offered || assessMedia) && kind !in setOf(
+                      MusicFailureKind.BUDGET, MusicFailureKind.MATCH_REJECTED, MusicFailureKind.SEARCH_EMPTY,
+                      MusicFailureKind.PERMISSION, MusicFailureKind.PREVIEW, MusicFailureKind.NOT_FOUND)) publish {
                     if (offered || !cached) {
                       health.record(route.platform, route.label, if (offered) MusicMetric.MEDIA else MusicMetric.RESOLVE, false, kind)
                       if (route.fallback) health.record(route.platform, route.label, MusicMetric.FALLBACK, false)
@@ -268,6 +284,8 @@ internal class MusicSourceScheduler(
             active.remove(event.route)
             event.failure?.let {
               last = it
+              if ((it as? MusicResolutionException)?.completeCatalogMiss == true)
+                event.route.catalog()?.let(rejectedCatalogs::add)
               if (playback && event.route.provider == MusicProvider.SCRIPT && !event.offered &&
                 musicFailure(it) in setOf(
                   MusicFailureKind.DNS, MusicFailureKind.TCP, MusicFailureKind.TLS, MusicFailureKind.NETWORK,
@@ -284,6 +302,13 @@ internal class MusicSourceScheduler(
             if (options.lockedSource.isNotBlank()) "固定音源不可用，请检查授权、平台和音质" else "没有符合设置的可用音源",
           ))
         } finally {
+          for (route in pending) trace?.operation(route.platform, route.quality, route.label)
+            ?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.SKIPPED, detail = when {
+              selected.get() != null -> "another-source-won"
+              route.catalog() in rejectedCatalogs -> "catalog-rejected"
+              spent >= limit || policy.exhausted -> "budget"
+              else -> "request-ended"
+            })
           jobs.forEach { if (it.isActive) it.cancel(CancellationException(
             when {
               selected.get() != null -> "another-source-won"

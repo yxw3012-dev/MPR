@@ -21,6 +21,24 @@ internal class MusicPlaybackResolver(
   private val scheduler = MusicSourceScheduler(health, backoff, upstreams)
   private val locks = Array(32) { Mutex() }
 
+  fun sourceStatus(source: MusicSource, installed: List<MusicSource>): String {
+    if (!source.enabled || runCatching { source.requireAuthorization() }.isFailure) return source.status
+    val label = MusicRedaction.source(source.id, source.digest)
+    val platforms = source.platforms.filterValues { it.isNotEmpty() }.keys
+    val cooling = platforms.filter { !backoff.available(MusicResolutionRoute(it, source.id, source.digest, "")) }
+    val started = platforms.filter { health.snapshot(it, label).play.successes > 0 }
+    val peers = installed.filter { it.enabled }.map { MusicRedaction.source(it.id, it.digest) }
+    return buildList {
+      add(when {
+        platforms.isEmpty() -> "未声明播放能力"
+        started.isEmpty() -> "播放未验证"
+        else -> "近期完整启动 " + started.joinToString("、") { musicPlatforms[it] ?: it }
+      })
+      if (cooling.isNotEmpty()) add("冷却中 " + cooling.joinToString("、") { musicPlatforms[it] ?: it })
+      if (upstreams.shared(label, peers)) add("共用上游")
+    }.joinToString(" · ")
+  }
+
   fun reset() {
     health.clear()
     upstreams.clear()
@@ -59,6 +77,7 @@ internal class MusicPlaybackResolver(
       trace?.record(MusicPlaybackStage.RESOLVE_QUEUE, MusicPlaybackOutcome.OK, System.nanoTime() - start)
       val accounts = if (song.platform in setOf("wy", "tx") && repo.cookie(song.platform).isNotBlank())
         setOf(song.platform) else emptySet()
+      trace?.configuration(snapshot.revision, accounts.isNotEmpty())
       val routes = plan.routes(song, snapshot, accounts, playback, trace, exclude).toMutableList()
       val cached = if (force) null else state.cached(song, snapshot, playback, trace)
       if (cached != null && cached.source !in exclude && !badLinks.blocked(cached.url) &&
@@ -81,6 +100,7 @@ internal class MusicPlaybackResolver(
       val selection = scheduler.select(
         routes, snapshot.options, trace, playback, ticket?.manualRetry == true,
         assessMedia = ticket != null && remember,
+        rejectedCatalogs = ticket?.run?.catalogMisses(song, snapshot) ?: mutableSetOf(),
         recovery = (ticket?.run?.retry ?: 0) > 0,
         quarantined = { badLinks.blocked(it.url) || ticket?.run?.rejected?.blocked(it.url) == true },
         publish = { action ->
@@ -121,17 +141,6 @@ internal class MusicPlaybackResolver(
             } else {
               repo.bilibili.fallbackCandidates(song, child, health, safe)
             }
-            MusicProvider.MV -> {
-              val actual = if (route.platform == song.platform) song else catalog.match(song, route.platform, playback, child)
-              val candidates = try {
-                repo.platformApi.playback.video(song, actual, child)
-              } catch (e: MusicResolutionException) {
-                if (e.kind == MusicFailureKind.MATCH_REJECTED) health.record(route.platform, route.label, MusicMetric.MATCH, false)
-                throw e
-              }
-              if (route.fallback) health.record(route.platform, route.label, MusicMetric.MATCH, true)
-              for (candidate in candidates) if (safe.offer(candidate)) break
-            }
           }
         },
         open = open, discard = discard,
@@ -145,7 +154,12 @@ internal class MusicPlaybackResolver(
         currentCoroutineContext().ensureActive()
         current()
         // A hit must not renew a signed URL's absolute or monotonic lifetime.
-        if (remember && selection.route.provider != MusicProvider.CACHE) state.remember(song, snapshot, selection.resolved, playback)
+        val media = selection.media as? MusicMedia
+        if (media != null && !media.allowsCaching) {
+          state.invalidate(selection.resolved)
+        } else if (remember && selection.route.provider != MusicProvider.CACHE) {
+          state.remember(song, snapshot, selection.resolved, playback)
+        }
         selection
       } catch (e: Throwable) {
         discard(selection.media)
@@ -163,7 +177,7 @@ internal class MusicPlaybackResolver(
     val info = JsonObject(song.raw + ("songmid" to JsonPrimitive(song.id)))
     val response = repo.runtime.run("", "__lxAccountUrl($info,${JsonPrimitive(quality)})", timeout(options, playback),
       true, repo.cookie("wy"), playback = playback, trace = trace).jsonObject
-    val url = MusicMvCodec.secureUrl(PlatformContentCodec.text(response, "url"), "wy")
+    val url = MusicMediaUrl.secureUrl(PlatformContentCodec.text(response, "url"), "wy")
       ?: throw MusicResolutionException(MusicFailureKind.PARSE, "网易云账号未返回安全播放地址")
     val granted = when (PlatformContentCodec.text(response, "level")) {
       "hires" -> "hires"
@@ -190,7 +204,11 @@ internal class MusicPlaybackResolver(
     } catch (e: IllegalArgumentException) {
       throw MusicResolutionException(MusicFailureKind.PERMISSION, "音源返回的地址未通过授权检查", cause = e)
     }
-    return ResolvedMusic(song, url, source.id, quality, headers = musicSourcePlaybackHeaders(obj?.get("headers")),
+    val declared = (obj?.get("quality") as? JsonPrimitive)?.contentOrNull
+    val actual = declared?.takeIf { it in setOf("128k", "320k", "flac", "flac24bit", "hires") }
+      ?: if (source.musicFree) "platform" else quality
+    return ResolvedMusic(song, url, source.id, actual, noStore = (obj?.get("noStore") as? JsonPrimitive)?.booleanOrNull == true,
+      headers = musicSourcePlaybackHeaders(obj?.get("headers")),
       expiresAtMillis = (obj?.get("expiresAtMillis") as? JsonPrimitive)?.longOrNull)
   }
 }

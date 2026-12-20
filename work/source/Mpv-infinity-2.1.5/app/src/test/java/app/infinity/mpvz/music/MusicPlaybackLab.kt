@@ -66,7 +66,7 @@ internal object MusicPlaybackLab {
               check(result.status == 0 && result.playedMs != null && result.lastPosition > .4 && report.played)
               check(report.selected == when (scenario) {
                 "fast" -> "account.tx"
-                "blocked" -> "mv.wy"
+                "blocked" -> "fixture-script"
                 else -> "bilibili"
               })
               check(fixture.health.snapshots().sumOf { it.play.successes } == 1)

@@ -26,6 +26,7 @@ import app.infinity.mpvz.music.MusicGateway
 import app.infinity.mpvz.music.MusicLayer
 import app.infinity.mpvz.music.MusicPlaybackOutcome
 import app.infinity.mpvz.music.MusicPlaybackRun
+import app.infinity.mpvz.music.MusicTrigger
 import app.infinity.mpvz.music.MusicPlaybackStage
 import app.infinity.mpvz.music.MusicPlaybackRequests
 import app.infinity.mpvz.music.MusicPlaybackTrace
@@ -884,6 +885,15 @@ object PlaybackSession : MPVLib.EventObserver {
     }
 
   /** Cancel deferred failure recovery immediately when a new library selection starts preparing. */
+  internal fun beginMusicSelection() {
+    OnlineMusic.cancelPlayback()
+    nativeLock.withLock {
+      musicFailures.invalidate()
+      music?.dispose()
+      // Keep the disposed bridge until replacement so late EOF cannot advance the old queue.
+    }
+  }
+
   internal fun cancelMusicFailureRecovery() {
     nativeLock.withLock { musicFailures.invalidate() }
   }
@@ -984,6 +994,7 @@ object PlaybackSession : MPVLib.EventObserver {
     val context = requireNotNull(applicationContext)
     val repo = OnlineMusic.get(context)
     val run = request ?: MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics))
+    if (request == null) run.trace.intent(MusicTrigger.QUEUE, generation)
     initialPosition?.takeIf { it.isFinite() && it > 0 }?.let { run.lastPosition = it }
     val queue = _queue.value
     run.trace.bind(generation, queue.currentIndex, queue.items.size,
@@ -1012,35 +1023,6 @@ object PlaybackSession : MPVLib.EventObserver {
     recoverMusicItemLocked(item, owner.ticket, kind)
   }
 
-  /** Media3 relinquishes an MV on a renderer change, background entry or failure. Only the
-   * latter consumes recovery budget. Commit the position with loadfile, never a later seek. */
-  internal fun transferNativeMusic(
-    ticket: MusicPlaybackRequests.Ticket, paused: Boolean, positionMs: Long, failure: MusicFailureKind?,
-  ): Boolean = nativeLock.withLock {
-    val item = _queue.value.currentItem ?: return@withLock false
-    if (!initialized || _state.value.phase == PlaybackPhase.STOPPING || item.originalUri != ticket.identity) {
-      return@withLock false
-    }
-    val requests = OnlineMusic.get(requireNotNull(applicationContext)).playbackRequests
-    if (requests.current(ticket.run) !== ticket) return@withLock false
-    if (failure == null && !requests.prepareHandoff(ticket, positionMs, paused)) return@withLock false
-    try {
-      setPropertyBoolean("mute", false)
-      if (failure != null) {
-        desiredPaused = paused
-        recoverMusicItemLocked(item, ticket, failure)
-        true
-      } else {
-        load(item.originalUri, item, initialPositionSeconds = ticket.run.lastPosition,
-          initiallyPaused = paused, musicRun = ticket.run) >= 0
-      }
-    } catch (e: Exception) {
-      ticket.trace.error(MusicPlaybackStage.HANDOFF, e, MusicLayer.PLAYER, MusicFailureKind.PLAYER)
-      ticket.trace.publish(MusicResult.FAILED)
-      false
-    }
-  }
-
   private fun recoverMusicItemLocked(item: PlaybackItem, ticket: MusicPlaybackRequests.Ticket, kind: MusicFailureKind) {
     val run = ticket.run
     val trace = run.trace
@@ -1064,6 +1046,7 @@ object PlaybackSession : MPVLib.EventObserver {
         candidate != null && MusicRecoveryPolicy.skip(ticket.identity, candidate.originalUri, run.skipped,
           desiredPaused, queue.repeatMode == RepeatMode.ONE)) {
         val nextRun = MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics), run.skipped + ticket.identity)
+        nextRun.trace.intent(MusicTrigger.FAILURE_SKIP, ticket.id, trace)
         trace.record(MusicPlaybackStage.SKIP, MusicPlaybackOutcome.SKIPPED,
           detail = "reason=$kind next=${next.currentIndex}", relatedTraceId = nextRun.trace.id)
         trace.publish(MusicResult.SKIPPED)

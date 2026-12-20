@@ -41,13 +41,15 @@ function __musicGrant(data){
     throw __musicFailure('PERMISSION','受保护的媒体');
 }
 function __httpFetch(url,opts={}) {
+  if(opts.formData!=null||opts.binary||ArrayBuffer.isView(opts.body)||opts.body instanceof ArrayBuffer)
+    throw Error('不支持二进制或多段表单请求');
   let body=opts.body,headers={...(opts.headers||{})};
   // Cookies are supplied only to built-in SDK operations, and only to their platform domains.
   if(opts.accountCookie!==false&&__accountCookie){
     const address=new URL(url),host=address.hostname;
     const domain={wy:'music.163.com',tx:'qq.com',kg:'kugou.com'}[__accountPlatform];
     for(const key of Object.keys(headers))if(key.toLowerCase()==='cookie')delete headers[key];
-    if(domain&&address.protocol==='https:'&&(!address.port||address.port==='443')&&
+    if((__accountPlatform!=='tx'||['u.y.qq.com','c.y.qq.com','y.qq.com'].includes(host))&&domain&&address.protocol==='https:'&&(!address.port||address.port==='443')&&
        !address.username&&!address.password&&(host===domain||host.endsWith('.'+domain)))headers['Cookie']=__accountCookie;
   }
   if(opts.form){body=Object.entries(opts.form).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(typeof v==='object'?JSON.stringify(v):v)).join('&');headers['Content-Type']='application/x-www-form-urlencoded'}
@@ -81,7 +83,11 @@ globalThis.lx={
     rsaEncrypt:(data,key)=>MusicBuffer.from(__music_rsa(MusicBuffer.from(data).toString('base64'),key),'base64')},
     buffer:{from:(x,enc)=>MusicBuffer.from(x,enc),bufToString:(x,enc)=>MusicBuffer.from(x).toString(enc)}}
 };
-globalThis.__sourceInfo=()=>__initPromise;
+globalThis.__sourceInfo=async()=>{
+  const declared=await __initPromise;
+  if(typeof __handler!=='function')throw Error('音源未注册处理器');
+  return declared;
+};
 globalThis.__resolveMusic=async(p,info,q,action='musicUrl')=>{const platforms=await __initPromise;if(!platforms[p]||!platforms[p].actions.includes(action))throw Error('音源不支持该平台或操作');if(!__handler)throw Error('音源未注册处理器');return await __handler({action,source:p,info:{musicInfo:info,type:q}})};
 const __nativeCrypto={hashSHA1:async text=>__crypto_digest_hex("SHA-1",String(text)).toUpperCase(),aesEncryptSync:(data,key,iv,mode)=>__music_aes(data,key,iv,mode,false),aesDecryptSync:(data,key,iv,mode)=>__music_aes(data,key,iv,mode,true),rsaEncryptSync:(data,key)=>__music_rsa(data,key),AES_MODE:{CBC_128_PKCS7Padding:'AES/CBC/PKCS7Padding',ECB_128_NoPadding:'AES'},RSA_PADDING:{NoPadding:'RSA/ECB/NoPadding'}};
 const __settings={setting:new Proxy({},{get:(_,k)=>k==='common.wy_cookie'?__accountCookie:k==='common.wy_isEnableSerpApi'?false:''})};
