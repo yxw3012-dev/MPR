@@ -1,0 +1,130 @@
+name: MPR Bili isolated playback fixture
+
+on:
+  push:
+    branches: [test/mpr-bili-loopback-e10fc79]
+
+permissions:
+  contents: read
+
+jobs:
+  licensed-https:
+    if: ${{ github.repository == 'yxw3012-dev/MPR' && github.event.repository.private && github.ref == 'refs/heads/test/mpr-bili-loopback-e10fc79' }}
+    name: MPR Bili loopback fixture to Linux MPV
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FIXTURE_URL: https://raw.githubusercontent.com/librosa/data/main/audio/Kevin_MacLeod_-_Vibe_Ace.ogg
+      FIXTURE_SHA256: '6c23aed3dd5aa57f2b1652ecab68d15d9b82ad257f54e639eb2880ca09bc118a'
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify the exact tested source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 'e10fc794b4d0ede0ca1ffdcff09acb8431452b32'
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/mpr-bili-loopback-e10fc79.yml'
+
+      - name: Install Linux MPV and check SDL virtual audio
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends mpv
+          mpv --version | sed -n '1p'
+          mpv --no-config --ao=help > "$RUNNER_TEMP/mpv-audio-outputs.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/mpv-audio-outputs.txt"
+          grep -Ei '^[[:space:]]*sdl([[:space:]]|$)' "$RUNNER_TEMP/mpv-audio-outputs.txt"
+
+      - name: Verify the public audio specimen
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mpr-licensed"
+          # Vibe Ace by Kevin MacLeod. Public attribution/license metadata:
+          # https://github.com/librosa/data/blob/main/audio/Kevin_MacLeod_-_Vibe_Ace.toml (CC BY 4.0).
+          python3 - <<'PY'
+          import os
+          import urllib.parse
+          for key in ('HTTPS_PROXY','https_proxy','HTTP_PROXY','http_proxy','ALL_PROXY','all_proxy'):
+              value = os.environ.get(key)
+              if value:
+                  parsed = urllib.parse.urlsplit(value)
+                  if parsed.username is not None or parsed.password is not None:
+                      raise SystemExit('The public playback fixture does not use a credentialed proxy.')
+          PY
+          code="$(curl --proto '=https' --fail --silent --show-error --max-time 25 -o "$RUNNER_TEMP/mpr-licensed/vibe.ogg" -w '%{http_code}' "$FIXTURE_URL")"
+          test "$code" = '200'
+          printf '%s  %s\n' "$FIXTURE_SHA256" "$RUNNER_TEMP/mpr-licensed/vibe.ogg" | sha256sum --check
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.6.0'
+
+      - name: Set up Android SDK for compiling the JVM harness
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0'
+
+      - name: Fetch pinned compilation dependencies
+        working-directory: work/source/Mpv-infinity-2.1.5/app
+        run: |
+          set -euo pipefail
+          mkdir -p libs
+          upstream=https://raw.githubusercontent.com/ZHINFINITY/Mpv-infinity/v2.1.5/app/libs
+          curl --fail --location --retry 3 "$upstream/mpvlib.aar" --output libs/mpvlib.aar
+          curl --fail --location --retry 3 "$upstream/quickjs-kt-android-1.0.5-nuvio.aar" --output libs/quickjs-kt-android-1.0.5-nuvio.aar
+          sha256sum --check <<'CHECKSUMS'
+          ec92e628586ebdc854bee571600ee43e8b41a89801dd539a6064bd4e74fbaa85  libs/mpvlib.aar
+          7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab  libs/quickjs-kt-android-1.0.5-nuvio.aar
+          CHECKSUMS
+
+      - name: Run only musicBiliLab through the local proxy and MPV
+        working-directory: work/source/Mpv-infinity-2.1.5
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mpr-jvm-only/app" "$RUNNER_TEMP/mpr-jvm-only/subtitle"
+          export MPR_LAB_DIR="$RUNNER_TEMP/mpr-licensed"
+          export MPR_OGG="$MPR_LAB_DIR/vibe.ogg"
+          export MPR_MPV="$(command -v mpv)"
+          # Gradle's JavaExec consumes the unit task's classpath. Keep the task graph
+          # and compiled harness, but do not execute any other test suites.
+          cat > "$RUNNER_TEMP/licensed-only.gradle" <<'GRADLE'
+          allprojects {
+            tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+              enabled = false
+            }
+          }
+          GRADLE
+          gradle -I "$RUNNER_TEMP/licensed-only.gradle" -I app/src/test/playback/lab.gradle \
+            :app:musicBiliLab "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-jvm-only" -PtargetAbi=arm64-v8a \
+            -PprototypeUnsigned=true -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false \
+            -Pkotlin.compiler.execution.strategy=in-process --no-configuration-cache --no-daemon --max-workers=2 \
+            | tee "$RUNNER_TEMP/mpr-licensed-job.log"
+          grep -i '^> Task :app:testStandardMediaSpaceUnitTest SKIPPED' "$RUNNER_TEMP/mpr-licensed-job.log"
+          grep -E '^MPR-BILI .*position=' "$RUNNER_TEMP/mpr-licensed-job.log" > "$MPR_LAB_DIR/summary.txt"
+
+      - name: Record the licensed playback outcome
+        if: ${{ !cancelled() }}
+        run: |
+          report="$RUNNER_TEMP/mpr-licensed/summary.txt"
+          [[ ! -f "$report" ]] || cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Public specimen: Vibe Ace, Kevin MacLeod, [CC BY 4.0](https://github.com/librosa/data/blob/main/audio/Kevin_MacLeod_-_Vibe_Ace.toml). Linux MPV with SDL virtual audio; Bili API/CDN responses are local fixtures; no real Bili service validated.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save only the diagnostic report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mpr-bili-fixture-report
+          path: |
+            ${{ runner.temp }}/mpr-licensed/bili.json
+            ${{ runner.temp }}/mpr-licensed/summary.txt
+          if-no-files-found: ignore
+          retention-days: 7
