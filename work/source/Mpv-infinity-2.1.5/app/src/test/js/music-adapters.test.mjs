@@ -283,3 +283,13 @@ test('MusicFree search alone cannot claim media capability', () => {
     module.exports = {platform:'Example',search:async () => []}
   }),/仅能搜索/)
 })
+
+for (const [scope, code, subCode] of [['envelope', 2001, 0], ['submodule', 0, 2001]]) {
+  test('QQ HTTP 200 business 2001 at ' + scope + ' is a typed search failure without retry', async () => {
+    const { context, calls, codes } = replay({ code, req: { code: subCode } }, 200)
+    await assert.rejects(context.__lxSearch('tx', 'Demo', 1),
+      error => error.musicKind === 'SEARCH_FAILED' && error.musicCode === '2001')
+    assert.equal(calls.length, 1)
+    assert.deepEqual(codes.map(([, value]) => String(value)), ['2001'])
+  })
+}
