@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -67,6 +68,8 @@ internal class MusicSourceScheduler(
         var spent = 0
         var last: Throwable? = null
         val mediaFailure = AtomicReference<Throwable?>()
+        val unattempted = if (trace != null) MusicRouteDecisionCounts() else null
+        var detailedSkips = 0
 
         // Leave related active routes pending. On a pre-grant transport failure, use any
         // independent eligible route before spending another slot on the same script family.
@@ -92,14 +95,24 @@ internal class MusicSourceScheduler(
               publish { upstreams.observed(route, hash) }
             }
             if (route.catalog() in rejectedCatalogs) {
-              child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.SKIPPED, detail = "catalog-rejected")
+              unattempted?.add(route.provider, MusicRouteDecision.CATALOG_REJECTED)
+              if (child != null && detailedSkips < 8) {
+                detailedSkips++
+                child.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.SKIPPED, detail = "catalog-rejected",
+                  routeProvider = route.provider, routeDecision = MusicRouteDecision.CATALOG_REJECTED)
+              }
               continue
             }
             val cached = route.provider == MusicProvider.CACHE
             val permit = if (!playback || cached) null else backoff.acquire(route.key, manualRetry)
             if (playback && !cached && permit == null) {
-              child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.COOLDOWN, detail = "route-backoff",
-                cooldown = backoff.cooldown(route.key))
+              val cooldown = if (child != null) backoff.cooldown(route.key) else null
+              unattempted?.add(route.provider, MusicRouteDecision.COOLDOWN)
+              if (child != null && detailedSkips < 8) {
+                detailedSkips++
+                child.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.COOLDOWN, detail = "route-backoff",
+                  cooldown = cooldown, routeProvider = route.provider, routeDecision = MusicRouteDecision.COOLDOWN)
+              }
               continue
             }
             if (!cached) spent++
@@ -112,7 +125,8 @@ internal class MusicSourceScheduler(
               .distinctBy { upstreams.group(it) }.take(minOf(2, limit - spent)).count()
             active.add(route)
             child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.START, score = route.priority,
-              detail = "${route.reason} group=${upstreams.group(route)} attempt=$spent/$limit reserved=$reserved")
+              detail = "${route.reason} group=${upstreams.group(route)} attempt=$spent/$limit reserved=$reserved",
+              routeProvider = route.provider)
             jobs += launch {
               val started = System.nanoTime()
               var offered = false
@@ -156,7 +170,8 @@ internal class MusicSourceScheduler(
                     return@withLock false
                   }
                   if (!policy.admit(value.url, reserved)) {
-                    child?.record(MusicPlaybackStage.CONNECT, MusicPlaybackOutcome.SKIPPED, detail = "duplicate-link")
+                    child?.record(MusicPlaybackStage.CONNECT, MusicPlaybackOutcome.SKIPPED, detail = "duplicate-link",
+                      routeProvider = route.provider, routeDecision = MusicRouteDecision.LINK_NOT_ADMITTED)
                     return@withLock false
                   }
                   opened = true
@@ -205,7 +220,9 @@ internal class MusicSourceScheduler(
                     opened -> throw lastCandidate ?: MusicResolutionException(MusicFailureKind.NOT_FOUND, "媒体不可用")
                     expired != null -> throw requireNotNull(expired)
                     blocked || offered -> child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.SKIPPED,
-                      System.nanoTime() - started, detail = if (blocked) "failed-link" else "duplicate-link")
+                      System.nanoTime() - started, detail = if (blocked) "failed-link" else "duplicate-link",
+                      routeProvider = route.provider, routeDecision = if (blocked) MusicRouteDecision.LINK_REJECTED
+                        else MusicRouteDecision.LINK_NOT_ADMITTED)
                     else -> throw MusicResolutionException(MusicFailureKind.NOT_FOUND, "该路径没有可用媒体")
                   }
                 }
@@ -213,13 +230,15 @@ internal class MusicSourceScheduler(
                 currentCoroutineContext().ensureActive()
                 if (waitingForMedia) {
                   child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.SKIPPED, System.nanoTime() - started,
-                    detail = "media-slot-timeout")
+                    detail = "media-slot-timeout", routeProvider = route.provider,
+                    routeDecision = MusicRouteDecision.MEDIA_SLOT_TIMEOUT)
                 } else {
                   failure = MusicResolutionException(MusicFailureKind.TIMEOUT, "本次音源尝试超时", cause = e)
                 }
               } catch (e: CancellationException) {
                 if (selected.get() == null) child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.CANCELLED,
-                  System.nanoTime() - started, detail = e.message.orEmpty())
+                  System.nanoTime() - started, detail = e.message.orEmpty(), routeProvider = route.provider,
+                  routeDecision = MusicRouteDecision.CANCELLED)
                 throw e
               } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
@@ -232,7 +251,8 @@ internal class MusicSourceScheduler(
                 val winner = selected.get()
                 if (winner != null && winner.route !== route) {
                   child?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.CANCELLED, System.nanoTime() - started,
-                    detail = "another-source-won")
+                    detail = "another-source-won", routeProvider = route.provider,
+                    routeDecision = MusicRouteDecision.OTHER_SOURCE_WON)
                 } else if (error != null && winner == null) {
                   val kind = musicFailure(error, if (offered) MusicFailureKind.NETWORK else MusicFailureKind.PARSE)
                   val layer = when {
@@ -302,13 +322,19 @@ internal class MusicSourceScheduler(
             if (options.lockedSource.isNotBlank()) "固定音源不可用，请检查授权、平台和音质" else "没有符合设置的可用音源",
           ))
         } finally {
-          for (route in pending) trace?.operation(route.platform, route.quality, route.label)
-            ?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.SKIPPED, detail = when {
-              selected.get() != null -> "another-source-won"
-              route.catalog() in rejectedCatalogs -> "catalog-rejected"
-              spent >= limit || policy.exhausted -> "budget"
-              else -> "request-ended"
+          if (trace != null && unattempted != null) {
+            // Pending candidates did not start. Log fixed counters, not invented attempt IDs or another eligibility scan.
+            val cancelled = !currentCoroutineContext().isActive
+            for (route in pending) unattempted.add(route.provider, when {
+              selected.get() != null -> MusicRouteDecision.OTHER_SOURCE_WON
+              route.catalog() in rejectedCatalogs -> MusicRouteDecision.CATALOG_REJECTED
+              spent >= limit -> MusicRouteDecision.ROUTE_LIMIT
+              policy.exhausted -> MusicRouteDecision.MEDIA_LIMIT
+              cancelled -> MusicRouteDecision.CANCELLED
+              else -> MusicRouteDecision.REQUEST_ENDED
             })
+            trace.routesNotStarted(unattempted.snapshot())
+          }
           jobs.forEach { if (it.isActive) it.cancel(CancellationException(
             when {
               selected.get() != null -> "another-source-won"

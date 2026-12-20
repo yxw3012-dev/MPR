@@ -207,6 +207,56 @@ class MusicDiagnosticBulkExportTest {
     assertNotEquals(text, (store.copyAll() as MusicDiagnosticClipboard.Complete).text)
   }
 
+  @Test fun routingDecisionsSurviveBothExportsWithoutPrivateDetails() {
+    val trace = MusicPlaybackTrace()
+    repeat(MUSIC_ROUTE_PLAN_LIMIT + 2) { index ->
+      trace.routePlan(MusicRoutePlanReport(index, mapOf(MusicProvider.SCRIPT to 1), listOf(
+        MusicRouteDecisionCount(MusicProvider.ACCOUNT, MusicRouteDecision.ACCOUNT_NOT_CONFIGURED, 1),
+      )))
+    }
+    trace.identify(OnlineSong("wy", "fixture-private-key", "fixture-private-title", "fixture-private-artist"))
+    trace.routesNotStarted(listOf(MusicRouteDecisionCount(MusicProvider.SCRIPT, MusicRouteDecision.COOLDOWN, 1)))
+    trace.operation("wy", "320k", "js.0123456789ab").record(
+      MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.COOLDOWN,
+      detail = "fixture-private-script https://private.invalid/fixture-private-link Cookie=fixture-private-cookie",
+      routeProvider = MusicProvider.SCRIPT, routeDecision = MusicRouteDecision.COOLDOWN,
+    )
+    val full = trace.report(MusicResult.FAILED).indexed()
+    val compact = MusicDiagnosticStore.copy(full)
+    val pretty = MusicDiagnosticStore.export(full)
+    val clipboard = (MusicDiagnosticArchive.clipboard(listOf(full), MusicDiagnosticArchive.CLIPBOARD_BYTES)
+      as MusicDiagnosticClipboard.Complete).text
+    val archive = StringWriter().also { MusicDiagnosticArchive.write(listOf(full), it) }.toString()
+    for (payload in listOf(compact, pretty, clipboard, archive)) {
+      assertFalse("fixture-private" in payload || "private.invalid" in payload || "js.0123456789ab" in payload ||
+        full.traceId in payload || full.song in payload)
+      val decoded = if (payload.startsWith("[")) Json.decodeFromString<List<MusicDiagnosticReport>>(payload).single()
+        else Json.decodeFromString<MusicDiagnosticReport>(payload)
+      assertEquals(listOf(0, 1, 2, 5), decoded.routePlans.map { it.configuredScripts })
+      assertEquals(2, decoded.routePlansOmitted)
+      assertEquals(full.routesNotStarted, decoded.routesNotStarted)
+      assertEquals(MusicRouteDecision.COOLDOWN, decoded.events.single().routeDecision)
+      assertEquals(MusicProvider.SCRIPT, decoded.attempts.single().routeProvider)
+      assertEquals(false, decoded.attempts.single().routeStarted)
+      assertTrue(decoded.events.single().detail.isEmpty())
+    }
+  }
+
+  @Test fun untypedLegacyRouteDetailsDoNotInventAnAttemptOrDecision() {
+    val trace = MusicPlaybackTrace()
+    trace.operation("wy", "128k", "account.wy").record(
+      MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.SKIPPED, detail = "route-backoff fixture-private-canary",
+    )
+    val json = MusicDiagnosticStore.copy(trace.report(MusicResult.FAILED))
+    val decoded = Json.decodeFromString<MusicDiagnosticReport>(json)
+    assertTrue(decoded.routePlans.isEmpty())
+    assertTrue(decoded.routesNotStarted.isEmpty())
+    assertNull(decoded.attempts.single().routeStarted)
+    assertNull(decoded.events.single().routeDecision)
+    assertTrue(decoded.events.single().detail.isEmpty())
+    assertFalse("fixture-private-canary" in json)
+  }
+
   private fun report(title: String, time: Long): MusicDiagnosticReport =
     MusicPlaybackTrace().run {
       identify(OnlineSong("wy", "fixture", title, "样本歌手", duration = 199))

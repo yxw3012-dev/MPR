@@ -296,6 +296,44 @@ private fun MusicDiagnosticReport.summary() = listOfNotNull(
 
 private fun MusicEvent.layerName() = error?.layer?.name ?: stage.name
 
+private val MusicProvider.label get() = when (this) {
+  MusicProvider.ACCOUNT -> "平台账号"
+  MusicProvider.SCRIPT -> "自定义音源"
+  MusicProvider.BILIBILI -> "B 站"
+  MusicProvider.CACHE -> "链接缓存"
+}
+
+private val MusicRouteDecision.label get() = when (this) {
+  MusicRouteDecision.NOT_APPLICABLE -> "本轮不适用"
+  MusicRouteDecision.ACCOUNT_NOT_CONFIGURED -> "没有平台账号登录信息"
+  MusicRouteDecision.FIXED_SOURCE -> "受固定音源设置限制"
+  MusicRouteDecision.FIXED_SCRIPT_UNAVAILABLE -> "固定音源未启用或不在配置中"
+  MusicRouteDecision.NO_SCRIPTS_CONFIGURED -> "当前没有配置自定义音源"
+  MusicRouteDecision.SCRIPT_DISABLED -> "自定义音源未启用"
+  MusicRouteDecision.PLATFORM_UNSUPPORTED -> "未声明此平台的能力"
+  MusicRouteDecision.QUALITY_UNSUPPORTED -> "没有符合设置的音质"
+  MusicRouteDecision.ROUTE_EXCLUDED -> "此路径在本次解析中已排除"
+  MusicRouteDecision.DUPLICATE_ROUTE -> "同一候选已列入"
+  MusicRouteDecision.BILIBILI_PATH_DISABLED -> "内置 B 站播放路径未开启"
+  MusicRouteDecision.AUTO_SWITCH_OFF -> "自动切换未开启"
+  MusicRouteDecision.CROSS_PLATFORM_OFF -> "跨平台切换未开启"
+  MusicRouteDecision.CATALOG_REJECTED -> "已有完整匹配失败记录"
+  MusicRouteDecision.COOLDOWN -> "冷却中或暂不能探测"
+  MusicRouteDecision.OTHER_SOURCE_WON -> "另一条路径先成功"
+  MusicRouteDecision.ROUTE_LIMIT -> "已达音源尝试上限"
+  MusicRouteDecision.MEDIA_LIMIT -> "已达媒体连接上限"
+  MusicRouteDecision.REQUEST_ENDED -> "请求结束前未轮到"
+  MusicRouteDecision.CANCELLED -> "请求取消"
+  MusicRouteDecision.SUPERSEDED -> "已切换到其他播放请求"
+  MusicRouteDecision.LINK_REJECTED -> "该链接此前已被拒绝"
+  MusicRouteDecision.LINK_NOT_ADMITTED -> "链接未进入媒体连接"
+  MusicRouteDecision.MEDIA_SLOT_TIMEOUT -> "等候媒体连接超时"
+}
+
+private fun routeCount(value: Int) = if (value >= MUSIC_ROUTE_COUNT_LIMIT) "≥$MUSIC_ROUTE_COUNT_LIMIT" else value.toString()
+private fun MusicRouteDecisionCount.label() =
+  listOfNotNull(provider?.label, reason.label, routeCount(count)).joinToString(" · ")
+
 @Composable
 private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
   LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -315,8 +353,8 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
           val last = passed?.let { stages[it.key] }
           Text("最后通过阶段 ${last ?: "尚未确认"} · 构建 ${report.buildSha} · 版本 ${report.versionCode}",
             style = MaterialTheme.typography.bodySmall)
-          if (report.result == MusicResult.FAILED) {
-            Text("请检查账号授权和音源状态，再重试当前歌曲。", style = MaterialTheme.typography.bodySmall)
+          if (report.result == MusicResult.FAILED && report.routePlans.isEmpty()) {
+            Text("请先查看报告中的失败阶段。", style = MaterialTheme.typography.bodySmall)
           }
         }
         report.media?.let { info ->
@@ -334,15 +372,42 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
           color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
     }
+    if (report.routePlans.isNotEmpty() || report.routesNotStarted.isNotEmpty()) {
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("音源候选与实际尝试", style = MaterialTheme.typography.titleMedium)
+          Text("已记录开始 ${report.attempts.count { it.routeStarted == true }} 次 · 开始尝试不等于发出 HTTP 请求",
+            style = MaterialTheme.typography.bodySmall)
+          report.routePlans.forEachIndexed { index, plan ->
+            val round = if (report.routePlansOmitted > 0 && index == report.routePlans.lastIndex) "末轮"
+              else "第 ${index + 1} 轮"
+            val candidates = plan.candidates.entries.joinToString(" · ") { "${it.key.label} ${routeCount(it.value)}" }
+            Text(listOfNotNull(round, plan.configuredScripts?.let { "自定义音源配置 ${routeCount(it)} 个" },
+              if (candidates.isBlank()) "符合计划的候选 0 条" else "候选路径：$candidates")
+              .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+            plan.excluded.forEach { Text(it.label(), style = MaterialTheme.typography.bodySmall) }
+          }
+          if (report.routePlansOmitted > 0) {
+            Text("省略了 ${routeCount(report.routePlansOmitted)} 轮中间计划", style = MaterialTheme.typography.bodySmall)
+          }
+          if (report.routesNotStarted.isNotEmpty()) {
+            Text("已入候选但未开始（按路径累计）", style = MaterialTheme.typography.labelMedium)
+            report.routesNotStarted.forEach { Text(it.label(), style = MaterialTheme.typography.bodySmall) }
+          }
+        }
+      }
+    }
     items(report.attempts) { attempt ->
       OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text("#${attempt.operation}  ${musicPlatforms[attempt.platform].orEmpty()}  ${attempt.source}  ${attempt.quality}",
             fontWeight = FontWeight.SemiBold)
-          Text(listOfNotNull(attempt.stage.name, attempt.failure?.label ?: attempt.outcome.name,
+          Text(listOfNotNull(attempt.routeStarted?.let { if (it) "已开始尝试" else "未开始尝试" },
+            attempt.stage.name, attempt.failure?.label ?: attempt.outcome.name,
             attempt.httpStatus?.let { "HTTP $it" }, "${attempt.elapsedMs} ms", attempt.firstByteMs?.let { "首包 $it ms" })
             .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-          if (attempt.reason.isNotBlank()) Text(attempt.reason, style = MaterialTheme.typography.bodySmall)
+          val why = attempt.routeDecision?.label ?: attempt.reason.takeIf { attempt.routeProvider == null }
+          if (!why.isNullOrBlank()) Text(why, style = MaterialTheme.typography.bodySmall)
         }
       }
     }
@@ -363,7 +428,7 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
       val details = listOfNotNull(event.source, event.durationMs?.let { "$it ms" }, event.status?.let { "HTTP $it" },
         event.code?.let { "业务码 $it" }, event.count?.let { "$it 条" }, event.score?.let { "评分 $it" },
         event.cooldownKind?.let { "冷却原因 ${it.label}" }, event.cooldownMs?.let { "剩余 $it ms" },
-        event.detail, event.error?.let { "${it.layer} / ${it.kind.label} · ${it.message}" })
+        event.routeDecision?.label ?: event.detail, event.error?.let { "${it.layer} / ${it.kind.label} · ${it.message}" })
         .filter { it.isNotBlank() }.joinToString(" · ")
       if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodySmall)
       event.error?.safeDiagnosticSummary()?.let { safe ->

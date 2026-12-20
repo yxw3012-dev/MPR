@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 package app.infinity.mpvz.music
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 internal enum class MusicProvider { ACCOUNT, SCRIPT, BILIBILI, CACHE }
 
 internal data class MusicRoute(
@@ -76,12 +79,28 @@ internal class MusicSourcePlan(
     val cross = options.autoSwitch && options.crossPlatform && locked.isEmpty()
     val routes = mutableListOf<MusicRoute>()
     val evidence = mutableMapOf<Pair<String, String>, MusicHealthSnapshot>()
+    val exclusions = if (trace != null) MusicRouteDecisionCounts() else null
+    var configuredScripts: Int? = null
+
+    fun excludedBy(provider: MusicProvider?, reason: MusicRouteDecision) {
+      exclusions?.add(provider, reason)
+    }
+
+    fun recordPlan() {
+      if (trace != null && exclusions != null) {
+        trace.routePlan(MusicRoutePlanReport(configuredScripts, routes.groupingBy { it.provider }.eachCount(),
+          exclusions.snapshot()))
+      }
+    }
 
     fun add(
       type: MusicProvider, platform: String, id: String, quality: String, base: Int, reason: String,
       script: MusicSource? = null, fallback: Boolean = false,
     ) {
-      if (id in excluded) return
+      if (id in excluded) {
+        excludedBy(type, MusicRouteDecision.ROUTE_EXCLUDED)
+        return
+      }
       val revision = script?.digest ?: if (type == MusicProvider.ACCOUNT) snapshot.accountRevision.toString() else ""
       val key = MusicResolutionRoute(platform, id, revision, quality)
       val stats = evidence.getOrPut(platform to id) { health.snapshot(platform, MusicRedaction.source(id, revision)) }
@@ -91,7 +110,16 @@ internal class MusicSourcePlan(
     }
 
     when {
-      !MusicTrackScope.playable(song) || song.platform == "bili" && !allowBili -> return emptyList()
+      !MusicTrackScope.playable(song) -> {
+        excludedBy(null, MusicRouteDecision.NOT_APPLICABLE)
+        recordPlan()
+        return emptyList()
+      }
+      song.platform == "bili" && !allowBili -> {
+        excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.BILIBILI_PATH_DISABLED)
+        recordPlan()
+        return emptyList()
+      }
       song.platform == "bili" -> add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 100, "explicit-video")
       else -> {
         if (locked.isEmpty() && song.platform in setOf("tx", "wy")) {
@@ -102,12 +130,29 @@ internal class MusicSourcePlan(
           if (song.platform in accounts && q != null) {
             add(MusicProvider.ACCOUNT, song.platform, account, q, 100, "authenticated-original")
           } else {
+            val reason = if (q == null) MusicRouteDecision.QUALITY_UNSUPPORTED else MusicRouteDecision.ACCOUNT_NOT_CONFIGURED
+            excludedBy(MusicProvider.ACCOUNT, reason)
             trace?.operation(song.platform, options.quality, account)?.record(MusicPlaybackStage.ACCOUNT,
-              MusicPlaybackOutcome.SKIPPED, detail = if (q == null) "unsupported-quality" else "no-credentials")
+              MusicPlaybackOutcome.SKIPPED, detail = if (q == null) "unsupported-quality" else "no-credentials",
+              routeProvider = MusicProvider.ACCOUNT, routeDecision = reason)
           }
+        } else {
+          excludedBy(MusicProvider.ACCOUNT, if (song.platform in setOf("tx", "wy"))
+            MusicRouteDecision.FIXED_SOURCE else MusicRouteDecision.NOT_APPLICABLE)
         }
         val direct = routes.isNotEmpty()
-        val scripts = snapshot.sources.filter { it.enabled && (locked.isEmpty() || it.id == locked) }
+        if (exclusions != null) configuredScripts = snapshot.sources.size
+        val scripts = snapshot.sources.filter { script ->
+          val accepted = script.enabled && (locked.isEmpty() || script.id == locked)
+          if (!accepted) excludedBy(MusicProvider.SCRIPT, if (!script.enabled) MusicRouteDecision.SCRIPT_DISABLED
+            else MusicRouteDecision.FIXED_SOURCE)
+          accepted
+        }
+        if (locked.isNotEmpty() && scripts.isEmpty()) {
+          excludedBy(MusicProvider.SCRIPT, MusicRouteDecision.FIXED_SCRIPT_UNAVAILABLE)
+        } else if (snapshot.sources.isEmpty()) {
+          excludedBy(MusicProvider.SCRIPT, MusicRouteDecision.NO_SCRIPTS_CONFIGURED)
+        }
         val platforms = listOf(song.platform) + if (cross) musicPlatforms.keys.filter {
           it != song.platform && it != "all" && it != "bili"
         } else emptyList()
@@ -115,10 +160,16 @@ internal class MusicSourcePlan(
         for (platform in platforms) {
           val alternate = platform != song.platform
           for ((index, script) in scripts.withIndex()) {
-            val supported = musicResolutionQualities(options, script.platforms[platform].orEmpty())
+            val declared = script.platforms[platform].orEmpty()
+            val supported = musicResolutionQualities(options, declared)
+            if (supported.isEmpty()) excludedBy(MusicProvider.SCRIPT, if (declared.isEmpty())
+              MusicRouteDecision.PLATFORM_UNSUPPORTED else MusicRouteDecision.QUALITY_UNSUPPORTED)
             for ((step, quality) in supported.withIndex()) {
               val mapped = if (script.musicFree && quality in setOf("hires", "flac24bit")) "super" else quality
-              if (!seen.add(Triple(platform, script.digest.ifBlank { script.id }, mapped))) continue
+              if (!seen.add(Triple(platform, script.digest.ifBlank { script.id }, mapped))) {
+                excludedBy(MusicProvider.SCRIPT, MusicRouteDecision.DUPLICATE_ROUTE)
+                continue
+              }
               val priority = when {
                 alternate -> 76
                 step > 0 -> 81
@@ -137,9 +188,16 @@ internal class MusicSourcePlan(
         }
         if (playback && options.autoSwitch && locked.isEmpty()) {
           if (cross && allowBili) add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 74, "independent-video", fallback = true)
-        }
+          else excludedBy(MusicProvider.BILIBILI, if (!cross) MusicRouteDecision.CROSS_PLATFORM_OFF
+            else MusicRouteDecision.BILIBILI_PATH_DISABLED)
+        } else excludedBy(MusicProvider.BILIBILI, when {
+          !playback -> MusicRouteDecision.NOT_APPLICABLE
+          !options.autoSwitch -> MusicRouteDecision.AUTO_SWITCH_OFF
+          else -> MusicRouteDecision.FIXED_SOURCE
+        })
       }
     }
+    recordPlan()
     val ordered = routes.sortedByDescending { it.priority }.toMutableList()
     // Keep a genuinely separate built-in video path inside the user's attempt budget. If it is
     // unhealthy or shares a known origin, an independent healthy original provider takes precedence.

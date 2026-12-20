@@ -16,6 +16,89 @@ class MusicSchedulingTest {
       .routes(song, MusicResolutionSnapshot(1, options, scripts, 1), emptySet(), true, null)
   }
 
+  @Test fun noRouteReportsTheActualPlannerGatesWithoutTryingAnything() = runBlocking {
+    val settings = MusicOptions(quality = "320k", downgrade = false, autoSwitch = true, crossPlatform = true)
+    val disabled = scripts.first().copy(enabled = false, platforms = mapOf("tx" to listOf("320k")))
+    val unsupported = scripts.first().copy(enabled = true, platforms = mapOf("tx" to listOf("128k")))
+    val track = song.copy(platform = "tx")
+    for ((configured, expected) in listOf(
+      emptyList<MusicSource>() to MusicRouteDecision.NO_SCRIPTS_CONFIGURED,
+      listOf(disabled) to MusicRouteDecision.SCRIPT_DISABLED,
+      listOf(unsupported) to MusicRouteDecision.QUALITY_UNSUPPORTED,
+    )) {
+      val health = MusicResolutionHealth()
+      val upstreams = MusicUpstreams()
+      val trace = MusicPlaybackTrace()
+      val planner = MusicSourcePlan(health, upstreams)
+      val snapshot = MusicResolutionSnapshot(1, settings, configured, 1)
+      // Use the same default Bilibili gate as production.
+      val planned = planner.routes(track, snapshot, emptySet(), true, trace)
+      assertTrue(planned.isEmpty())
+      var calls = 0
+      val error = runCatching {
+        MusicSourceScheduler(health, MusicRouteBackoff(), upstreams).select(
+          planned, settings, trace, true,
+          resolve = { _, _, _ -> calls++ }, open = { _, _ -> calls++; "not reached" })
+      }.exceptionOrNull() as MusicResolutionException
+      assertEquals(MusicFailureKind.NO_ROUTE, error.kind)
+      assertEquals(0, calls)
+      val report = trace.report(MusicResult.FAILED).indexed()
+      val plan = report.routePlans.single()
+      assertEquals(configured.size, plan.configuredScripts)
+      assertTrue(plan.candidates.isEmpty())
+      assertTrue(plan.excluded.any {
+        it.provider == MusicProvider.ACCOUNT && it.reason == MusicRouteDecision.ACCOUNT_NOT_CONFIGURED
+      })
+      assertTrue(plan.excluded.any {
+        it.provider == MusicProvider.BILIBILI && it.reason == MusicRouteDecision.BILIBILI_PATH_DISABLED
+      })
+      assertTrue(plan.excluded.any { it.provider == MusicProvider.SCRIPT && it.reason == expected })
+      assertFalse(report.attempts.any { it.routeStarted == true })
+      assertTrue(report.routesNotStarted.isEmpty()) // There were no candidates to leave pending.
+      assertEquals(0, report.httpRequests)
+    }
+  }
+
+  @Test fun configuredAccountExcludedFromThisRequestIsNotReportedAsLoggedOut() {
+    val snapshot = MusicResolutionSnapshot(1, MusicOptions(), emptyList(), 1)
+    val tracker = MusicSourcePlan(MusicResolutionHealth(), MusicUpstreams())
+    val available = tracker.routes(song, snapshot, setOf("wy"), true, null).single()
+    val trace = MusicPlaybackTrace()
+    assertTrue(tracker.routes(song, snapshot, setOf("wy"), true, trace, setOf(available.source)).isEmpty())
+    val plan = trace.report(MusicResult.FAILED).routePlans.single()
+    assertTrue(plan.excluded.any { it.provider == MusicProvider.ACCOUNT && it.reason == MusicRouteDecision.ROUTE_EXCLUDED })
+    assertFalse(plan.excluded.any { it.reason == MusicRouteDecision.ACCOUNT_NOT_CONFIGURED })
+    assertTrue(plan.candidates.isEmpty())
+  }
+
+  @Test fun routeBudgetSummarizesUnstartedCandidatesWithoutInventingAttempts() = runBlocking {
+    val upstreams = MusicUpstreams()
+    val first = plan(upstreams).first()
+    val routes = List(350) { index -> first.copy(key = first.key.copy(source = "fixture-$index")) }
+    val trace = MusicPlaybackTrace()
+    val resolved = mutableListOf<MusicRoute>()
+    var opened = 0
+    val error = runCatching {
+      MusicSourceScheduler(MusicResolutionHealth(), MusicRouteBackoff(), upstreams).select(
+        routes, MusicOptions(attempts = 1), trace, true,
+        resolve = { route, _, _ ->
+          resolved += route
+          throw MusicResolutionException(MusicFailureKind.NOT_FOUND, "fixture")
+        },
+        open = { _, _ -> opened++; "not reached" })
+    }.exceptionOrNull() as MusicResolutionException
+    assertEquals(MusicFailureKind.NOT_FOUND, error.kind)
+    assertEquals(listOf(routes.first()), resolved)
+    assertEquals(0, opened)
+    val report = trace.report(MusicResult.FAILED).safeForDiagnosticExport()
+    assertEquals(0, report.httpRequests)
+    assertEquals(listOf(MusicRouteDecisionCount(first.provider, MusicRouteDecision.ROUTE_LIMIT, 349)),
+      report.routesNotStarted)
+    assertTrue(report.attempts.single().routeStarted == true)
+    assertTrue(report.events.size < 10)
+    assertTrue(report.events.any { it.error?.kind == MusicFailureKind.NOT_FOUND })
+  }
+
   @Test fun catalogRejectionCannotCrossSelectionOrAccountBoundaries() {
     val run = MusicPlaybackRun(MusicPlaybackTrace())
     val snapshot = MusicResolutionSnapshot(2, MusicOptions(), scripts, 3)
@@ -33,14 +116,27 @@ class MusicSchedulingTest {
     backoff.failed(routes.first().key, musicHttpError(502))
     now = 1_000L
     val trace = MusicPlaybackTrace()
+    val resolved = mutableListOf<MusicRoute>()
+    var opens = 0
     val winner = MusicSourceScheduler(MusicResolutionHealth(), backoff, upstreams).select(
       routes, MusicOptions(attempts = 1), trace, true,
-      resolve = { route, _, offer -> offer.offer(ResolvedMusic(song, "fixture", route.source, route.quality)) },
-      open = { _, _ -> "fixture" })
+      resolve = { route, _, offer ->
+        resolved += route
+        offer.offer(ResolvedMusic(song, "fixture", route.source, route.quality))
+      },
+      open = { _, _ -> opens++; "fixture" })
     assertEquals(routes.last(), winner.route)
-    val skipped = trace.report(MusicResult.READY).safeForDiagnosticExport().events.single { it.outcome == MusicPlaybackOutcome.COOLDOWN }
+    assertEquals(listOf(routes.last()), resolved)
+    assertEquals(1, opens)
+    val report = trace.report(MusicResult.READY).safeForDiagnosticExport()
+    val skipped = report.events.single { it.outcome == MusicPlaybackOutcome.COOLDOWN }
     assertEquals(MusicFailureKind.SERVER, skipped.cooldownKind)
     assertEquals(14_000L, skipped.cooldownMs)
+    assertEquals(MusicRouteDecision.COOLDOWN, skipped.routeDecision)
+    assertEquals(false, report.attempts.single { it.operation == skipped.operation }.routeStarted)
+    assertEquals(listOf(MusicRouteDecisionCount(routes.first().provider, MusicRouteDecision.COOLDOWN, 1)),
+      report.routesNotStarted)
+    assertEquals(1, report.attempts.count { it.routeStarted == true })
   }
 
   @Test fun slowAccountAndTwoRejectedQualitiesLeaveRoomForIndependentSource() = runBlocking {

@@ -107,6 +107,9 @@ internal fun MusicDiagnosticReport.safeForDiagnosticExport(ids: ExportIds = Expo
   selected = ids.source(selected),
   selectedPlatform = safePlatform(selectedPlatform),
   selectedQuality = quality(selectedQuality),
+  routePlans = routePlans.take(MUSIC_ROUTE_PLAN_LIMIT).map { it.bounded() },
+  routePlansOmitted = routePlansOmitted.coerceIn(0, MUSIC_ROUTE_COUNT_LIMIT),
+  routesNotStarted = routesNotStarted.boundedRouteDecisions(),
   events = events.map { event ->
     event.copy(
       platform = safePlatform(event.platform),

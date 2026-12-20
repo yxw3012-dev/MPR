@@ -25,11 +25,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      - name: Verify the exact Phase2 + LogFix source
+      - name: Verify the exact diagnostic-only changes
         run: |
           set -euo pipefail
-          test "$(git rev-parse 'HEAD^1^{tree}')" = '16aa6f9d1c329338295f1ff3d3f7a7c81a8770be'
-          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' '.github/workflows/android-checks.yml' 'work/source/Mpv-infinity-2.1.5/app/src/test/js/music-adapters.test.mjs')"
+          test "$(git rev-parse HEAD^1)" = '1013e8eb2d52b874ac8265059fd33a113b8166f3'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 'b156341055d1d54e5b98e287655c4153f6ccc112'
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' '.github/workflows/android-checks.yml' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicDiagnosticArchive.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicPlaybackTrace.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicRouteDiagnostics.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicSourcePlan.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicSourceScheduler.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/presentation/crash/MusicDiagnosticsScreen.kt' 'work/source/Mpv-infinity-2.1.5/app/src/test/java/app/infinity/mpvz/music/MusicDiagnosticBulkExportTest.kt' 'work/source/Mpv-infinity-2.1.5/app/src/test/java/app/infinity/mpvz/music/MusicSchedulingTest.kt')"
           printf 'Tested source tree: %s\n' '16aa6f9d1c329338295f1ff3d3f7a7c81a8770be'
 
       - uses: actions/setup-java@v5
@@ -105,11 +106,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      - name: Verify the exact Phase2 + LogFix source
+      - name: Verify the exact diagnostic-only changes
         run: |
           set -euo pipefail
-          test "$(git rev-parse 'HEAD^1^{tree}')" = '16aa6f9d1c329338295f1ff3d3f7a7c81a8770be'
-          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' '.github/workflows/android-checks.yml' 'work/source/Mpv-infinity-2.1.5/app/src/test/js/music-adapters.test.mjs')"
+          test "$(git rev-parse HEAD^1)" = '1013e8eb2d52b874ac8265059fd33a113b8166f3'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 'b156341055d1d54e5b98e287655c4153f6ccc112'
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' '.github/workflows/android-checks.yml' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicDiagnosticArchive.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicPlaybackTrace.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicRouteDiagnostics.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicSourcePlan.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/music/MusicSourceScheduler.kt' 'work/source/Mpv-infinity-2.1.5/app/src/main/java/app/infinity/mpvz/presentation/crash/MusicDiagnosticsScreen.kt' 'work/source/Mpv-infinity-2.1.5/app/src/test/java/app/infinity/mpvz/music/MusicDiagnosticBulkExportTest.kt' 'work/source/Mpv-infinity-2.1.5/app/src/test/java/app/infinity/mpvz/music/MusicSchedulingTest.kt')"
           printf 'Tested source tree: %s\n' '16aa6f9d1c329338295f1ff3d3f7a7c81a8770be'
 
       - uses: actions/setup-node@v6

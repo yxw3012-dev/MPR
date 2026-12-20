@@ -59,6 +59,8 @@ internal data class MusicEvent(
   val relatedTraceId: String? = null,
   val cooldownKind: MusicFailureKind? = null,
   val cooldownMs: Long? = null,
+  val routeProvider: MusicProvider? = null,
+  val routeDecision: MusicRouteDecision? = null,
 )
 
 @Serializable
@@ -76,6 +78,9 @@ internal data class MusicAttemptSummary(
   val failure: MusicFailureKind?,
   val httpStatus: Int?,
   val businessCode: String?,
+  val routeProvider: MusicProvider? = null,
+  val routeDecision: MusicRouteDecision? = null,
+  val routeStarted: Boolean? = null,
 )
 
 @Serializable
@@ -127,6 +132,9 @@ internal data class MusicDiagnosticReport(
   val selectedPlatform: String = "",
   val selectedQuality: String = "",
   val media: MusicMediaInfo? = null,
+  val routePlans: List<MusicRoutePlanReport> = emptyList(),
+  val routePlansOmitted: Int = 0,
+  val routesNotStarted: List<MusicRouteDecisionCount> = emptyList(),
 ) {
   /** Build the compact index on the IO writer. Keep all individual attempts, including races. */
   fun indexed(): MusicDiagnosticReport {
@@ -146,10 +154,19 @@ internal data class MusicDiagnosticReport(
         steps.lastOrNull { it.error?.kind == failure.kind && it.error.layer == failure.layer &&
           (it.status != null || it.code != null) }
       }
+      val started = steps.any { it.stage == MusicPlaybackStage.ROUTE && it.outcome == MusicPlaybackOutcome.START }
       MusicAttemptSummary(operation, route.platform, route.source, route.quality, route.score, route.detail,
         result.outcome, result.stage, (last.atMs - route.atMs).coerceAtLeast(0),
         steps.firstOrNull { it.stage == MusicPlaybackStage.FIRST_BYTE }?.durationMs,
-        result.error?.kind, result.status ?: cause?.status, result.code ?: cause?.code)
+        result.error?.kind, result.status ?: cause?.status, result.code ?: cause?.code,
+        routeProvider = route.routeProvider,
+        routeDecision = last.routeDecision ?: result.routeDecision,
+        routeStarted = when {
+          started -> true
+          route.routeDecision in setOf(MusicRouteDecision.CATALOG_REJECTED, MusicRouteDecision.COOLDOWN,
+            MusicRouteDecision.ACCOUNT_NOT_CONFIGURED, MusicRouteDecision.QUALITY_UNSUPPORTED) -> false
+          else -> null
+        })
     }
     val milestones = listOf(MusicPlaybackStage.SEARCH, MusicPlaybackStage.MATCH, MusicPlaybackStage.RESOLVE,
       MusicPlaybackStage.HTTP_HEADERS, MusicPlaybackStage.PREFIX, MusicPlaybackStage.MPV_LOADED,
@@ -194,6 +211,9 @@ private class MusicTraceState(val sink: MusicReportSink?, val clock: () -> Long)
     return causes.getOrPut(root) { ++lastCause }
   }
   val events = ArrayList<MusicEvent>()
+  val routePlans = ArrayList<MusicRoutePlanReport>(MUSIC_ROUTE_PLAN_LIMIT)
+  var routePlansOmitted = 0
+  val routesNotStarted = MusicRouteDecisionCounts()
   // A canceled job may never enter launch. Track the operation from dispatch to completion so
   // the frozen terminal snapshot can close it even if its coroutine has not run yet.
   val pending = mutableMapOf<Int, MusicEvent>()
@@ -288,6 +308,21 @@ class MusicPlaybackTrace private constructor(
     state.revision = revision
     state.account = account
   }
+  internal fun routePlan(plan: MusicRoutePlanReport) = synchronized(state) {
+    if (state.terminal) return@synchronized
+    if (state.routePlans.size < MUSIC_ROUTE_PLAN_LIMIT) state.routePlans.add(plan.bounded())
+    else {
+      // Keep the earliest observations and the latest re-resolution, not an unbounded history.
+      state.routePlans[MUSIC_ROUTE_PLAN_LIMIT - 1] = plan.bounded()
+      state.routePlansOmitted = (state.routePlansOmitted + 1).coerceAtMost(MUSIC_ROUTE_COUNT_LIMIT)
+    }
+    Unit
+  }
+
+  internal fun routesNotStarted(counts: List<MusicRouteDecisionCount>) = synchronized(state) {
+    if (!state.terminal) counts.forEach { state.routesNotStarted.add(it.provider, it.reason, it.count) }
+  }
+
   internal fun stable() = synchronized(state) {
     if (!state.stable && !state.terminal) {
       state.stable = true
@@ -380,6 +415,8 @@ class MusicPlaybackTrace private constructor(
     problem: MusicProblem? = null,
     relatedTraceId: String? = null,
     cooldown: Pair<MusicFailureKind, Long>? = null,
+    routeProvider: MusicProvider? = null,
+    routeDecision: MusicRouteDecision? = null,
   ) {
     val level = when {
       outcome == MusicPlaybackOutcome.ERROR || outcome == MusicPlaybackOutcome.TIMEOUT -> MusicLogLevel.ERROR
@@ -392,7 +429,8 @@ class MusicPlaybackTrace private constructor(
       nanos?.let { (it / 1_000_000).coerceAtLeast(0) }, status, code?.takeIf { it.matches(businessCode) },
       count, score, MusicRedaction.clean(detail, 220), problem,
       cooldownKind = cooldown?.first, cooldownMs = cooldown?.second,
-      relatedTraceId = relatedTraceId?.takeIf { it.matches(traceReference) })
+      relatedTraceId = relatedTraceId?.takeIf { it.matches(traceReference) },
+      routeProvider = routeProvider, routeDecision = routeDecision)
     synchronized(state) { state.append(event) }
   }
 
@@ -443,6 +481,8 @@ class MusicPlaybackTrace private constructor(
       selected = state.selected, selectedPlatform = state.selectedPlatform, selectedQuality = state.selectedQuality,
       startupMs = state.startup, httpRequests = state.requests.get(),
       recoveries = state.recoveries, suppressed = state.suppressed, events = state.events.toList(), media = state.media,
+      routePlans = state.routePlans.toList(), routePlansOmitted = state.routePlansOmitted,
+      routesNotStarted = state.routesNotStarted.snapshot(),
     )
   }
 
@@ -451,7 +491,8 @@ class MusicPlaybackTrace private constructor(
     val at = elapsedMs
     for (route in state.pending.values.toList()) {
       state.append(route.copy(atMs = at, outcome = MusicPlaybackOutcome.CANCELLED,
-        durationMs = at - route.atMs, score = null, detail = MusicRedaction.clean(reason)))
+        durationMs = at - route.atMs, score = null, detail = MusicRedaction.clean(reason),
+        routeDecision = MusicRouteDecision.SUPERSEDED))
     }
     record(MusicPlaybackStage.END, MusicPlaybackOutcome.SUPERSEDED, detail = reason)
     publish(if (played) MusicResult.ENDED else MusicResult.CANCELLED)
