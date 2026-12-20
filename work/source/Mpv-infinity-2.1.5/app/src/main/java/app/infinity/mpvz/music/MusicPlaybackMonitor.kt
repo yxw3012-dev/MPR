@@ -40,6 +40,8 @@ internal class MusicPlaybackMonitor(
   val needsBitrate get() = !observedBitrate && startupMs < MUSIC_STARTUP_MS + 10_000
   private var output = false
   private var continuousSince: Long? = null
+  var stable = false
+    private set
   private var evidenceAt: Long? = null
   private var duration = 0.0
   var confirmed = false
@@ -130,7 +132,10 @@ internal class MusicPlaybackMonitor(
         position = pos
         if (decoded && output && evidenceAt?.let { now - it <= 1500 } == true) {
           if (now - progressAt > 2000 || continuousSince == null) continuousSince = now
-          if (now - requireNotNull(continuousSince) >= 10_000) trace().stable()
+          if (!stable && now - requireNotNull(continuousSince) >= 10_000) {
+            stable = true
+            trace().stable()
+          }
           progressAt = now
           if (!confirmed) {
             confirmed = true

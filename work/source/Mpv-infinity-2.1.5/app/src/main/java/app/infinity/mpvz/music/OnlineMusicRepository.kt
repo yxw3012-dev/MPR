@@ -32,6 +32,51 @@ class OnlineMusicRepository(val context: Context) {
     it.id==id && sourceRecoveryComplete && !sourceStorage.state.value.requiresRestart && !sourceTasks.blocked(id)
   } }
   val bilibili=BilibiliMusicApi()
+  internal val routeMemory = MusicPlaybackMemory(
+    { key -> prefs.getString(key, null) },
+    { key, value -> prefs.edit().putString(key, value).apply() },
+  )
+
+  internal fun onStableMusic(ticket: MusicPlaybackRequests.Ticket) {
+    val source = ticket.source ?: return
+    val evidence = source.memory ?: return
+    catalogScope.launch {
+      try {
+        playbackRequests.ifCurrent(ticket) {
+          if (ticket.source !== source || ticket.failure != null || !ticket.connected) return@ifCurrent
+          resolutionState.ifCurrent(source.revision) {
+            if (evidence.part != null) {
+              val saved = routeMemory.get(evidence.key)
+              if (saved.preferred != evidence.part && evidence.part !in saved.denied)
+                MusicFeedback.pending.value = MusicQuestion(ticket.id, evidence)
+            } else if (evidence.route.platform != "bili") {
+              routeMemory.change(evidence.key) { it.stable(evidence.route) }
+            }
+          }
+        }
+      } catch (_: Exception) {
+        source.trace.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.ERROR, detail = "source-memory")
+      }
+    }
+  }
+
+  internal fun answerMusic(ticket: MusicPlaybackRequests.Ticket, question: MusicQuestion, correct: Boolean): Boolean {
+    var accepted = false
+    playbackRequests.ifCurrent(ticket) {
+      val source = ticket.source ?: return@ifCurrent
+      val part = question.evidence.part ?: return@ifCurrent
+      if (ticket.id != question.ticket || source.memory !== question.evidence || ticket.failure != null) return@ifCurrent
+      resolutionState.ifCurrent(source.revision) decision@{
+        if (MusicFeedback.pending.value !== question) return@decision
+        routeMemory.change(question.evidence.key) { it.feedback(part, correct) }
+        if (!correct) source.resolved?.let { resolver.reject(it, quarantine = false) }
+        source.trace.record(MusicPlaybackStage.MATCH,
+          if (correct) MusicPlaybackOutcome.OK else MusicPlaybackOutcome.REJECTED, detail = "user-feedback")
+        accepted = true
+      }
+    }
+    return accepted
+  }
   private val kgDevice by lazy {prefs.getString("kg.device_mid",null)?:KugouAccountApi.md5(UUID.randomUUID().toString()).also{check(prefs.edit().putString("kg.device_mid",it).commit())}}
   val kugou=KugouAccountApi({cookie("kg")},{kgDevice})
   val platformApi=PlatformMusicApi(this)

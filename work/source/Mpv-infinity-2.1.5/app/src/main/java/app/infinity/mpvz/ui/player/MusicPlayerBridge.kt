@@ -49,6 +49,7 @@ internal class MusicPlayerBridge(
     repo.resolutionSnapshot().revision
   }
   private val file = MusicMpvFile(url)
+  private var memorySubmitted = false
   private var disposed = false
   private var pending = false
   private var ended = false
@@ -172,6 +173,10 @@ internal class MusicPlayerBridge(
         return
       }
       MusicPlaybackDecision.Wait -> Unit
+    }
+    if (monitor.stable && !memorySubmitted && current()) {
+      memorySubmitted = true
+      repo.onStableMusic(ticket)
     }
     if (monitor.confirmed) run.lastPosition = monitor.position
     if (pendingBitrate && (sample.bitrate ?: 0) > 0) {

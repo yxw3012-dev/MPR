@@ -17,12 +17,14 @@ internal data class MusicPlayingSource(
   val cacheKey: String? = null,
   val revision: Long = -1,
   val admission: MusicCacheAdmission? = null,
+  val memory: MusicRouteEvidence? = null,
 )
 
 /** A request survives bounded MPV reloads. Its individual loopback URLs do not. */
 internal class MusicPlaybackRun(
   val trace: MusicPlaybackTrace,
   val skipped: Set<String> = emptySet(),
+  val probe: MusicProvider? = null,
 ) {
   @Volatile var skipLocal = false
   @Volatile var deadline: Long? = null
@@ -56,6 +58,7 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
     internal val streams = mutableSetOf<() -> Unit>()
     internal var connected = false
     @Volatile var source: MusicPlayingSource? = null
+    @Volatile var unavailableReason: String? = null
     @Volatile var exhausted = false
     // A final upstream error can precede native progress (especially a truncated buffered file).
     // Retain its origin through this load, never carry it into a new playback ticket.
@@ -78,6 +81,7 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
 
   private fun replace(next: Ticket?): () -> Unit {
     val previous = selected
+    previous?.let { MusicFeedback.clear(it.id) }
     selected = next
     val jobs = previous?.jobs.orEmpty().toList()
     val streams = previous?.streams.orEmpty().toList()

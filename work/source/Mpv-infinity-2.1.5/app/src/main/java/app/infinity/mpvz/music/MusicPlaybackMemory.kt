@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+package app.infinity.mpvz.music
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/** No URLs, headers, raw platform responses or runtime tickets cross this boundary. */
+@Serializable
+internal data class VideoPart(val id: String, val from: Double? = null, val until: Double? = null) {
+  fun valid() = id.matches(Regex("BV[a-zA-Z0-9]+:[1-9][0-9]*")) &&
+    ((from == null && until == null) ||
+      (from != null && until != null && from >= 0 && until > from && until.isFinite()))
+}
+
+@Serializable
+internal data class PlayedRoute(val platform: String, val source: String, val digest: String) {
+  fun matches(route: MusicRoute) = platform == route.platform && source == route.source &&
+    digest == route.script?.digest.orEmpty()
+}
+
+@Serializable
+internal data class SongRoutes(
+  val preferred: VideoPart? = null,
+  val denied: Set<VideoPart> = emptySet(),
+  val recent: List<PlayedRoute> = emptyList(),
+) {
+  fun stable(route: PlayedRoute) = if (route.platform == "bili") this
+    else copy(recent = (listOf(route) + recent).distinct().take(8))
+
+  fun feedback(part: VideoPart, correct: Boolean): SongRoutes {
+    require(part.valid())
+    return if (correct) copy(preferred = part, denied = denied - part)
+      else copy(preferred = preferred?.takeUnless { it == part }, denied = denied + part)
+  }
+
+  // Only reorder eligible routes. Never synthesize a route, revive a revoked script or
+  // let yesterday's quality jump ahead of the current quality policy.
+  fun prioritize(routes: MutableList<MusicRoute>) {
+    val first = mutableListOf<MusicRoute>()
+    if (preferred != null) routes.firstOrNull { it.provider == MusicProvider.BILIBILI }?.let { first.add(it) }
+    for (item in recent) routes.firstOrNull { item.matches(it) }?.let { first.add(it) }
+    if (first.isEmpty()) return
+    routes.removeAll(first.toSet())
+    routes.addAll(0, first.distinct().map { it.copy(reason = "remembered " + it.reason) })
+  }
+}
+
+internal class MusicPlaybackMemory(
+  private val read: (String) -> String?,
+  private val write: (String, String) -> Unit,
+) {
+  companion object {
+    // Use the repository's existing song identity and opaque account scope. Never merge by title.
+    fun key(epoch: String, song: OnlineSong) = "song-routes-v1." +
+      MusicTrackScope.owner(listOf(epoch, song.kind, song.platform, song.id).joinToString("\u0000"))
+  }
+
+  @Synchronized fun get(key: String): SongRoutes = runCatching {
+    read(key)?.let { Json.decodeFromString<SongRoutes>(it) }
+  }.getOrNull() ?: SongRoutes()
+
+  @Synchronized fun change(key: String, update: (SongRoutes) -> SongRoutes) {
+    val before = get(key)
+    val after = update(before)
+    if (after != before) write(key, Json.encodeToString(after))
+  }
+}
+
+internal data class MusicRouteEvidence(
+  val key: String,
+  val route: PlayedRoute,
+  val part: VideoPart?,
+  val title: String,
+  val candidate: String,
+)
+
+internal data class MusicQuestion(val ticket: Long, val evidence: MusicRouteEvidence)
+internal object MusicFeedback {
+  val pending = kotlinx.coroutines.flow.MutableStateFlow<MusicQuestion?>(null)
+  fun clear(ticket: Long) {
+    val old = pending.value ?: return
+    if (old.ticket == ticket) pending.compareAndSet(old, null)
+  }
+}

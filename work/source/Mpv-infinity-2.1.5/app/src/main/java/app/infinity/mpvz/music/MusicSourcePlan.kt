@@ -66,6 +66,13 @@ internal class MusicSourcePlan(
   private val upstreams: MusicUpstreams,
   private val allowBili: Boolean = false,
 ) {
+  fun blockedReason(options: MusicOptions): String? {
+    val families = options.playbackFamilies
+    if (families.official || families.scripts) return null
+    if (!families.bili) return "在线播放音源已全部关闭，请在音源管理中开启"
+    return if (allowBili) null else "B 站原生播放通道尚未接通，请开启其他音源"
+  }
+
   fun routes(
     song: OnlineSong,
     snapshot: MusicResolutionSnapshot,

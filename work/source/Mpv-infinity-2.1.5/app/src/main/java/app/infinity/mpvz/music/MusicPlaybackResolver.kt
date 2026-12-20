@@ -79,18 +79,31 @@ internal class MusicPlaybackResolver(
         setOf(song.platform) else emptySet()
       trace?.configuration(snapshot.revision, accounts.isNotEmpty())
       val routes = plan.routes(song, snapshot, accounts, playback, trace, exclude).toMutableList()
-      val cached = if (force) null else state.cached(song, snapshot, playback, trace)
+      val probe = ticket?.run?.probe
+      if (probe != null) routes.removeAll { it.provider != probe }
+      val history = if (ticket == null || probe != null) SongRoutes() else
+        snapshot.audioCacheScope?.let { repo.routeMemory.get(MusicPlaybackMemory.key(it.accountEpoch, song)) }
+          ?: SongRoutes()
+      if (ticket != null && routes.isEmpty()) ticket.unavailableReason = plan.blockedReason(snapshot.options)
+      val cached = if (force || probe != null) null else state.cached(song, snapshot, playback, trace)
       if (cached != null && cached.source !in exclude && !badLinks.blocked(cached.url) &&
         ticket?.run?.rejected?.blocked(cached.url) != true
       ) {
         val origin = routes.firstOrNull { it.source == cached.source && it.platform == cached.song.platform }
-        if (origin != null) {
+        if (origin != null && origin.provider != MusicProvider.BILIBILI) {
           routes.add(0, origin.copy(provider = MusicProvider.CACHE, priority = 150, key = origin.key.copy(quality = cached.quality),
             cached = cached, reason = "cached-link"))
           trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.CACHE_HIT, detail = "link")
         }
       } else {
         trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.REFRESH, detail = "link")
+      }
+      history.prioritize(routes)
+      if (routes.firstOrNull()?.reason?.startsWith("remembered ") == true)
+        trace?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.REUSED, detail = "stable-source")
+      if (playback && !snapshot.options.autoSwitch && routes.isNotEmpty()) {
+        val chosen = routes.first()
+        routes.removeAll { it.source != chosen.source || it.platform != chosen.platform }
       }
       val loaded = mutableMapOf<String, String>()
       val codeLock = Mutex()
@@ -139,7 +152,7 @@ internal class MusicPlaybackResolver(
             MusicProvider.BILIBILI -> if (song.platform == "bili") {
               repo.bilibili.direct(song, child, safe)
             } else {
-              repo.bilibili.fallbackCandidates(song, child, health, safe)
+              repo.bilibili.fallbackCandidates(song, child, health, safe, history)
             }
           }
         },
@@ -157,7 +170,7 @@ internal class MusicPlaybackResolver(
         val media = selection.media as? MusicMedia
         if (media != null && !media.allowsCaching) {
           state.invalidate(selection.resolved)
-        } else if (remember && selection.route.provider != MusicProvider.CACHE) {
+        } else if (remember && probe == null && selection.route.provider != MusicProvider.CACHE) {
           state.remember(song, snapshot, selection.resolved, playback)
         }
         selection
