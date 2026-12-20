@@ -34,7 +34,7 @@ data class OnlinePageData(val tracks:List<String> = emptyList(),val entities:Lis
 data class OnlineAccountData(val nickname:String="",val loggedIn:Boolean=false,val verified:Boolean=false,val avatar:String?=null)
 data class OnlineSourceData(val id:String,val name:String,val version:String,val digest:String,val origin:String,val enabled:Boolean,val authorized:Boolean,val internet:Boolean,val http:Boolean,val status:String="")
 enum class OnlinePlaybackFamily { OFFICIAL, SCRIPTS, BILI }
-data class OnlinePlaybackFamilies(val official:Boolean=true,val scripts:Boolean=true,val bili:Boolean=false,val biliAvailable:Boolean=false) {
+data class OnlinePlaybackFamilies(val official:Boolean=true,val scripts:Boolean=true,val bili:Boolean=false) {
   fun with(family:OnlinePlaybackFamily,enabled:Boolean)=when(family) {
     OnlinePlaybackFamily.OFFICIAL -> copy(official=enabled)
     OnlinePlaybackFamily.SCRIPTS -> copy(scripts=enabled)

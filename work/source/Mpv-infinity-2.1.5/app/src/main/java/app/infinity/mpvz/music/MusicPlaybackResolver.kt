@@ -17,10 +17,8 @@ internal class MusicPlaybackResolver(
   private val backoff = MusicRouteBackoff()
   private val upstreams = MusicUpstreams()
   private val badLinks = MusicFailedLinks()
-  // Only a provisioned adapter may expose native video playback. Search access is independent.
   private val video = repo.nativeVideo
-  val hasVideoPlayback get() = video != null
-  private val plan = MusicSourcePlan(health, upstreams, allowBili = hasVideoPlayback)
+  private val plan = video.plan(health, upstreams)
   private val scheduler = MusicSourceScheduler(health, backoff, upstreams)
   private val locks = Array(32) { Mutex() }
 
@@ -92,9 +90,10 @@ internal class MusicPlaybackResolver(
         routes.removeAll { it.provider != probe }
         trace?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.START, detail = "isolated-probe=$probe")
       }
-      val history = if (ticket == null || probe != null) SongRoutes() else
+      val saved = if (ticket == null) SongRoutes() else
         snapshot.audioCacheScope?.let { repo.routeMemory.get(MusicPlaybackMemory.key(it.accountEpoch, song)) }
           ?: SongRoutes()
+      val history = if (probe == null) saved else SongRoutes(denied = saved.denied)
       if (ticket != null && routes.isEmpty()) ticket.unavailableReason =
         plan.blockedReason(planning.options) ?: if (probe != null) "指定音源没有可用的播放路径" else null
       val cached = if (force || probe != null) null else state.cached(song, snapshot, playback, trace)
@@ -161,11 +160,7 @@ internal class MusicPlaybackResolver(
               }
               safe.offer(link)
             }
-            MusicProvider.BILIBILI -> if (song.platform == "bili") {
-              requireNotNull(video).direct(song, child, safe)
-            } else {
-              requireNotNull(video).fallbackCandidates(song, child, health, safe, history)
-            }
+            MusicProvider.BILIBILI -> video.resolve(song, child, health, safe, history)
           }
         },
         open = open, discard = discard,
@@ -182,7 +177,8 @@ internal class MusicPlaybackResolver(
         val media = selection.media as? MusicMedia
         if (media != null && !media.allowsCaching) {
           state.invalidate(selection.resolved)
-        } else if (remember && probe == null && selection.route.provider != MusicProvider.CACHE) {
+        } else if (remember && probe == null && selection.route.provider != MusicProvider.CACHE &&
+          selection.route.provider != MusicProvider.BILIBILI) {
           state.remember(song, snapshot, selection.resolved, playback)
         }
         selection

@@ -1026,10 +1026,7 @@ object PlaybackSession : MPVLib.EventObserver {
     val available = when (provider) {
       app.infinity.mpvz.music.MusicProvider.ACCOUNT -> enabled.official
       app.infinity.mpvz.music.MusicProvider.SCRIPT -> enabled.scripts
-      app.infinity.mpvz.music.MusicProvider.BILIBILI -> {
-        if (!repo.resolver.hasVideoPlayback) return@withLock "B 站原生播放通道尚未接通"
-        enabled.bili
-      }
+      app.infinity.mpvz.music.MusicProvider.BILIBILI -> enabled.bili
       app.infinity.mpvz.music.MusicProvider.CACHE -> false
     }
     if (!available) return@withLock "请先在音源管理中开启该音源"

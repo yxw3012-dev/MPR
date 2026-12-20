@@ -24,7 +24,7 @@ class MusicPlaybackFamilyTest {
       assertEquals(bili,plan.any{it.provider==MusicProvider.BILIBILI})
       assertFalse(plan.any{it.source=="two"})
       assertEquals(bili,routes(settings,true,track.copy(platform="bili")).isNotEmpty())
-      // Even explicit taps and a B-only preference cannot open the unverified production channel.
+      // Missing adapters cannot be enabled by preferences alone.
       assertFalse(routes(settings,false).any{it.provider==MusicProvider.BILIBILI})
       assertTrue(routes(settings,false,track.copy(platform="bili")).isEmpty())
     }

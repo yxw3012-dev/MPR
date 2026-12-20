@@ -94,7 +94,7 @@ class MusicSchedulingTest {
       val trace = MusicPlaybackTrace()
       val planner = MusicSourcePlan(health, upstreams)
       val snapshot = MusicResolutionSnapshot(1, settings, configured, 1)
-      // Use the same default Bilibili gate as production.
+      // An isolated planner without a video adapter must report the missing provider.
       val planned = planner.routes(track, snapshot, emptySet(), true, trace)
       assertTrue(planned.isEmpty())
       var calls = 0

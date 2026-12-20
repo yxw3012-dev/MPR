@@ -74,6 +74,61 @@ class MusicBiliDiagnosticsTest {
     } finally { fixture.close() }
   }
 
+  @Test fun nativePlannerAndSchedulerReachBothVideoEntryPoints() = runBlocking {
+    val only = MusicOptions(autoSwitch = false, crossPlatform = false,
+      playbackFamilies = MusicPlaybackFamilies(false, false, true))
+    val direct = OnlineSong("bili", "BVone:42", "视频")
+    for (song in listOf(direct, original)) {
+      val fixture = MusicSourceReplayTest.ApiFixture("ok")
+      try {
+        val provider = NativeVideoPlayback(fixture.api)
+        val health = MusicResolutionHealth()
+        val upstreams = MusicUpstreams()
+        val planner = provider.plan(health, upstreams)
+        val snapshot = MusicResolutionSnapshot(1, only, emptyList(), 1)
+        val off = snapshot.copy(options = only.copy(playbackFamilies = MusicPlaybackFamilies(false,false,false)))
+        assertTrue(planner.routes(song, off, emptySet(), true, null).isEmpty())
+        assertTrue(planner.routes(song, snapshot, emptySet(), false, null).isEmpty())
+        assertEquals(0, fixture.calls.get())
+        val routes = planner.routes(song, snapshot, emptySet(), true, null)
+        assertEquals(MusicProvider.BILIBILI, routes.single().provider)
+        assertFalse(routes.single().fallback)
+        val selected = MusicSourceScheduler(health, MusicRouteBackoff(), upstreams).select(
+          routes, only, trace(), true,
+          resolve = { _, child, offer -> provider.resolve(song, child, health, offer, SongRoutes()) },
+          open = { value, _ -> value.song.id })
+        assertEquals("BVone:42", selected.media)
+        assertEquals(if (song == direct) 0 else 1, fixture.search.get())
+        assertEquals(1, fixture.play.get())
+      } finally { fixture.close() }
+    }
+  }
+
+  @Test fun failedAccountAdvancesToVideoButNeverOffersAPreview() = runBlocking {
+    val fixture = MusicSourceReplayTest.ApiFixture("preview")
+    try {
+      val provider = NativeVideoPlayback(fixture.api)
+      val health = MusicResolutionHealth()
+      val upstreams = MusicUpstreams()
+      val settings = MusicOptions(crossPlatform = false, attempts = 2,
+        playbackFamilies = MusicPlaybackFamilies(true, false, true))
+      val routes = provider.plan(health, upstreams).routes(original,
+        MusicResolutionSnapshot(1, settings, emptyList(), 1), setOf("tx"), true, null)
+      assertEquals(listOf(MusicProvider.ACCOUNT, MusicProvider.BILIBILI), routes.map { it.provider })
+      val opened = mutableListOf<String>()
+      val selected = MusicSourceScheduler(health, MusicRouteBackoff(), upstreams).select(
+        routes, settings, trace(), true,
+        resolve = { route, child, offer ->
+          if (route.provider == MusicProvider.ACCOUNT)
+            throw MusicResolutionException(MusicFailureKind.NOT_FOUND, "fixture")
+          provider.resolve(original, child, health, offer, SongRoutes())
+        }, open = { value, _ -> opened.add(value.song.id); value.song.id })
+      assertTrue(selected.route.fallback)
+      assertEquals(listOf("BVtwo:42"), opened)
+      assertEquals(2, fixture.play.get())
+    } finally { fixture.close() }
+  }
+
   @Test fun cancellingTheActualSearchNeverBecomesANegativeSample() = runBlocking {
     val fixture = MusicSourceReplayTest.ApiFixture("cancel")
     val trace = trace()

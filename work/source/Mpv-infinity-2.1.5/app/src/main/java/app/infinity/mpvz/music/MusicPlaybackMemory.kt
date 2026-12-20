@@ -84,8 +84,17 @@ internal object MusicFeedback {
   }
 }
 
-/** Search is always separate. Only pass a provider backed by an authorized audio channel. */
+/** Native playback for permitted media. Never substitute the catalogue or a script for a grant. */
 internal class NativeVideoPlayback(private val api: BilibiliMusicApi) {
+  fun plan(health: MusicResolutionHealth, upstreams: MusicUpstreams) =
+    MusicSourcePlan(health, upstreams, allowBili = true)
+
+  suspend fun resolve(song: OnlineSong, trace: MusicPlaybackTrace?, health: MusicResolutionHealth,
+    offer: MusicOffer, history: SongRoutes) {
+    if (song.platform == "bili") direct(song, trace, offer)
+    else fallbackCandidates(song, trace, health, offer, history)
+  }
+
   suspend fun direct(song: OnlineSong, trace: MusicPlaybackTrace?, offer: MusicOffer) =
     api.direct(song, trace, offer)
 

@@ -131,6 +131,11 @@ internal class MusicSourcePlan(
         recordPlan()
         return emptyList()
       }
+      song.platform == "bili" && !playback -> {
+        excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.NOT_APPLICABLE)
+        recordPlan()
+        return emptyList()
+      }
       song.platform == "bili" && biliUnavailable != null -> {
         excludedBy(MusicProvider.BILIBILI, biliUnavailable)
         recordPlan()

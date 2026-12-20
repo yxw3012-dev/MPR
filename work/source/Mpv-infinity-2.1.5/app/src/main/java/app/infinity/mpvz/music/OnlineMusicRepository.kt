@@ -15,11 +15,7 @@ import java.io.File
 import java.util.UUID
 import java.security.MessageDigest
 
-class OnlineMusicRepository internal constructor(
-  val context: Context,
-  internal val nativeVideo: NativeVideoPlayback?,
-) {
-  constructor(context: Context) : this(context, null)
+class OnlineMusicRepository(val context: Context) {
   val json=Json { ignoreUnknownKeys=true; encodeDefaults=true }
   private val prefs=EncryptedSharedPreferences.create(context,"online_music_v6",MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
   private val dir=File(context.filesDir,"music_sources").apply { mkdirs() }
@@ -35,7 +31,9 @@ class OnlineMusicRepository internal constructor(
   internal val runtime=LxRuntime(context, resolutionHealth) { id -> sources.value.firstOrNull {
     it.id==id && sourceRecoveryComplete && !sourceStorage.state.value.requiresRestart && !sourceTasks.blocked(id)
   } }
-  val bilibili=BilibiliMusicApi()
+  // Share the visitor lifecycle, rate-limit cooldown and metadata caches across the two paths.
+  val bilibili = BilibiliMusicApi()
+  internal val nativeVideo = NativeVideoPlayback(bilibili)
   internal val routeMemory = MusicPlaybackMemory(
     { key -> prefs.getString(key, null) },
     { key, value -> prefs.edit().putString(key, value).apply() },
