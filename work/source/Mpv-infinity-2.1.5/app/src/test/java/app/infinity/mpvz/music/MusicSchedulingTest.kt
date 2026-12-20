@@ -80,7 +80,7 @@ class MusicSchedulingTest {
   }
 
   @Test fun noRouteReportsTheActualPlannerGatesWithoutTryingAnything() = runBlocking {
-    val settings = MusicOptions(quality = "320k", downgrade = false, autoSwitch = true, crossPlatform = true)
+    val settings = MusicOptions(quality = "320k", downgrade = false, autoSwitch = true, crossPlatform = true, playbackFamilies = MusicPlaybackFamilies(bili = true))
     val disabled = scripts.first().copy(enabled = false, platforms = mapOf("tx" to listOf("320k")))
     val unsupported = scripts.first().copy(enabled = true, platforms = mapOf("tx" to listOf("128k")))
     val track = song.copy(platform = "tx")
@@ -337,7 +337,7 @@ class MusicSchedulingTest {
     time += 600_001
     assertFalse(origins.related(first, second))
     assertEquals("two", plan(origins)[1].source)
-    assertFalse(plan(origins, MusicOptions(crossPlatform = false, playbackFamilies = MusicPlaybackFamilies(bili = true))).any { it.source == "bilibili" })
+    assertTrue(plan(origins, MusicOptions(crossPlatform = false, playbackFamilies = MusicPlaybackFamilies(bili = true))).any { it.source == "bilibili" })
   }
 
   @Test fun retryAfterIsRespectedAcrossQualitiesButOnlyForTheAffectedRevision() {

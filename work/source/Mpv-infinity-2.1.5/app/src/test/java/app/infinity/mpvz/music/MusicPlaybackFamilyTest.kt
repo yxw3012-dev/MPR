@@ -30,9 +30,19 @@ class MusicPlaybackFamilyTest {
     }
   }
 
+  @Test fun independentVideoDoesNotDependOnScriptSettings() {
+    val only = MusicOptions(autoSwitch=false,crossPlatform=false,lockedSource="one",
+      playbackFamilies=MusicPlaybackFamilies(false,false,true))
+    assertFalse(routes(only,true).single().fallback)
+    assertEquals(MusicProvider.BILIBILI,routes(only,true).single().provider)
+    assertTrue(routes(only,false).isEmpty())
+    val all = only.copy(autoSwitch=true,playbackFamilies=MusicPlaybackFamilies(true,true,true))
+    assertEquals(setOf("account.wy","one","bilibili"),routes(all,true).map { it.source }.toSet())
+  }
+
   @Test fun closingScriptsSuspendsThePinWithoutDestroyingItsSelection() {
     val pinned=MusicOptions(lockedSource="one")
-    assertEquals(setOf("one"),routes(pinned,false).map{it.source}.toSet())
+    assertEquals(setOf("account.wy","one"),routes(pinned,false).map{it.source}.toSet())
     val paused=MusicOptionsPatch(scriptPlayback=false).apply(pinned)
     assertEquals("one",paused.lockedSource)
     assertEquals(setOf("account.wy"),routes(paused,false).map{it.source}.toSet())

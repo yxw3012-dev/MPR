@@ -156,7 +156,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
               SourceRow("移除音源",height=56,danger=true){screen="remove"}
             }
             "strategy"->{
-              SourceHint("第三方音源开启时，固定后只使用所选脚本。关闭第三方音源会暂停固定选择，再次开启时恢复。",3)
+              SourceHint("固定只限制第三方脚本，不影响官方直连和 B 站。关闭第三方音源会暂停固定选择。",3)
               SourceRow("自动","推荐",checked=state.fixed==null){if(state.connected)perform{state.backend!!.sourceAction("fixed","")} else state.fixed=null}
               state.sources.filter{it.authorized&&(state.connected||it.status.isEmpty())}.forEach{s->SourceRow(s.name,if(s.enabled)s.summary else "已停用，启用后可选择",checked=state.fixed==s.id,enabled=s.enabled){if(state.connected)perform{state.backend!!.sourceAction("fixed",s.nativeId)} else state.fixed=s.id}}
             }

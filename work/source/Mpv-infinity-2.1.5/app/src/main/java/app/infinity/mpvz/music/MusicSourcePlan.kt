@@ -80,8 +80,8 @@ internal class MusicSourcePlan(
     val locked = if (families.scripts) options.lockedSource else ""
     // A preference is not platform authorization. The production capability gate remains closed.
     val biliUnavailable = when {
-      !allowBili -> MusicRouteDecision.BILIBILI_PATH_DISABLED
       !families.bili -> MusicRouteDecision.PLAYBACK_FAMILY_OFF
+      !allowBili -> MusicRouteDecision.BILIBILI_PATH_DISABLED
       else -> null
     }
     val cross = options.autoSwitch && options.crossPlatform && locked.isEmpty()
@@ -132,7 +132,7 @@ internal class MusicSourcePlan(
       else -> {
         if (!families.official) {
           excludedBy(MusicProvider.ACCOUNT, MusicRouteDecision.PLAYBACK_FAMILY_OFF)
-        } else if (locked.isEmpty() && song.platform in setOf("tx", "wy")) {
+        } else if (song.platform in setOf("tx", "wy")) {
           val account = "account.${song.platform}"
           val qualities = if (song.platform == "tx") listOf("flac", "320k", "128k")
             else listOf("hires", "flac", "320k", "128k")
@@ -199,17 +199,15 @@ internal class MusicSourcePlan(
             }
           }
         }
-        if (playback && options.autoSwitch && locked.isEmpty()) {
-          when {
-            !cross -> excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.CROSS_PLATFORM_OFF)
-            biliUnavailable != null -> excludedBy(MusicProvider.BILIBILI, biliUnavailable)
-            else -> add(MusicProvider.BILIBILI, "bili", "bilibili", "dash", 74, "independent-video", fallback = true)
-          }
-        } else excludedBy(MusicProvider.BILIBILI, when {
-          !playback -> MusicRouteDecision.NOT_APPLICABLE
-          !options.autoSwitch -> MusicRouteDecision.AUTO_SWITCH_OFF
-          else -> MusicRouteDecision.FIXED_SOURCE
-        })
+        // The script pin and cross-catalogue lookup apply only to scripts.
+        when {
+          !playback -> excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.NOT_APPLICABLE)
+          biliUnavailable != null -> excludedBy(MusicProvider.BILIBILI, biliUnavailable)
+          !options.autoSwitch && routes.isNotEmpty() ->
+            excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.AUTO_SWITCH_OFF)
+          else -> add(MusicProvider.BILIBILI, "bili", "bilibili", "dash",
+            if (routes.isEmpty()) 100 else 74, "independent-video", fallback = routes.isNotEmpty())
+        }
       }
     }
     recordPlan()
