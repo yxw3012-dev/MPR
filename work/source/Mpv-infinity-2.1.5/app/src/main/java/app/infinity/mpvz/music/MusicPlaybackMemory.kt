@@ -83,3 +83,13 @@ internal object MusicFeedback {
     if (old.ticket == ticket) pending.compareAndSet(old, null)
   }
 }
+
+/** Search is always separate. Only pass a provider backed by an authorized audio channel. */
+internal class NativeVideoPlayback(private val api: BilibiliMusicApi) {
+  suspend fun direct(song: OnlineSong, trace: MusicPlaybackTrace?, offer: MusicOffer) =
+    api.direct(song, trace, offer)
+
+  suspend fun fallbackCandidates(song: OnlineSong, trace: MusicPlaybackTrace?,
+    health: MusicResolutionHealth, offer: MusicOffer, history: SongRoutes) =
+    api.fallbackCandidates(song, trace, health, offer, history)
+}

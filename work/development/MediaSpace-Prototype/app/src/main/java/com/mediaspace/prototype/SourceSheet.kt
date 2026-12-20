@@ -100,10 +100,12 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
           SourceFamilyRow("第三方音源","控制已启用脚本的播放，不改变下方各脚本设置",families?.scripts==true,editable) {
             setFamily(OnlinePlaybackFamily.SCRIPTS,it)
           }
-          SourceFamilyRow("B 站","仅允许可用的授权通道；当前版本暂不能原生播放",families?.bili==true,editable) {
+          val available = families?.biliAvailable == true
+          SourceFamilyRow("B 站",if (available) "支持独立点播和歌曲匹配" else "原生播放通道尚未接通",
+            available && families?.bili==true,editable && available) {
             setFamily(OnlinePlaybackFamily.BILI,it)
           }
-          if(families!=null && !families.official && !families.scripts) {
+          if(families!=null && !families.official && !families.scripts && !(available && families.bili)) {
             SourceHint("当前可用的在线播放音源均已关闭，本地歌曲和已有音频缓存仍可播放。",3)
           }
           if(state.sources.isNotEmpty()) {

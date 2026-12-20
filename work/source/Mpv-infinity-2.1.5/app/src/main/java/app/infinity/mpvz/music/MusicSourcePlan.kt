@@ -85,7 +85,7 @@ internal class MusicSourcePlan(
     val families = options.playbackFamilies
     // A suspended script family keeps its per-script choices, including a pin, for re-enable.
     val locked = if (families.scripts) options.lockedSource else ""
-    // A preference is not platform authorization. The production capability gate remains closed.
+    // A preference cannot grant access to a missing provider.
     val biliUnavailable = when {
       !families.bili -> MusicRouteDecision.PLAYBACK_FAMILY_OFF
       !allowBili -> MusicRouteDecision.BILIBILI_PATH_DISABLED
@@ -154,8 +154,7 @@ internal class MusicSourcePlan(
               routeProvider = MusicProvider.ACCOUNT, routeDecision = reason)
           }
         } else {
-          excludedBy(MusicProvider.ACCOUNT, if (song.platform in setOf("tx", "wy"))
-            MusicRouteDecision.FIXED_SOURCE else MusicRouteDecision.NOT_APPLICABLE)
+          excludedBy(MusicProvider.ACCOUNT, MusicRouteDecision.NOT_APPLICABLE)
         }
         val direct = routes.isNotEmpty()
         if (exclusions != null) configuredScripts = snapshot.sources.size
@@ -210,8 +209,6 @@ internal class MusicSourcePlan(
         when {
           !playback -> excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.NOT_APPLICABLE)
           biliUnavailable != null -> excludedBy(MusicProvider.BILIBILI, biliUnavailable)
-          !options.autoSwitch && routes.isNotEmpty() ->
-            excludedBy(MusicProvider.BILIBILI, MusicRouteDecision.AUTO_SWITCH_OFF)
           else -> add(MusicProvider.BILIBILI, "bili", "bilibili", "dash",
             if (routes.isEmpty()) 100 else 74, "independent-video", fallback = routes.isNotEmpty())
         }

@@ -216,6 +216,15 @@ internal fun MusicDiagnosticsScreen(onBack: () -> Unit) {
           Options(period, periods) { period = it }
           Options(kind, mapOf("" to "全部错误") + failureLabels.mapKeys { it.key.name }) { kind = it }
         }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+          verticalAlignment = Alignment.CenterVertically) {
+          Text("当前曲目无缓存试播", style = MaterialTheme.typography.labelMedium)
+          for (provider in listOf(MusicProvider.ACCOUNT, MusicProvider.SCRIPT, MusicProvider.BILIBILI)) {
+            TextButton(onClick = {
+              message(app.infinity.mpvz.ui.player.PlaybackSession.probeMusic(provider))
+            }) { Text(provider.label) }
+          }
+        }
         val dropped = data?.dropped ?: 0
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
           Text("${rows.size} 份报告 · 最多保留 7 天 · 合并 ${data?.merged ?: 0} 份快照" + (if (dropped > 0) " · 未写入 $dropped 份快照" else ""),

@@ -186,7 +186,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     }
     scope.launch{combine(repo.sources,repo.options,repo.diagnostics.changes){sources,options,_->sources to options}.collect{(sources,options)->
       mutable.update{it.copy(sources=sources.map{s->OnlineSourceData(s.id,s.name,s.version,s.digest,s.origin,s.enabled,runCatching{s.requireAuthorization()}.isSuccess,s.authorization?.permissions?.publicInternet==true,s.authorization?.permissions?.insecureHttp==true,repo.resolver.sourceStatus(s,sources))},fixedSource=options.lockedSource.takeIf{it.isNotBlank()},
-        playbackFamilies=options.playbackFamilies.run { OnlinePlaybackFamilies(official,scripts,bili) })}
+        playbackFamilies=options.playbackFamilies.run { OnlinePlaybackFamilies(official,scripts,bili,repo.resolver.hasVideoPlayback) })}
     }}
     scope.launch {
       combine(playlists.observeAudioFavoritePaths(),repo.songs,repo.accounts){paths,songs,_->paths.toSet() to songs}.collect{(keys,songs)->

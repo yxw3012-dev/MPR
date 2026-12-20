@@ -1016,6 +1016,27 @@ object PlaybackSession : MPVLib.EventObserver {
     }
   }
 
+  /** Restart the current online item, never a historical diagnostic's potentially stale URI. */
+  internal fun probeMusic(provider: app.infinity.mpvz.music.MusicProvider): String = nativeLock.withLock {
+    val context = applicationContext ?: return@withLock "播放器还未初始化"
+    val item = _state.value.currentItem?.takeIf { it.originalUri.startsWith("lxmusic://") }
+      ?: return@withLock "请先点播一首在线歌曲"
+    val repo = OnlineMusic.get(context)
+    val enabled = repo.options.value.playbackFamilies
+    val available = when (provider) {
+      app.infinity.mpvz.music.MusicProvider.ACCOUNT -> enabled.official
+      app.infinity.mpvz.music.MusicProvider.SCRIPT -> enabled.scripts
+      app.infinity.mpvz.music.MusicProvider.BILIBILI -> {
+        if (!repo.resolver.hasVideoPlayback) return@withLock "B 站原生播放通道尚未接通"
+        enabled.bili
+      }
+      app.infinity.mpvz.music.MusicProvider.CACHE -> false
+    }
+    if (!available) return@withLock "请先在音源管理中开启该音源"
+    val run = MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics), probe = provider)
+    if (load(item.originalUri, item, musicRun = run) < 0) "无法启动试播" else "正在独立试播当前歌曲"
+  }
+
   internal fun answerMusicVersion(question: app.infinity.mpvz.music.MusicQuestion, correct: Boolean) {
     nativeLock.withLock {
       val bridge = music ?: return

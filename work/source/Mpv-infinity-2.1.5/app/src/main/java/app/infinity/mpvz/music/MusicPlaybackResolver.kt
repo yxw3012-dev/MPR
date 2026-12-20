@@ -17,7 +17,10 @@ internal class MusicPlaybackResolver(
   private val backoff = MusicRouteBackoff()
   private val upstreams = MusicUpstreams()
   private val badLinks = MusicFailedLinks()
-  private val plan = MusicSourcePlan(health, upstreams)
+  // Only a provisioned adapter may expose native video playback. Search access is independent.
+  private val video = repo.nativeVideo
+  val hasVideoPlayback get() = video != null
+  private val plan = MusicSourcePlan(health, upstreams, allowBili = hasVideoPlayback)
   private val scheduler = MusicSourceScheduler(health, backoff, upstreams)
   private val locks = Array(32) { Mutex() }
 
@@ -78,13 +81,22 @@ internal class MusicPlaybackResolver(
       val accounts = if (snapshot.options.playbackFamilies.official && song.platform in setOf("wy", "tx") && repo.cookie(song.platform).isNotBlank())
         setOf(song.platform) else emptySet()
       trace?.configuration(snapshot.revision, accounts.isNotEmpty())
-      val routes = plan.routes(song, snapshot, accounts, playback, trace, exclude).toMutableList()
       val probe = ticket?.run?.probe
-      if (probe != null) routes.removeAll { it.provider != probe }
+      val planning = if (probe == null) snapshot else snapshot.copy(options = snapshot.options.copy(
+        playbackFamilies = snapshot.options.playbackFamilies.run {
+          MusicPlaybackFamilies(official && probe == MusicProvider.ACCOUNT,
+            scripts && probe == MusicProvider.SCRIPT, bili && probe == MusicProvider.BILIBILI)
+        }))
+      val routes = plan.routes(song, planning, accounts, playback, trace, exclude).toMutableList()
+      if (probe != null) {
+        routes.removeAll { it.provider != probe }
+        trace?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.START, detail = "isolated-probe=$probe")
+      }
       val history = if (ticket == null || probe != null) SongRoutes() else
         snapshot.audioCacheScope?.let { repo.routeMemory.get(MusicPlaybackMemory.key(it.accountEpoch, song)) }
           ?: SongRoutes()
-      if (ticket != null && routes.isEmpty()) ticket.unavailableReason = plan.blockedReason(snapshot.options)
+      if (ticket != null && routes.isEmpty()) ticket.unavailableReason =
+        plan.blockedReason(planning.options) ?: if (probe != null) "指定音源没有可用的播放路径" else null
       val cached = if (force || probe != null) null else state.cached(song, snapshot, playback, trace)
       if (cached != null && cached.source !in exclude && !badLinks.blocked(cached.url) &&
         ticket?.run?.rejected?.blocked(cached.url) != true
@@ -150,9 +162,9 @@ internal class MusicPlaybackResolver(
               safe.offer(link)
             }
             MusicProvider.BILIBILI -> if (song.platform == "bili") {
-              repo.bilibili.direct(song, child, safe)
+              requireNotNull(video).direct(song, child, safe)
             } else {
-              repo.bilibili.fallbackCandidates(song, child, health, safe, history)
+              requireNotNull(video).fallbackCandidates(song, child, health, safe, history)
             }
           }
         },

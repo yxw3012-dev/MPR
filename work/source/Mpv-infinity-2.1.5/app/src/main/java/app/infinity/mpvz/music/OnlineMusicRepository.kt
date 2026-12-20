@@ -15,7 +15,11 @@ import java.io.File
 import java.util.UUID
 import java.security.MessageDigest
 
-class OnlineMusicRepository(val context: Context) {
+class OnlineMusicRepository internal constructor(
+  val context: Context,
+  internal val nativeVideo: NativeVideoPlayback?,
+) {
+  constructor(context: Context) : this(context, null)
   val json=Json { ignoreUnknownKeys=true; encodeDefaults=true }
   private val prefs=EncryptedSharedPreferences.create(context,"online_music_v6",MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
   private val dir=File(context.filesDir,"music_sources").apply { mkdirs() }
