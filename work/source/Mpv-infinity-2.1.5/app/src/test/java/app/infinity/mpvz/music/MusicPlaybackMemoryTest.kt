@@ -52,6 +52,7 @@ class MusicPlaybackMemoryTest {
     val keys = all.map { it.key }.toSet()
     memory.prioritize(all)
     assertEquals("bilibili",all.first().source)
+    assertTrue(all.first().remembered)
     assertEquals(keys,all.map { it.key }.toSet())
     assertEquals(keys.size,all.size)
     val filtered = routes(false)

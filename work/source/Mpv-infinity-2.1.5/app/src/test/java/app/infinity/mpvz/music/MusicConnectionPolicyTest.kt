@@ -82,7 +82,7 @@ class MusicConnectionPolicyTest {
     }
   }
 
-  @Test fun fixedSourceCannotFallThroughToAnotherSource() {
+  @Test fun fixedScriptCannotFallThroughToAnotherScriptOrSuppressAccount() {
     val sources = listOf("a", "b").map {
       MusicSource(it, it, "1", platforms = mapOf("wy" to listOf("320k", "128k"), "tx" to listOf("320k")))
     }
@@ -91,9 +91,15 @@ class MusicConnectionPolicyTest {
     val plan = MusicSourcePlan(MusicResolutionHealth(), MusicUpstreams(), allowBili = true)
     val song = OnlineSong("wy", "1", "song")
     val routes = plan.routes(song, snapshot, setOf("wy"), true, null)
-    assertEquals(listOf("a", "a"), routes.map { it.source })
-    assertEquals(listOf("320k", "128k"), routes.map { it.quality })
-    assertTrue(plan.routes(song, snapshot.copy(sources = sources.drop(1)), setOf("wy"), true, null).isEmpty())
+    assertEquals(listOf("account.wy", "a", "a"), routes.map { it.source })
+    assertEquals(listOf("320k", "128k"), routes.filter { it.provider == MusicProvider.SCRIPT }.map { it.quality })
+    val missing = snapshot.copy(sources = sources.drop(1))
+    assertEquals(listOf("account.wy"), plan.routes(song, missing, setOf("wy"), true, null).map { it.source })
+    val scriptsOnly = options.copy(playbackFamilies = MusicPlaybackFamilies(official = false))
+    assertTrue(plan.routes(song, missing.copy(options = scriptsOnly), setOf("wy"), true, null).isEmpty())
+    val pinned = plan.routes(song, snapshot.copy(options = scriptsOnly), setOf("wy"), true, null)
+    assertEquals(listOf("a", "a"), pinned.map { it.source })
+    assertEquals(listOf("320k", "128k"), pinned.map { it.quality })
   }
 
   @Test fun failedLinkQuarantineExpiresAndHasBoundedStorage() {

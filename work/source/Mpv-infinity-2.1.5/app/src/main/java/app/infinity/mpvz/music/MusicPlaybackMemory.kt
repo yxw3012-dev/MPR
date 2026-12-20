@@ -42,7 +42,7 @@ internal data class SongRoutes(
     for (item in recent) routes.firstOrNull { item.matches(it) }?.let { first.add(it) }
     if (first.isEmpty()) return
     routes.removeAll(first.toSet())
-    routes.addAll(0, first.distinct().map { it.copy(reason = "remembered " + it.reason) })
+    routes.addAll(0, first.distinct().map { it.copy(remembered = true, reason = "remembered " + it.reason) })
   }
 }
 

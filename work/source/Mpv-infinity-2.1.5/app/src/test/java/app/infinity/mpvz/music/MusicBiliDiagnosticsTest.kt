@@ -59,17 +59,19 @@ class MusicBiliDiagnosticsTest {
   @Test fun confirmedPartSkipsSearchAndDeniedPartCannotReturnFromCache() = runBlocking {
     val first = VideoPart("BVone:42")
     val fixture = MusicSourceReplayTest.ApiFixture("ok")
-    val offered = mutableListOf<String>()
-    val accept = MusicOffer { offered.add(it.song.id); true }
-    val known = SongRoutes().feedback(first, true)
-    val provider = NativeVideoPlayback(fixture.api)
-    provider.fallbackCandidates(original, trace(), MusicResolutionHealth(), accept, known)
-    assertEquals(0, fixture.search.get())
-    assertEquals(listOf(first.id), offered)
-    provider.fallbackCandidates(original, trace(), MusicResolutionHealth(), accept, known.feedback(first, false))
-    assertEquals(listOf(first.id, "BVtwo:42"), offered)
-    assertEquals(1, fixture.search.get())
-    assertEquals(2, fixture.play.get())
+    try {
+      val offered = mutableListOf<String>()
+      val accept = MusicOffer { offered.add(it.song.id); true }
+      val known = SongRoutes().feedback(first, true)
+      val provider = NativeVideoPlayback(fixture.api)
+      provider.fallbackCandidates(original, trace(), MusicResolutionHealth(), accept, known)
+      assertEquals(0, fixture.search.get())
+      assertEquals(listOf(first.id), offered)
+      provider.fallbackCandidates(original, trace(), MusicResolutionHealth(), accept, known.feedback(first, false))
+      assertEquals(listOf(first.id, "BVtwo:42"), offered)
+      assertEquals(1, fixture.search.get())
+      assertEquals(2, fixture.play.get())
+    } finally { fixture.close() }
   }
 
   @Test fun cancellingTheActualSearchNeverBecomesANegativeSample() = runBlocking {

@@ -111,7 +111,7 @@ internal class MusicPlaybackResolver(
         trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.REFRESH, detail = "link")
       }
       history.prioritize(routes)
-      if (routes.firstOrNull()?.reason?.startsWith("remembered ") == true)
+      if (routes.firstOrNull()?.remembered == true)
         trace?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.REUSED, detail = "stable-source")
       if (playback && !snapshot.options.autoSwitch && routes.isNotEmpty()) {
         val chosen = routes.first()

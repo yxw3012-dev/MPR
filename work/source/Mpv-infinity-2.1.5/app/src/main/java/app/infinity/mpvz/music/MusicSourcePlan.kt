@@ -15,6 +15,7 @@ internal data class MusicRoute(
   val script: MusicSource? = null,
   val cached: ResolvedMusic? = null,
   val needsCatalog: Boolean = false,
+  val remembered: Boolean = false,
 ) {
   val platform get() = key.platform
   val source get() = key.source
