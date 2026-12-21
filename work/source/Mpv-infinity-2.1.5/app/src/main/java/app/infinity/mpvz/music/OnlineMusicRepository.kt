@@ -64,12 +64,24 @@ class OnlineMusicRepository(val context: Context) {
     }
   }
 
-  internal fun updateChoice(ticket: MusicPlaybackRequests.Ticket, key: String, revision: Long,
+  internal fun updateChoice(ticket: MusicPlaybackRequests.Ticket, key: String, source: MusicPlayingSource,
     update: (SongRoutes) -> SongRoutes): Boolean {
     var changed = false
     playbackRequests.ifCurrent(ticket) {
-      resolutionState.ifCurrent(revision) {
-        routeMemory.change(key, update)
+      if (ticket.source !== source || source.memory?.let { it.key != key } == true) return@ifCurrent
+      resolutionState.ifCurrent(source.revision) choice@{
+        val part = source.memory?.part
+        val before = routeMemory.get(key)
+        val after = update(before)
+        if (after.bound != null && after.bound != before.bound &&
+            (ticket.failure != null || ticket.stableSource.value !== source || after.bound != part)) return@choice
+        routeMemory.change(key) { after }
+        if (part != null && part in after.denied && part !in before.denied) {
+          source.resolved?.let { resolver.reject(it, quarantine = false) }
+          source.trace.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.REJECTED, detail = "user-feedback")
+        } else if (part != null && (after.bound == part || after.preferred == part)) {
+          source.trace.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.OK, detail = "user-feedback")
+        }
         MusicFeedback.clear(ticket.id)
         changed = true
       }

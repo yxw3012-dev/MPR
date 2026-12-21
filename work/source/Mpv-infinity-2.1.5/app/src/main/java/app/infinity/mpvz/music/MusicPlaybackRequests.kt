@@ -70,7 +70,11 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
     @Volatile private var issue: Pair<MusicFailureKind, MusicLayer>? = null
     val failure get() = issue?.first
     fun failureLayer(kind: MusicFailureKind) = issue?.takeIf { it.first == kind }?.second ?: MusicLayer.PLAYER
-    fun failed(kind: MusicFailureKind, layer: MusicLayer) { issue = kind to layer }
+    val failureSignal = kotlinx.coroutines.flow.MutableStateFlow(false)
+    fun failed(kind: MusicFailureKind, layer: MusicLayer) {
+      issue = kind to layer
+      failureSignal.value = true
+    }
   }
   private var sequence = 0L
   val selection = kotlinx.coroutines.flow.MutableStateFlow<Ticket?>(null)

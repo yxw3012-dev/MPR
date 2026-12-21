@@ -268,10 +268,12 @@ data class VersionAction(val title:String, val invoke:()->Unit)
     if (busy) { job?.cancel(); job=null; return }
     if(page==0) dismiss() else { error=""; page-- }
   }
+  val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
   fun search(index:Int?=null) {
     val fetch=lookup ?: return
     if(busy || query.isBlank()) return
     error=""
+    keyboard?.hide()
     if(index==null) videos=emptyList()
     job=scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
       try {
@@ -329,8 +331,13 @@ data class VersionAction(val title:String, val invoke:()->Unit)
         if(page==1) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
           BasicTextField(query,{query=it.take(512);videos=emptyList();error=""},
             Modifier.weight(1f).background(MusicVisual.surface,RoundedCornerShape(12.dp)).padding(14.dp),
+            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
+            keyboardActions=androidx.compose.foundation.text.KeyboardActions(onSearch={search()}),
             enabled=!busy,singleLine=true,textStyle=TextStyle(fontFamily=MusicVisual.chinese,fontSize=16.sp,color=MusicVisual.ink),
-            decorationBox={input->Box{if(query.isBlank())SourceHint("歌名、BV 号或视频链接");input()}})
+            decorationBox={input->Row(verticalAlignment=Alignment.CenterVertically) {
+              Box(Modifier.weight(1f)){if(query.isBlank())SourceHint("歌名、BV 号或视频链接");input()}
+              if(query.isNotBlank()) MusicLabel("清空",Modifier.clickable(enabled=!busy){query="";videos=emptyList();error=""},size=13,color=MusicVisual.secondary)
+            }})
           Spacer(Modifier.width(8.dp))
           SourceButton("搜索",Modifier.width(80.dp),true,!busy && query.isNotBlank()){search()}
         }

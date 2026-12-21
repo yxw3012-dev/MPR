@@ -270,7 +270,7 @@ class BilibiliMusicApi(
       trace?.error(stage, error)
       throw error
     }
-    if (song.artist.isBlank() || song.title.isBlank()) {
+    if (history.bound == null && (song.artist.isBlank() || song.title.isBlank())) {
       reject(MusicPlaybackStage.MATCH, MusicFailureKind.MATCH_REJECTED, "缺少歌名或歌手，不能可靠匹配视频")
     }
     val revision = matches.revision()
@@ -311,25 +311,24 @@ class BilibiliMusicApi(
       last = e
     }
     for (saved in listOfNotNull(history.bound, history.preferred).distinct()) {
-    if (saved.valid() && saved !in history.denied) {
-      val bv = saved.id.substringBefore(':')
+      if (!saved.valid() || saved in history.denied) continue
       try {
+        val bv = saved.id.substringBefore(':')
         val data = detail(bv, trace)
-        val pages = parts(OnlineSong("bili", bv, data.biliText("title").ifBlank { song.title }, song.artist), data)
-        val entry = pages.firstOrNull { it.id == saved.id }
-        if (entry != null) {
-          val verified = if (saved.from == null) entry else chapters(pages, data).firstOrNull {
-            it.id == saved.id && it.raw.biliText("clipStart").toDoubleOrNull() == saved.from &&
-              it.raw.biliText("clipEnd").toDoubleOrNull() == saved.until
-          } ?: matchingPart(song, OnlineSong("bili", bv, song.title, song.artist), trace)?.takeIf {
-              it.id == saved.id && it.raw.biliText("clipStart").toDoubleOrNull() == saved.from &&
-                it.raw.biliText("clipEnd").toDoubleOrNull() == saved.until
-            }
-          if (verified != null && tryPart(verified)) return@withContext
-        }
+        val video = OnlineSong("bili", bv, data.biliText("title").ifBlank { song.title }, song.artist)
+        val pages = parts(video, data)
+        val entry = pages.firstOrNull { it.id == saved.id } ?: continue
+        fun sameClip(clip: OnlineSong) = clip.id == saved.id &&
+          clip.raw.biliText("clipStart").toDoubleOrNull() == saved.from &&
+          clip.raw.biliText("clipEnd").toDoubleOrNull() == saved.until
+        val verified = if (saved.from == null) entry
+          else chapters(pages, data).firstOrNull(::sameClip)
+            ?: matchingPart(song, video, trace)?.takeIf(::sameClip)
+        if (verified != null && tryPart(verified)) return@withContext
       } catch (e: Exception) { failed(e, MusicPlaybackStage.AUDIO) }
     }
-    }
+    if (song.artist.isBlank() || song.title.isBlank())
+      reject(MusicPlaybackStage.MATCH, MusicFailureKind.MATCH_REJECTED, "缺少歌名或歌手，不能自动匹配")
     matches.get(key) { trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "video-match") }?.let { cached ->
       trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.CACHE_HIT, detail = "video-match")
       if (history.denied.isEmpty()) visited.add(cached.id.substringBefore(':'))
