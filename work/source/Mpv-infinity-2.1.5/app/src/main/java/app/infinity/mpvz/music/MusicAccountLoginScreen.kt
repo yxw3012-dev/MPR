@@ -65,12 +65,26 @@ import kotlinx.serialization.Serializable
         override fun onCloseWindow(window:WebView?){if(popup===window){popup?.destroy();popup=null}}
       }
     }
+    var resetting by remember { mutableStateOf(false) }
+    @Composable fun ResetAction() {
+      WebLoginReset(platform,!busy && !resetting,before={
+        resetting=true
+        web?.stopLoading()
+        popup?.stopLoading()
+      },finished={success->
+        resetting=false
+        popup?.destroy()
+        popup=null
+        vm.message.value=if(success) null else "网页登录未完全重置，请在平台网页退出账号后重试"
+        web?.loadUrl(url)
+      })
+    }
     fun finishWebLogin(){vm.perform{
       val cookie=CookieManager.getInstance().getCookie(webLoginEndpoint(platform)).orEmpty()
       vm.repo.verifyWebLogin(platform,cookie)
       CookieManager.getInstance().flush();"已核验并保存登录信息"
     }}
-    Scaffold(topBar={TopAppBar(title={Text("${musicPlatforms[platform]} 登录")},navigationIcon={IconButton(onClick={stack.popSafely()}){Icon(Icons.RoundedFilled.ArrowBack,"返回")}},actions={if(!(phoneMode&&platform in listOf("wy","kg")))TextButton(enabled=!busy,onClick=::finishWebLogin){Text("完成登录")}})}){padding->
+    Scaffold(topBar={TopAppBar(title={Text("${musicPlatforms[platform]} 登录")},navigationIcon={IconButton(onClick={stack.popSafely()}){Icon(Icons.RoundedFilled.ArrowBack,"返回")}},actions={if(!(phoneMode&&platform in listOf("wy","kg")))TextButton(enabled=!busy && !resetting,onClick=::finishWebLogin){Text("完成登录")}})}){padding->
       Column(Modifier.fillMaxSize().padding(padding)){
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
           FilterChip(selected=phoneMode,onClick={phoneMode=true;vm.message.value=null},label={Text("手机号登录")})
@@ -78,6 +92,7 @@ import kotlinx.serialization.Serializable
         }
         if(busy||pageLoading&&!(phoneMode&&platform in listOf("wy","kg")))LinearProgressIndicator(Modifier.fillMaxWidth())
         message?.let{Text(it,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
+        if(!message.isNullOrBlank() && popup==null && !(phoneMode && platform in listOf("wy","kg"))) ResetAction()
         if(phoneMode&&platform in listOf("wy","kg")){
           Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
             Text("使用${musicPlatforms[platform]}手机号和短信验证码登录。",style=MaterialTheme.typography.bodyMedium)
@@ -104,8 +119,9 @@ import kotlinx.serialization.Serializable
     popup?.let{child->Dialog(onDismissRequest={child.destroy();popup=null},properties=DialogProperties(usePlatformDefaultWidth=false)){
       Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()){
-          Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){TextButton(onClick={child.destroy();popup=null}){Text("关闭登录窗口")};TextButton(enabled=!busy,onClick=::finishWebLogin){Text("完成登录")}}
+          Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){TextButton(onClick={child.destroy();popup=null}){Text("关闭登录窗口")};TextButton(enabled=!busy && !resetting,onClick=::finishWebLogin){Text("完成登录")}}
           message?.let{Text(it,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error)}
+          if(!message.isNullOrBlank()) ResetAction()
           AndroidView(factory={child},modifier=Modifier.weight(1f).fillMaxWidth())
         }
       }
