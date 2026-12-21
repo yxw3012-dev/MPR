@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import app.infinity.mpvz.music.OnlineMusic
 import app.infinity.mpvz.music.WebLoginFailure
+import app.infinity.mpvz.music.WebLoginReset
 import app.infinity.mpvz.music.webLoginEndpoint
 import kotlinx.coroutines.*
 
@@ -124,8 +125,9 @@ class PlatformWebLoginActivity:AppCompatActivity() {
     }
     web=WebView(this);configure(web);frame.addView(web)
     var verifying by mutableStateOf(false)
+    var resetting by mutableStateOf(false)
     var loginError by mutableStateOf("")
-    fun complete(){if(verifying)return;verifying=true;loginError="";lifecycleScope.launch{
+    fun complete(){if(verifying || resetting)return;verifying=true;loginError="";lifecycleScope.launch{
       try {
         val cookie=CookieManager.getInstance().getCookie(webLoginEndpoint(platform)).orEmpty()
         OnlineMusic.get(applicationContext).verifyWebLogin(platform,cookie)
@@ -137,8 +139,19 @@ class PlatformWebLoginActivity:AppCompatActivity() {
         horizontalAlignment=androidx.compose.ui.Alignment.CenterHorizontally) {
         if(loginError.isNotBlank()) androidx.compose.material3.Text(loginError,Modifier.padding(bottom=8.dp),
           color=androidx.compose.material3.MaterialTheme.colorScheme.error)
-        LoginButton(if(verifying) "正在核验账号…" else "完成登录",
-          Modifier.widthIn(max=480.dp).fillMaxWidth(),!verifying,::complete)
+        if(loginError.isNotBlank()) WebLoginReset(platform,!verifying && !resetting,before={
+          resetting=true
+          popup?.let { frame.removeView(it);it.stopLoading();it.destroy() }
+          popup=null
+          web.visibility=View.VISIBLE
+          web.stopLoading()
+        },finished={success->
+          resetting=false
+          loginError=if(success) "" else "网页登录未完全重置，请在平台网页退出账号后重试"
+          web.loadUrl(start)
+        })
+        LoginButton(if(resetting) "正在重置…" else if(verifying) "正在核验账号…" else "完成登录",
+          Modifier.widthIn(max=480.dp).fillMaxWidth(),!verifying && !resetting,::complete)
       }
     }})
     setContentView(content);web.loadUrl(start)

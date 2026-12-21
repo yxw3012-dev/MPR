@@ -57,9 +57,37 @@ class AccountSongMetadataTest {
   }
 
   @Test fun webSessionRejectsConflictsAndPreservesPadding() {
-    assertEquals("a=x==; b=y",webLoginSession("a=x==; b=y; a=x=="))
-    assertThrows(WebLoginFailure::class.java) { webLoginSession("a=b; a=c") }
-    assertThrows(WebLoginFailure::class.java) { webLoginSession("") }
+    assertEquals("a=x==; b=y",webLoginSession("wy","a=x==; b=y; a=x=="))
+    assertThrows(WebLoginFailure::class.java) { webLoginSession("wy","MUSIC_U=b; MUSIC_U=c") }
+    assertThrows(WebLoginFailure::class.java) { webLoginSession("wy","") }
+  }
+
+  @Test fun unrelatedDuplicatesNeverBlockPlatformVerification() {
+    val wy=webLoginSession("wy","lang=a; MUSIC_U=fixture==; lang=b; lang=a; uin=1; uin=2")
+    assertEquals("MUSIC_U=fixture==",wy)
+    val tx=webLoginSession("tx","uin=o001; uin=1; qqmusic_key=; qqmusic_key=fixture==; theme=a; theme=b")
+    assertEquals("1",QqPlaybackLogin.parse(tx).uid)
+    assertEquals("fixture==",QqPlaybackLogin.parse(tx).key)
+  }
+
+  @Test fun differentCredentialsCannotBeCombined() {
+    for ((platform,header) in listOf("tx" to "uin=1; uin=2", "tx" to "qqmusic_key=a; qqmusic_key=b",
+        "wy" to "__csrf=a; __csrf=b", "kg" to "userid=1; KUGOU_API_USERID=2",
+        "kg" to "KUGOU_API_TOKEN=a; token=b")) {
+      assertThrows(WebLoginFailure::class.java) { webLoginSession(platform,header) }
+    }
+    assertThrows(WebLoginFailure::class.java) { webLoginSession("wy","MUSIC_U=foo\r\nbar") }
+  }
+
+  @Test fun resetScopesIncludeMatchingPathsAndExcludeUnrelatedCookies() {
+    val url=webLoginEndpoint("wy")
+    val commands=loginExpirations("wy",url,"MUSIC_U=fixture; theme=dark; uin=42")
+    assertTrue(commands.any { "Path=/weapi/; Domain=music.163.com;" in it })
+    assertTrue(commands.any { "Path=/; Domain=163.com;" in it })
+    assertTrue(commands.any { "Path=/weapi/nuser/account/get; Secure" in it })
+    assertTrue(commands.all { it.startsWith("MUSIC_U=; Max-Age=0;") && "fixture" !in it && "Domain=com;" !in it })
+    assertTrue(loginExpirations("tx",webLoginEndpoint("tx"),"MUSIC_U=a; lang=zh").isEmpty())
+    assertThrows(IllegalArgumentException::class.java) { loginExpirations("tx",url,"uin=1") }
   }
 
   @Test fun verifyWyIdentityAcrossMethods() {

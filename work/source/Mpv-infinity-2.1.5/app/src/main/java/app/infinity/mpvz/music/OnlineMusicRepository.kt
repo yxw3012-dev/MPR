@@ -527,7 +527,7 @@ class OnlineMusicRepository(val context: Context) {
       if (origin == "SMS_LOGIN") progress.mark("SUBMIT")
       val candidate = submit()
       progress.mark("SESSION")
-      val session = webLoginSession(candidate)
+      val session = webLoginSession(platform,candidate)
       if(platform=="tx") QqPlaybackLogin.parse(session)
       progress.mark("PROFILE")
       val account = when(platform){
