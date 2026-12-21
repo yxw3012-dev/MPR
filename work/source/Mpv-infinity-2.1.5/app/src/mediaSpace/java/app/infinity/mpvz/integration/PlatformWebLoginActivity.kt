@@ -6,6 +6,7 @@ import androidx.core.widget.doAfterTextChanged
 import android.os.Bundle
 import android.os.Message
 import android.graphics.Bitmap
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
 import android.widget.*
