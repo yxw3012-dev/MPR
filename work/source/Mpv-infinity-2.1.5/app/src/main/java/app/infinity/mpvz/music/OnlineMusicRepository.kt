@@ -495,8 +495,11 @@ class OnlineMusicRepository(val context: Context) {
       val uid=runtime.run("","__lxAccount().getUid(__accountCookie)",20,true,cookie).jsonPrimitive.content
       "已验证 · UID $uid"
     }else{
-      val marker=if(platform=="tx")Regex("(?:^|;\\s*)(?:uin|wxuin|qqmusic_key|qm_keyst)=[^;]+") else Regex("(?:^|;\\s*)(?:token|KUGOU_API_TOKEN|userid|KuGoo)=[^;]+",RegexOption.IGNORE_CASE)
-      require(marker.containsMatchIn(cookie)){"尚未取得平台登录信息，请完成网页登录"};"登录信息已保存 · 有效性待平台确认"
+      if (platform=="tx") QqPlaybackLogin.parse(cookie) else {
+        val marker=Regex("(?:^|;\\s*)(?:token|KUGOU_API_TOKEN|userid|KuGoo)=[^;]+",RegexOption.IGNORE_CASE)
+        require(marker.containsMatchIn(cookie)){"尚未取得平台登录信息，请完成网页登录"}
+      }
+      "登录信息已保存 · 有效性待平台确认"
     }
     persistLogin(platform,cookie,label,null)
     label
@@ -506,7 +509,7 @@ class OnlineMusicRepository(val context: Context) {
     val account=when(platform){
       "kg"->KugouAccountApi({candidate},{kgDevice}).profile()
       "wy","tx"->{
-        if(platform=="tx") require(Regex("(?:^|;\\s*)(?:qqmusic_key|qm_keyst)=[^;]+").containsMatchIn(candidate))
+        if(platform=="tx") QqPlaybackLogin.parse(candidate)
         PlatformMusicApi(this@OnlineMusicRepository){candidate}.profile(platform)
       }
       else->error("未知平台")

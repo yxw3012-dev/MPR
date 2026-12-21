@@ -73,6 +73,88 @@ class MusicPlatformPlaybackTest {
     assertTrue(trace.report(MusicResult.FAILED).events.any { it.code == "1000" && it.stage == MusicPlaybackStage.ACCOUNT })
   }
 
+  @Test fun qqLoginParsesConsistentAliasesAndRejectsAmbiguousSessions() {
+    val login = QqPlaybackLogin.parse("uin=o0012345; web_uin=12345; qm_keyst=testOnly==")
+    assertEquals("12345", login.uid)
+    assertEquals("testOnly==", login.key)
+    assertFalse(login.toString().contains("testOnly"))
+    assertEquals("12345", QqPlaybackLogin.parse("wxuin=12345; qqmusic_key=W_Xfixture").uid)
+    for (invalid in listOf("uin=0; qm_keyst=testOnly", "uin=1; web_uin=2; qm_keyst=testOnly",
+      "qqmusic_key=testOnly", "wxuin=12345; qm_keyst=testOnly", "$credentials; uin=12345")) {
+      val failure = assertThrows(MusicResolutionException::class.java) { QqPlaybackLogin.parse(invalid) }
+      assertEquals(MusicFailureKind.AUTH, failure.kind)
+      assertFalse(failure.message.orEmpty().contains("testOnly"))
+    }
+  }
+
+  @Test fun qqUsesOneCapturedSessionEvenWhenPreferencesChange() = runBlocking {
+    var calls = 0
+    val api = MusicPlatformPlayback({ input ->
+      calls++
+      assertEquals(credentials, input.session)
+      json("""{"code":0,"req_0":{"code":0,"data":{"midurlinfo":[
+        {"filename":"M800media.mp3","songmid":"one","result":0,"purl":"https://one.qq.com/audio"}
+      ]}}}""")
+    }, { error("must not re-read the active account") })
+    api.accountWithSession(song, MusicOptions(), null, credentials) {
+      assertEquals("320k", it.quality)
+      assertFalse(it.headers.keys.any { name -> name.equals("Cookie",true) })
+      true
+    }
+    assertEquals(1,calls)
+  }
+
+  private val wy = OnlineSong("wy","42","灯塔之光","甲乐队")
+  private val standard = """{"url":"https://a.music.126.net/fixture","level":"standard","expi":120}"""
+
+  @Test fun wyMissingTierCanDowngradeWithinOneAccountRoute() = runBlocking {
+    val requested = mutableListOf<String>()
+    val options = MusicOptions(quality="320k", autoSwitch=false, downgrade=true)
+    val trace = MusicPlaybackTrace().operation("wy","320k","account.wy")
+    val result = wyAccountPlayback(wy,options,trace) { quality ->
+      requested.add(quality)
+      if (quality=="320k") throw MusicScriptDiagnostics.error("fixture","NOT_FOUND","200",true)
+      json(standard)
+    }
+    assertEquals(listOf("320k","128k"),requested)
+    assertEquals("128k",result.quality)
+    assertTrue(result.headers.isEmpty())
+    assertTrue(trace.report(MusicResult.READY).events.any { it.stage==MusicPlaybackStage.RETRY })
+  }
+
+  @Test fun wyDenialCancellationAndStrictQualityNeverTriggerAnotherRequest() = runBlocking {
+    for (kind in listOf(MusicFailureKind.AUTH, MusicFailureKind.RATE_LIMIT, MusicFailureKind.PERMISSION,
+      MusicFailureKind.PREVIEW, MusicFailureKind.NETWORK, MusicFailureKind.PARSE, MusicFailureKind.NOT_FOUND)) {
+      var count=0
+      val error=MusicResolutionException(kind,"fixture",businessCode=if(kind==MusicFailureKind.NOT_FOUND)"404" else "200")
+      assertSame(error,runCatching { wyAccountPlayback(wy,MusicOptions(),null) { count++;throw error } }.exceptionOrNull())
+      assertEquals(1,count)
+    }
+    val cancellation=kotlinx.coroutines.CancellationException("fixture")
+    assertSame(cancellation,runCatching { wyAccountPlayback(wy,MusicOptions(),null) { throw cancellation } }.exceptionOrNull())
+    val strict=MusicOptions(quality="320k",downgrade=false)
+    var count=0
+    val missing=MusicResolutionException(MusicFailureKind.NOT_FOUND,"fixture",businessCode="200")
+    assertSame(missing,runCatching { wyAccountPlayback(wy,strict,null) { count++;throw missing } }.exceptionOrNull())
+    assertEquals(1,count)
+    val error=runCatching { wyAccountPlayback(wy,strict,null) { json(standard) } }.exceptionOrNull()
+    assertEquals(MusicFailureKind.PERMISSION,(error as MusicResolutionException).kind)
+  }
+
+  @Test fun wyRejectsTrialExpiredAndForeignGrants() = runBlocking {
+    for ((raw,kind) in listOf(
+      standard.replace("120","0") to MusicFailureKind.EXPIRED,
+      standard.replace("126.net","invalid.example") to MusicFailureKind.PARSE,
+      standard.replace("120","120,\"isTrial\":1") to MusicFailureKind.PREVIEW,
+      standard.replace("120","120,\"drm\":true") to MusicFailureKind.PERMISSION
+    )) {
+      var calls=0
+      val error=runCatching { wyAccountPlayback(wy,MusicOptions(),null) { calls++;json(raw) } }.exceptionOrNull()
+      assertEquals(kind,(error as MusicResolutionException).kind)
+      assertEquals(1,calls)
+    }
+  }
+
   @Test fun credentialScopeUsesCanonicalHttpsHostAndStandardPort() {
     for ((platform, domain) in mapOf("wy" to "music.163.com", "tx" to "qq.com", "kg" to "kugou.com")) {
       val host = if (platform == "tx") "u.y.qq.com" else "api.$domain"
