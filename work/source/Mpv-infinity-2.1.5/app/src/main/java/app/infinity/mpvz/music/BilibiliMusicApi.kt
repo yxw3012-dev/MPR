@@ -179,6 +179,24 @@ class BilibiliMusicApi(
     parts(song, detail(song.id.substringBefore(':'), null))
   }
 
+  internal suspend fun selectableParts(song: OnlineSong): List<OnlineSong> = withContext(Dispatchers.IO) {
+    val data = detail(song.id.substringBefore(':'), null)
+    val entry = song.copy(title = data.biliText("title").take(512).ifBlank { song.title })
+    val pages = parts(entry, data)
+    pages + chapters(pages, data)
+  }
+
+  private fun chapters(pages: List<OnlineSong>, data: JsonObject): List<OnlineSong> {
+    val part = pages.singleOrNull() ?: return emptyList()
+    if (part.duration <= 0) return emptyList()
+    return MusicAlternativeMatch.descriptionSegments(data.biliText("desc"), part.duration.toDouble())
+      .take(300).mapNotNull { (title, start, end) ->
+        if (!(start >= 0 && end > start && end <= part.duration + 1)) return@mapNotNull null
+        part.copy(title = title, duration = (end - start).toInt(), raw = JsonObject(part.raw +
+          mapOf("clipStart" to JsonPrimitive(start), "clipEnd" to JsonPrimitive(end))))
+      }
+  }
+
   private fun parts(song: OnlineSong, data: JsonObject): List<OnlineSong> {
     val bv = song.id.substringBefore(':')
     val pages = (data["pages"] as? JsonArray).orEmpty()
@@ -292,21 +310,25 @@ class BilibiliMusicApi(
       trace?.error(stage, e, detail = "candidate")
       last = e
     }
-    val saved = history.preferred
-    if (saved != null && saved.valid() && saved !in history.denied) {
+    for (saved in listOfNotNull(history.bound, history.preferred).distinct()) {
+    if (saved.valid() && saved !in history.denied) {
       val bv = saved.id.substringBefore(':')
       try {
-        val entry = parts(OnlineSong("bili", bv, song.title, song.artist), detail(bv, trace))
-          .firstOrNull { it.id == saved.id }
+        val data = detail(bv, trace)
+        val pages = parts(OnlineSong("bili", bv, data.biliText("title").ifBlank { song.title }, song.artist), data)
+        val entry = pages.firstOrNull { it.id == saved.id }
         if (entry != null) {
-          val verified = if (saved.from == null) entry else
-            matchingPart(song, OnlineSong("bili", bv, song.title, song.artist), trace)?.takeIf {
+          val verified = if (saved.from == null) entry else chapters(pages, data).firstOrNull {
+            it.id == saved.id && it.raw.biliText("clipStart").toDoubleOrNull() == saved.from &&
+              it.raw.biliText("clipEnd").toDoubleOrNull() == saved.until
+          } ?: matchingPart(song, OnlineSong("bili", bv, song.title, song.artist), trace)?.takeIf {
               it.id == saved.id && it.raw.biliText("clipStart").toDoubleOrNull() == saved.from &&
                 it.raw.biliText("clipEnd").toDoubleOrNull() == saved.until
             }
           if (verified != null && tryPart(verified)) return@withContext
         }
       } catch (e: Exception) { failed(e, MusicPlaybackStage.AUDIO) }
+    }
     }
     matches.get(key) { trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "video-match") }?.let { cached ->
       trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.CACHE_HIT, detail = "video-match")

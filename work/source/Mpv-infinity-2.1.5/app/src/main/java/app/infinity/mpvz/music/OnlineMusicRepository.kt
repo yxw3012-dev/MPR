@@ -41,6 +41,8 @@ class OnlineMusicRepository(val context: Context) {
 
   internal fun onStableMusic(ticket: MusicPlaybackRequests.Ticket) {
     val source = ticket.source ?: return
+    ticket.stableSource.value = source
+    if (ticket.run.audition != null) return
     val evidence = source.memory ?: return
     catalogScope.launch {
       try {
@@ -49,7 +51,7 @@ class OnlineMusicRepository(val context: Context) {
           resolutionState.ifCurrent(source.revision) {
             if (evidence.part != null) {
               val saved = routeMemory.get(evidence.key)
-              if (saved.preferred != evidence.part && evidence.part !in saved.denied)
+              if (saved.bound != evidence.part && saved.preferred != evidence.part && evidence.part !in saved.denied)
                 MusicFeedback.pending.value = MusicQuestion(ticket.id, evidence)
             } else if (evidence.route.platform != "bili") {
               routeMemory.change(evidence.key) { it.stable(evidence.route) }
@@ -60,6 +62,19 @@ class OnlineMusicRepository(val context: Context) {
         source.trace.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.ERROR, detail = "source-memory")
       }
     }
+  }
+
+  internal fun updateChoice(ticket: MusicPlaybackRequests.Ticket, key: String, revision: Long,
+    update: (SongRoutes) -> SongRoutes): Boolean {
+    var changed = false
+    playbackRequests.ifCurrent(ticket) {
+      resolutionState.ifCurrent(revision) {
+        routeMemory.change(key, update)
+        MusicFeedback.clear(ticket.id)
+        changed = true
+      }
+    }
+    return changed
   }
 
   internal fun answerMusic(ticket: MusicPlaybackRequests.Ticket, question: MusicQuestion, correct: Boolean): Boolean {

@@ -65,6 +65,38 @@ class MusicPlaybackMemoryTest {
     assertEquals("account.wy",changed.first().source)
   }
 
+  @Test fun manualChoiceSurvivesFallbackAndDoesNotUndenyOtherChapters() {
+    val second = part.copy(from=130.0,until=220.0)
+    val prefs = mutableMapOf<String,String>()
+    fun open() = MusicPlaybackMemory({prefs[it]}, {k,v->prefs[k]=v})
+    open().change(key) { it.feedback(part,false).feedback(second,false).bind(part).stable(source) }
+    val saved = open().get(key)
+    assertEquals(part,saved.bound)
+    assertEquals(setOf(second),saved.denied)
+    assertEquals(part,saved.feedback(VideoPart("BVother:99"),true).bound)
+    assertNull(saved.feedback(part,false).bound)
+    assertEquals(SongRoutes(denied=setOf(second)),saved.resetChoices())
+  }
+
+  @Test fun pastedLinksOnlyExtractAnIdentifier() {
+    assertEquals("BV1234567890",pastedBvid(" BV1234567890 "))
+    assertEquals("BV1234567890",pastedBvid("分享 https://www.bilibili.com/video/BV1234567890/?p=2"))
+    assertNull(pastedBvid("https://www.bilibili.com.example/video/BV1234567890"))
+    assertNull(pastedBvid("https://other.example/BV1234567890"))
+    assertNull(pastedBvid("BV1234567890x"))
+  }
+
+  @Test fun retiringTicketClearsPanelSelection() {
+    val requests=MusicPlaybackRequests()
+    val first=requests.select("first")
+    assertSame(first,requests.selection.value)
+    val next=requests.select("second")
+    requests.cancel(first)
+    assertSame(next,requests.selection.value)
+    requests.cancelPending()
+    assertNull(requests.selection.value)
+  }
+
   @Test fun changingTracksRetiresTheQuestion() {
     val requests = MusicPlaybackRequests()
     val old = requests.select("old")

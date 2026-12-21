@@ -24,21 +24,29 @@ internal data class SongRoutes(
   val preferred: VideoPart? = null,
   val denied: Set<VideoPart> = emptySet(),
   val recent: List<PlayedRoute> = emptyList(),
+  val bound: VideoPart? = null,
 ) {
+  fun bind(part: VideoPart): SongRoutes {
+    require(part.valid())
+    return copy(bound = part, denied = denied - part)
+  }
+
+  fun resetChoices() = SongRoutes(denied = denied)
+
   fun stable(route: PlayedRoute) = if (route.platform == "bili") this
     else copy(recent = (listOf(route) + recent).distinct().take(8))
 
   fun feedback(part: VideoPart, correct: Boolean): SongRoutes {
     require(part.valid())
     return if (correct) copy(preferred = part, denied = denied - part)
-      else copy(preferred = preferred?.takeUnless { it == part }, denied = denied + part)
+      else copy(bound = bound?.takeUnless { it == part }, preferred = preferred?.takeUnless { it == part }, denied = denied + part)
   }
 
   // Only reorder eligible routes. Never synthesize a route, revive a revoked script or
   // let yesterday's quality jump ahead of the current quality policy.
   fun prioritize(routes: MutableList<MusicRoute>) {
     val first = mutableListOf<MusicRoute>()
-    if (preferred != null) routes.firstOrNull { it.provider == MusicProvider.BILIBILI }?.let { first.add(it) }
+    if (bound != null || preferred != null) routes.firstOrNull { it.provider == MusicProvider.BILIBILI }?.let { first.add(it) }
     for (item in recent) routes.firstOrNull { item.matches(it) }?.let { first.add(it) }
     if (first.isEmpty()) return
     routes.removeAll(first.toSet())
@@ -74,6 +82,13 @@ internal data class MusicRouteEvidence(
   val title: String,
   val candidate: String,
 )
+
+internal fun pastedBvid(input: String): String? {
+  val value = input.trim()
+  if (Regex("BV[A-Za-z0-9]{10}").matches(value)) return value
+  return Regex("""https?://(?:(?:www|m)\.)?bilibili\.com/video/(BV[A-Za-z0-9]{10})(?=[/?#\s]|$)""")
+    .find(value)?.groupValues?.get(1)
+}
 
 internal data class MusicQuestion(val ticket: Long, val evidence: MusicRouteEvidence)
 internal object MusicFeedback {

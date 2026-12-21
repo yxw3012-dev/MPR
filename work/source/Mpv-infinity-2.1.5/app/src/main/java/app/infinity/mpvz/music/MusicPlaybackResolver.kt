@@ -160,7 +160,11 @@ internal class MusicPlaybackResolver(
               }
               safe.offer(link)
             }
-            MusicProvider.BILIBILI -> video.resolve(song, child, health, safe, history)
+            MusicProvider.BILIBILI -> {
+              val audition = ticket?.run?.audition
+              if (audition != null) video.direct(audition, child, safe)
+              else video.resolve(song, child, health, safe, history)
+            }
           }
         },
         open = open, discard = discard,

@@ -1034,6 +1034,18 @@ object PlaybackSession : MPVLib.EventObserver {
     if (load(item.originalUri, item, musicRun = run) < 0) "无法启动试播" else "正在独立试播当前歌曲"
   }
 
+  internal fun selectVersion(ticket: MusicPlaybackRequests.Ticket, version: app.infinity.mpvz.music.OnlineSong?): Boolean =
+    nativeLock.withLock {
+      val item = _state.value.currentItem ?: return@withLock false
+      if (music?.ticket !== ticket || item.originalUri != ticket.identity) return@withLock false
+      val repo = OnlineMusic.get(applicationContext ?: return@withLock false)
+      if (version != null && (!repo.options.value.playbackFamilies.bili || version.platform != "bili")) return@withLock false
+      val run = MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics), ticket.run.skipped,
+        probe = version?.let { app.infinity.mpvz.music.MusicProvider.BILIBILI }, audition = version)
+      run.skipLocal = true
+      load(item.originalUri, item, musicRun = run) >= 0
+    }
+
   internal fun answerMusicVersion(question: app.infinity.mpvz.music.MusicQuestion, correct: Boolean) {
     nativeLock.withLock {
       val bridge = music ?: return
