@@ -244,3 +244,123 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
   }
 }
 
+
+
+/** Buttons are scoped to one playback ticket by the host. */
+data class VersionChoice(val title:String, val detail:String, val index:Int)
+data class VersionAction(val title:String, val invoke:()->Unit)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun SongVersionSheet(
+  track:LocalAudioTrack, source:String, detail:String, prompt:Boolean, dismiss:()->Unit,
+  primary:VersionAction?=null, secondary:VersionAction?=null, actions:List<VersionAction> = emptyList(),
+  lookup:(suspend (String,Int?)->List<VersionChoice>)?=null, listen:(Int)->Unit={},
+) {
+  var page by remember { mutableIntStateOf(0) }
+  var query by remember { mutableStateOf((track.title+" "+track.artist).trim()) }
+  var videos by remember { mutableStateOf(emptyList<VersionChoice>()) }
+  var parts by remember { mutableStateOf(emptyList<VersionChoice>()) }
+  var error by remember { mutableStateOf("") }
+  var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+  val scope = rememberCoroutineScope()
+  val busy = job != null
+  fun back() {
+    if (busy) { job?.cancel(); job=null; return }
+    if(page==0) dismiss() else { error=""; page-- }
+  }
+  val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+  fun search(index:Int?=null) {
+    val fetch=lookup ?: return
+    if(busy || query.isBlank()) return
+    error=""
+    keyboard?.hide()
+    if(index==null) videos=emptyList()
+    job=scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
+      try {
+        val results=fetch(query.trim(),index)
+        if(results.isEmpty()) error=if(index==null)"没有找到版本，试试其他关键词" else "没有可用分集"
+        else if(index==null) videos=results else { parts=results;page=2 }
+      } catch(e:kotlinx.coroutines.CancellationException){ throw e }
+        catch(e:IllegalArgumentException){ error="请输入歌名、BV 号或完整的 B 站视频链接" }
+        catch(e:Exception){ error="暂时无法获取版本，请稍后重试" }
+      finally { if(job===coroutineContext[kotlinx.coroutines.Job]) job=null }
+    }
+    job?.start()
+  }
+  ModalBottomSheet(onDismissRequest=dismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+    shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),containerColor=MaterialTheme.colorScheme.surface,
+    scrimColor=MaterialTheme.colorScheme.scrim.copy(alpha=.42f),
+    dragHandle={Box(Modifier.fillMaxWidth().height(24.dp),contentAlignment=Alignment.Center){
+      Box(Modifier.width(40.dp).height(4.dp).background(MusicVisual.caption.copy(alpha=.45f),CircleShape))
+    }}) {
+    BackHandler(page>0){back()}
+    Column(Modifier.fillMaxWidth().heightIn(max=560.dp).imePadding().padding(horizontal=24.dp)) {
+      Row(Modifier.fillMaxWidth().heightIn(min=72.dp),verticalAlignment=Alignment.CenterVertically) {
+        if(page>0) MusicAction(R.drawable.ms_back,"返回",visual=20.dp){back()}
+        else {
+          MusicCover(R.drawable.ms_cover_empty,Modifier.size(48.dp),artwork=track.artworkPath)
+          Spacer(Modifier.width(12.dp))
+        }
+        Column(Modifier.weight(1f)) {
+          MusicLabel(when(page){1->"查找 B 站版本";2->"选择分集或章节";else->track.title},size=20,line=28,weight=500)
+          SourceHint(if(page>0)"先试听，再决定是否绑定" else listOf(track.artist,musicTime(track.durationMs/1000))
+            .filter{it.isNotBlank() && it!="0:00"}.joinToString(" · "))
+        }
+      }
+      if(page==0) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=20.dp)) {
+          Spacer(Modifier.height(12.dp))
+          MusicLabel(if(prompt)"这是你想听的版本吗？" else "当前播放来源",size=16,line=24,weight=500)
+          Spacer(Modifier.height(12.dp))
+          Column(Modifier.fillMaxWidth().background(MusicVisual.surface,RoundedCornerShape(16.dp)).padding(16.dp)) {
+            MusicLabel(source,size=16,line=24,weight=500,maxLines=2)
+            if(detail.isNotBlank()) SourceHint(detail,3)
+          }
+          Spacer(Modifier.height(16.dp))
+          Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            primary?.let { SourceButton(it.title,Modifier.weight(1f),true,onClick=it.invoke) }
+            secondary?.let { SourceButton(it.title,Modifier.weight(1f),onClick=it.invoke) }
+          }
+          if(prompt) SourceRow("暂不判断",height=56,checked=false,onClick=dismiss)
+          else {
+            if(lookup!=null) SourceRow("手动绑定音源","搜索其他版本或粘贴 B 站视频链接") { page=1;search() }
+            actions.forEach { SourceRow(it.title,height=56,onClick=it.invoke) }
+          }
+        }
+      } else {
+        if(page==1) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+          BasicTextField(query,{query=it.take(512);videos=emptyList();error=""},
+            Modifier.weight(1f).background(MusicVisual.surface,RoundedCornerShape(12.dp)).padding(14.dp),
+            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
+            keyboardActions=androidx.compose.foundation.text.KeyboardActions(onSearch={search()}),
+            enabled=!busy,singleLine=true,textStyle=TextStyle(fontFamily=MusicVisual.chinese,fontSize=16.sp,color=MusicVisual.ink),
+            decorationBox={input->Row(verticalAlignment=Alignment.CenterVertically) {
+              Box(Modifier.weight(1f)){if(query.isBlank())SourceHint("歌名、BV 号或视频链接");input()}
+              if(query.isNotBlank()) MusicLabel("清空",Modifier.clickable(enabled=!busy){query="";videos=emptyList();error=""},size=13,color=MusicVisual.secondary)
+            }})
+          Spacer(Modifier.width(8.dp))
+          SourceButton("搜索",Modifier.width(80.dp),true,!busy && query.isNotBlank()){search()}
+        }
+        if(busy) SourceHint("正在查找…")
+        if(error.isNotEmpty()) SourceHint(error,2)
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false).padding(vertical=12.dp)) {
+          val rows=if(page==1) videos else parts
+          items(rows.size) { i ->
+            val row=rows[i]
+            Row(Modifier.fillMaxWidth().clickable(enabled=!busy){
+              if(page==1)search(row.index) else listen(row.index)
+            }.heightIn(min=72.dp).padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+              Column(Modifier.weight(1f)) {
+                MusicLabel(row.title,size=16,line=22,maxLines=2)
+                SourceHint(row.detail)
+              }
+              Spacer(Modifier.width(12.dp))
+              if(page==1)MusicAsset(R.drawable.ms_chevron_black,Modifier.size(20.dp))
+              else MusicLabel("试听",size=15,line=22,weight=500)
+            }
+          }
+        }
+      }
+    }
+  }
+}

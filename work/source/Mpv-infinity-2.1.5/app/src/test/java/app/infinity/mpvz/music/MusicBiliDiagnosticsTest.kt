@@ -74,6 +74,26 @@ class MusicBiliDiagnosticsTest {
     } finally { fixture.close() }
   }
 
+  @Test fun boundVersionFirstThenRememberedVersionWithoutSearching() = runBlocking {
+    val fixture = MusicSourceReplayTest.ApiFixture("ok")
+    try {
+      val provider = NativeVideoPlayback(fixture.api)
+      val parts = fixture.api.selectableParts(OnlineSong("bili","BVtwo","Second",""))
+      val bound = VideoPart(parts.first().id)
+      val remembered = VideoPart("BVone:42")
+      assertEquals("BVtwo:42", bound.id)
+      val history = SongRoutes().feedback(remembered,true).bind(bound)
+      val offered = mutableListOf<String>()
+      provider.fallbackCandidates(original, trace(), MusicResolutionHealth(), MusicOffer {
+        offered.add(it.song.id)
+        it.song.id == remembered.id
+      }, history)
+      assertEquals(listOf(bound.id, remembered.id), offered.distinct())
+      assertEquals(0, fixture.search.get())
+      assertEquals(bound, history.bound)
+    } finally { fixture.close() }
+  }
+
   @Test fun nativePlannerAndSchedulerReachBothVideoEntryPoints() = runBlocking {
     val only = MusicOptions(autoSwitch = false, crossPlatform = false,
       playbackFamilies = MusicPlaybackFamilies(false, false, true))

@@ -301,7 +301,7 @@ internal val demo = mutableStateListOf(
   seek: (Float) -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit, like: () -> Unit,
   coverQueue:List<Int>,coverDirection:Int,coverSession:Int,rewinding:Boolean=false,hasQueue:Boolean=true,
   resolveCoverSong:(Int)->Song={demo[it]},onOpenCover:(()->Unit)?=null,
-  favoriteBusy:Boolean=false,favoriteNotice:String?=null) {
+  favoriteBusy:Boolean=false,favoriteNotice:String?=null,onSongInfo:(()->Unit)?=null) {
   val shownProgress by androidx.compose.animation.core.animateFloatAsState(
     targetValue=if(rewinding)0f else progress,
     animationSpec=if(rewinding)androidx.compose.animation.core.tween(260) else androidx.compose.animation.core.snap(),label="track rewind")
@@ -313,9 +313,12 @@ internal val demo = mutableStateListOf(
     val cover = (if(maxWidth <= 342.dp) 144.dp+(maxWidth-312.dp)*(7f/30f) else 151.dp+(maxWidth-342.dp)*(33f/50f)).coerceIn(144.dp,184.dp)
     val info = (if(maxWidth <= 342.dp) 128.dp+(maxWidth-312.dp)*(23f/30f) else 151.dp+(maxWidth-342.dp)*(17f/50f)).coerceIn(128.dp,168.dp)
     Column(Modifier.width(info)) {
+      Column(if (onSongInfo == null) Modifier else Modifier.fillMaxWidth()
+        .clickable(onClickLabel = "查看和更换播放音源", onClick = onSongInfo)) {
       Box(Modifier.fillMaxWidth().height(geometry.title),contentAlignment=Alignment.CenterStart){MusicTrackTitle(song.name)}
       Spacer(Modifier.height(MprDesign.s8))
       Box(Modifier.fillMaxWidth().height(geometry.artist),contentAlignment=Alignment.CenterStart){MusicTrackArtist(song.artist)}
+      }
       Spacer(Modifier.height(MprDesign.s32))
       MusicSeekBar(shownProgress,seek)
       Row(Modifier.fillMaxWidth().height(geometry.time), horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) { MusicLabel(musicTime((shownProgress*song.time.split(':').fold(0L){total,part->total*60+(part.toLongOrNull()?:0L)}).toLong()),size=11,color=MusicVisual.secondary,editorial=true);MusicLabel(song.time,size=11,color=MusicVisual.secondary,editorial=true) }

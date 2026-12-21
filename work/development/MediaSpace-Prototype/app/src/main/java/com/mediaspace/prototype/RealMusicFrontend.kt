@@ -28,18 +28,20 @@ import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** The original music demo remains available in the P84 target; this host never starts its timers. */
-@Composable fun MediaSpaceConnectedApp(backend: LocalAudioBackend, onSettings: () -> Unit, onFullPlayer: () -> Unit,online:OnlineBackend?=null,onPlaylist:()->Unit=onFullPlayer,gallery:GalleryBackend?=null,reading:ReadingBackend?=null,entranceReady:Boolean=true) {
+@Composable fun MediaSpaceConnectedApp(backend: LocalAudioBackend, onSettings: () -> Unit, onFullPlayer: () -> Unit,online:OnlineBackend?=null,onPlaylist:()->Unit=onFullPlayer,gallery:GalleryBackend?=null,reading:ReadingBackend?=null,entranceReady:Boolean=true, onSongInfo:((LocalAudioTrack)->Unit)?=null, songOverlay:@Composable ()->Unit={}) {
   ProvideMprDesign {
   MaterialTheme(colorScheme=lightColorScheme(primary=Color.Black,surface=Color.White)) {
-    CompositionLocalProvider(LocalReadingBackend provides reading, LocalAppEntranceReady provides entranceReady){
+    CompositionLocalProvider(LocalSongInfo provides onSongInfo, LocalReadingBackend provides reading, LocalAppEntranceReady provides entranceReady){
     ConnectedGalleryRoot(gallery) {
     if(online!=null)ConnectedOnlineRoot(online,backend){MediaStateHost { MediaSpace { RealMusicModule(backend,onSettings,onFullPlayer,online,onPlaylist) } }}
     else MediaStateHost { MediaSpace { RealMusicModule(backend,onSettings,onFullPlayer,null,onPlaylist) } }
     }
+    songOverlay()
     }
   }
   }
 }
+private val LocalSongInfo = androidx.compose.runtime.staticCompositionLocalOf<((LocalAudioTrack)->Unit)?> { null }
 private fun LocalAudioTrack.presentation(duration:Long=durationMs)=Song(title,artist,musicTime(duration/1000),R.drawable.ms_cover_empty,artworkPath,id)
 private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_empty)
 
@@ -58,6 +60,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   LaunchedEffect(noticeSequence){
     if(notice!=null){kotlinx.coroutines.delay(1600L);notice=null}
   }
+  val openInfo = LocalSongInfo.current
   Player(song,state.playing,current?.id in state.favorites,
     if(duration>0)timeline.positionMs.toFloat()/duration else 0f,
     backend::seek,backend::togglePlayback,{direction=-1;backend.step(-1)},{direction=1;backend.step(1)},
@@ -74,7 +77,8 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
       }
     },queue.indices.toList(),direction,0,
     hasQueue=current!=null,resolveCoverSong={queue[it].presentation()},onOpenCover=onOpen,
-    favoriteBusy=savePending,favoriteNotice=notice)
+    favoriteBusy=savePending,favoriteNotice=notice,
+    onSongInfo=if(current==null || openInfo==null) null else ({ openInfo(current) }))
 }
 
 @Composable private fun RealMusicModule(backend:LocalAudioBackend,onSettings:()->Unit,onFullPlayer:()->Unit,online:OnlineBackend?,onPlaylist:()->Unit) {

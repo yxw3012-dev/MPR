@@ -68,8 +68,10 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
       val snapshot = repo.resolutionSnapshot()
       val identity = request.song.identity
       val scope = snapshot.audioCacheScope
-      val download = ticket?.let { repo.downloadedAudio(it.identity) }
-      val file = download ?: scope?.let {
+      val manual = ticket != null && scope != null && snapshot.options.playbackFamilies.bili &&
+        repo.routeMemory.get(MusicPlaybackMemory.key(scope.accountEpoch, request.song)).bound != null
+      val download = ticket?.takeUnless { manual }?.let { repo.downloadedAudio(it.identity) }
+      val file = download ?: scope?.takeUnless { manual }?.let {
         repo.audioCache.find(it, identity, request.song.duration) {
           request.trace.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "audio")
         }
@@ -112,7 +114,7 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
               scope.fileKey(ticket.identity) else null
             val source = MusicPlayingSource(
               selection.trace ?: request.trace, value, selection.route.fallback, revision = snapshot.revision,
-              memory = if (ticket == null || request.head || ticket.run.probe != null) null else
+              memory = if (ticket == null || request.head || (ticket.run.probe != null && ticket.run.audition == null)) null else
                 snapshot.audioCacheScope?.let { scopeKey ->
                   MusicRouteEvidence(MusicPlaybackMemory.key(scopeKey.accountEpoch, request.song),
                     PlayedRoute(selection.route.platform, selection.route.source, selection.route.script?.digest.orEmpty()),

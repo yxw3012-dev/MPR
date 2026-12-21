@@ -25,6 +25,7 @@ internal class MusicPlaybackRun(
   val trace: MusicPlaybackTrace,
   val skipped: Set<String> = emptySet(),
   val probe: MusicProvider? = null,
+  val audition: OnlineSong? = null,
 ) {
   @Volatile var skipLocal = false
   @Volatile var deadline: Long? = null
@@ -57,7 +58,11 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
     internal val jobs = mutableSetOf<Job>()
     internal val streams = mutableSetOf<() -> Unit>()
     internal var connected = false
-    @Volatile var source: MusicPlayingSource? = null
+    val visibleSource = kotlinx.coroutines.flow.MutableStateFlow<MusicPlayingSource?>(null)
+    var source: MusicPlayingSource?
+      get() = visibleSource.value
+      set(value) { visibleSource.value = value }
+    val stableSource = kotlinx.coroutines.flow.MutableStateFlow<MusicPlayingSource?>(null)
     @Volatile var unavailableReason: String? = null
     @Volatile var exhausted = false
     // A final upstream error can precede native progress (especially a truncated buffered file).
@@ -65,9 +70,14 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
     @Volatile private var issue: Pair<MusicFailureKind, MusicLayer>? = null
     val failure get() = issue?.first
     fun failureLayer(kind: MusicFailureKind) = issue?.takeIf { it.first == kind }?.second ?: MusicLayer.PLAYER
-    fun failed(kind: MusicFailureKind, layer: MusicLayer) { issue = kind to layer }
+    val failureSignal = kotlinx.coroutines.flow.MutableStateFlow(false)
+    fun failed(kind: MusicFailureKind, layer: MusicLayer) {
+      issue = kind to layer
+      failureSignal.value = true
+    }
   }
   private var sequence = 0L
+  val selection = kotlinx.coroutines.flow.MutableStateFlow<Ticket?>(null)
   private var selected: Ticket? = null
 
   fun select(identity: String, manualRetry: Boolean = false, run: MusicPlaybackRun = MusicPlaybackRun(MusicPlaybackTrace())): Ticket {
@@ -83,6 +93,7 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
     val previous = selected
     previous?.let { MusicFeedback.clear(it.id) }
     selected = next
+    selection.value = next
     val jobs = previous?.jobs.orEmpty().toList()
     val streams = previous?.streams.orEmpty().toList()
     return {
