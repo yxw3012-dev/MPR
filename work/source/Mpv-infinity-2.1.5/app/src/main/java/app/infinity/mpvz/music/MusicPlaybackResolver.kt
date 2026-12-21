@@ -17,7 +17,8 @@ internal class MusicPlaybackResolver(
   private val backoff = MusicRouteBackoff()
   private val upstreams = MusicUpstreams()
   private val badLinks = MusicFailedLinks()
-  private val plan = MusicSourcePlan(health, upstreams)
+  private val video = repo.nativeVideo
+  private val plan = video.plan(health, upstreams)
   private val scheduler = MusicSourceScheduler(health, backoff, upstreams)
   private val locks = Array(32) { Mutex() }
 
@@ -78,19 +79,42 @@ internal class MusicPlaybackResolver(
       val accounts = if (snapshot.options.playbackFamilies.official && song.platform in setOf("wy", "tx") && repo.cookie(song.platform).isNotBlank())
         setOf(song.platform) else emptySet()
       trace?.configuration(snapshot.revision, accounts.isNotEmpty())
-      val routes = plan.routes(song, snapshot, accounts, playback, trace, exclude).toMutableList()
-      val cached = if (force) null else state.cached(song, snapshot, playback, trace)
+      val probe = ticket?.run?.probe
+      val planning = if (probe == null) snapshot else snapshot.copy(options = snapshot.options.copy(
+        playbackFamilies = snapshot.options.playbackFamilies.run {
+          MusicPlaybackFamilies(official && probe == MusicProvider.ACCOUNT,
+            scripts && probe == MusicProvider.SCRIPT, bili && probe == MusicProvider.BILIBILI)
+        }))
+      val routes = plan.routes(song, planning, accounts, playback, trace, exclude).toMutableList()
+      if (probe != null) {
+        routes.removeAll { it.provider != probe }
+        trace?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.START, detail = "isolated-probe=$probe")
+      }
+      val saved = if (ticket == null) SongRoutes() else
+        snapshot.audioCacheScope?.let { repo.routeMemory.get(MusicPlaybackMemory.key(it.accountEpoch, song)) }
+          ?: SongRoutes()
+      val history = if (probe == null) saved else SongRoutes(denied = saved.denied)
+      if (ticket != null && routes.isEmpty()) ticket.unavailableReason =
+        plan.blockedReason(planning.options) ?: if (probe != null) "指定音源没有可用的播放路径" else null
+      val cached = if (force || probe != null) null else state.cached(song, snapshot, playback, trace)
       if (cached != null && cached.source !in exclude && !badLinks.blocked(cached.url) &&
         ticket?.run?.rejected?.blocked(cached.url) != true
       ) {
         val origin = routes.firstOrNull { it.source == cached.source && it.platform == cached.song.platform }
-        if (origin != null) {
+        if (origin != null && origin.provider != MusicProvider.BILIBILI) {
           routes.add(0, origin.copy(provider = MusicProvider.CACHE, priority = 150, key = origin.key.copy(quality = cached.quality),
             cached = cached, reason = "cached-link"))
           trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.CACHE_HIT, detail = "link")
         }
       } else {
         trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.REFRESH, detail = "link")
+      }
+      history.prioritize(routes)
+      if (routes.firstOrNull()?.remembered == true)
+        trace?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.REUSED, detail = "stable-source")
+      if (playback && !snapshot.options.autoSwitch && routes.isNotEmpty()) {
+        val chosen = routes.first()
+        routes.removeAll { it.source != chosen.source || it.platform != chosen.platform }
       }
       val loaded = mutableMapOf<String, String>()
       val codeLock = Mutex()
@@ -136,11 +160,7 @@ internal class MusicPlaybackResolver(
               }
               safe.offer(link)
             }
-            MusicProvider.BILIBILI -> if (song.platform == "bili") {
-              repo.bilibili.direct(song, child, safe)
-            } else {
-              repo.bilibili.fallbackCandidates(song, child, health, safe)
-            }
+            MusicProvider.BILIBILI -> video.resolve(song, child, health, safe, history)
           }
         },
         open = open, discard = discard,
@@ -157,7 +177,8 @@ internal class MusicPlaybackResolver(
         val media = selection.media as? MusicMedia
         if (media != null && !media.allowsCaching) {
           state.invalidate(selection.resolved)
-        } else if (remember && selection.route.provider != MusicProvider.CACHE) {
+        } else if (remember && probe == null && selection.route.provider != MusicProvider.CACHE &&
+          selection.route.provider != MusicProvider.BILIBILI) {
           state.remember(song, snapshot, selection.resolved, playback)
         }
         selection

@@ -241,6 +241,11 @@ class BilibiliMusicApi(
 
   internal suspend fun fallbackCandidates(
     song: OnlineSong, trace: MusicPlaybackTrace?, health: MusicResolutionHealth?, offer: MusicOffer,
+  ) = fallbackCandidates(song, trace, health, offer, SongRoutes())
+
+  internal suspend fun fallbackCandidates(
+    song: OnlineSong, trace: MusicPlaybackTrace?, health: MusicResolutionHealth?, offer: MusicOffer,
+    history: SongRoutes,
   ) = withContext(Dispatchers.IO) {
     fun reject(stage: MusicPlaybackStage, kind: MusicFailureKind, message: String): Nothing {
       val error = MusicResolutionException(kind, message)
@@ -259,7 +264,11 @@ class BilibiliMusicApi(
     var inspected = 0
     var streams = 0
     var mediaRejected = false
+    val tried = hashSetOf<VideoPart>()
     suspend fun tryPart(part: OnlineSong): Boolean {
+      val identity = VideoPart(part.id, part.raw.biliText("clipStart").toDoubleOrNull(),
+        part.raw.biliText("clipEnd").toDoubleOrNull())
+      if (identity in history.denied || !tried.add(identity)) return false
       matched = true
       streams++
       val candidates = audio(part, trace)
@@ -283,9 +292,25 @@ class BilibiliMusicApi(
       trace?.error(stage, e, detail = "candidate")
       last = e
     }
+    val saved = history.preferred
+    if (saved != null && saved.valid() && saved !in history.denied) {
+      val bv = saved.id.substringBefore(':')
+      try {
+        val entry = parts(OnlineSong("bili", bv, song.title, song.artist), detail(bv, trace))
+          .firstOrNull { it.id == saved.id }
+        if (entry != null) {
+          val verified = if (saved.from == null) entry else
+            matchingPart(song, OnlineSong("bili", bv, song.title, song.artist), trace)?.takeIf {
+              it.id == saved.id && it.raw.biliText("clipStart").toDoubleOrNull() == saved.from &&
+                it.raw.biliText("clipEnd").toDoubleOrNull() == saved.until
+            }
+          if (verified != null && tryPart(verified)) return@withContext
+        }
+      } catch (e: Exception) { failed(e, MusicPlaybackStage.AUDIO) }
+    }
     matches.get(key) { trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "video-match") }?.let { cached ->
       trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.CACHE_HIT, detail = "video-match")
-      visited.add(cached.id.substringBefore(':'))
+      if (history.denied.isEmpty()) visited.add(cached.id.substringBefore(':'))
       try {
         if (tryPart(cached)) return@withContext
       } catch (e: Exception) { failed(e, MusicPlaybackStage.AUDIO) }
@@ -322,7 +347,7 @@ class BilibiliMusicApi(
         if (score.reason == "version" || (!long && score.reason in setOf("title", "title-boundary", "duration"))) continue
         inspected++
         val part = try {
-          matchingPart(song, candidate, trace)
+          matchingPart(song, candidate, trace, history.denied)
         } catch (e: Exception) { failed(e, MusicPlaybackStage.DETAIL); null } ?: continue
         try {
           if (tryPart(part)) {
@@ -340,11 +365,13 @@ class BilibiliMusicApi(
     // A matched candidate whose media was rejected is classified by the consumer.
   }
 
-  private suspend fun matchingPart(song: OnlineSong, candidate: OnlineSong, trace: MusicPlaybackTrace?): OnlineSong? {
+  private suspend fun matchingPart(song: OnlineSong, candidate: OnlineSong, trace: MusicPlaybackTrace?,
+    denied: Set<VideoPart> = emptySet()): OnlineSong? {
     val data = detail(candidate.id, trace)
     val parts = parts(candidate, data)
     val context = candidate.title + " " + data.biliText("title")
     val ranked = parts.take(200).mapNotNull { part ->
+      if (VideoPart(part.id) in denied) return@mapNotNull null
       val label = if (parts.size == 1) data.biliText("title").ifBlank { candidate.title } else part.raw.biliText("partTitle")
       val score = MusicRecordingMatch.video(song, label, "$context $label", part.duration.toDouble())
       if (score.accepted || parts.size < 8) trace?.match(part, score)
@@ -358,6 +385,7 @@ class BilibiliMusicApi(
         if (!(start >= 0 && end > start && end <= first.duration + 1)) continue
         val score = MusicRecordingMatch.video(song, title, "$context $title", end - start)
         if (!score.accepted) continue
+        if (VideoPart(first.id, start, end) in denied) continue
         val clip = first.copy(title = title, duration = (end - start).toInt(),
           raw = JsonObject(first.raw + mapOf("clipStart" to JsonPrimitive(start), "clipEnd" to JsonPrimitive(end))))
         trace?.match(clip, score)

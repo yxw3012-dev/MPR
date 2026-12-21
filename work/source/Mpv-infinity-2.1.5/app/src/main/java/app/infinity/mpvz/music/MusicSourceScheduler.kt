@@ -285,7 +285,7 @@ internal class MusicSourceScheduler(
 
         try {
           start()
-          var accelerate = routes.firstOrNull()?.fallback == true
+          var accelerate = routes.firstOrNull()?.let { it.fallback && !it.remembered } == true
           while (active.isNotEmpty() && selected.get() == null) {
             val hedge = playback && !policy.exhausted && active.size == 1 && spent < limit && eligibleIndex() >= 0 &&
               active.single().provider != MusicProvider.CACHE

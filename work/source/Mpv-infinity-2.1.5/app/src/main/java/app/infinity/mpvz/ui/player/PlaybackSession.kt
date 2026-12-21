@@ -1016,6 +1016,42 @@ object PlaybackSession : MPVLib.EventObserver {
     }
   }
 
+  /** Restart the current online item, never a historical diagnostic's potentially stale URI. */
+  internal fun probeMusic(provider: app.infinity.mpvz.music.MusicProvider): String = nativeLock.withLock {
+    val context = applicationContext ?: return@withLock "播放器还未初始化"
+    val item = _state.value.currentItem?.takeIf { it.originalUri.startsWith("lxmusic://") }
+      ?: return@withLock "请先点播一首在线歌曲"
+    val repo = OnlineMusic.get(context)
+    val enabled = repo.options.value.playbackFamilies
+    val available = when (provider) {
+      app.infinity.mpvz.music.MusicProvider.ACCOUNT -> enabled.official
+      app.infinity.mpvz.music.MusicProvider.SCRIPT -> enabled.scripts
+      app.infinity.mpvz.music.MusicProvider.BILIBILI -> enabled.bili
+      app.infinity.mpvz.music.MusicProvider.CACHE -> false
+    }
+    if (!available) return@withLock "请先在音源管理中开启该音源"
+    val run = MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics), probe = provider)
+    if (load(item.originalUri, item, musicRun = run) < 0) "无法启动试播" else "正在独立试播当前歌曲"
+  }
+
+  internal fun answerMusicVersion(question: app.infinity.mpvz.music.MusicQuestion, correct: Boolean) {
+    nativeLock.withLock {
+      val bridge = music ?: return
+      val item = _state.value.currentItem ?: return
+      val ticket = bridge.ticket
+      if (ticket.id != question.ticket || bridge.generation != _state.value.generation ||
+          item.originalUri != ticket.identity) return
+      val repo = OnlineMusic.get(applicationContext ?: return)
+      if (!repo.answerMusic(ticket, question, correct)) return
+      app.infinity.mpvz.music.MusicFeedback.clear(ticket.id)
+      if (!correct) {
+        val next = MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics), ticket.run.skipped)
+        next.skipLocal = true
+        load(item.originalUri, item, initiallyPaused = desiredPaused, musicRun = next)
+      }
+    }
+  }
+
   private fun recoverMusicLocked(owner: MusicPlayerBridge, kind: MusicFailureKind) {
     val state = _state.value
     val item = state.currentItem ?: return
@@ -1042,7 +1078,7 @@ object PlaybackSession : MPVLib.EventObserver {
         if (item.declaredMediaKind() == DeclaredPlaybackMediaKind.VIDEO) preferences.autoplayNextVideo.get()
         else preferences.autoplayNextAudio.get()
       }.getOrDefault(false)
-      if (autoplay && queue.currentItem?.originalUri == ticket.identity && kind != MusicFailureKind.AUDIO_OUTPUT &&
+      if (autoplay && ticket.unavailableReason == null && run.probe == null && queue.currentItem?.originalUri == ticket.identity && kind != MusicFailureKind.AUDIO_OUTPUT &&
         candidate != null && MusicRecoveryPolicy.skip(ticket.identity, candidate.originalUri, run.skipped,
           desiredPaused, queue.repeatMode == RepeatMode.ONE)) {
         val nextRun = MusicPlaybackRun(MusicPlaybackTrace(repo.diagnostics), run.skipped + ticket.identity)
@@ -1061,7 +1097,7 @@ object PlaybackSession : MPVLib.EventObserver {
     cancelMusicLocked()
     desiredPaused = true
     runCatching { MPVLib.setPropertyBoolean("pause", true) }
-    val message = when (kind) {
+    val message = ticket.unavailableReason ?: when (kind) {
       MusicFailureKind.AUDIO_OUTPUT -> "播放失败，请检查音频输出设备"
       MusicFailureKind.TIMEOUT, MusicFailureKind.BUFFER_TIMEOUT -> "播放失败，音源连接或缓冲超时"
       else -> "播放失败，请查看音源诊断（${trace.id.take(8)}）"

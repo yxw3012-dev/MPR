@@ -23,6 +23,7 @@ import com.mediaspace.prototype.MPR_SETTINGS_ORIGIN_EXTRA
 import com.mediaspace.prototype.MprModule
 
 class MediaSpaceActivity : AppCompatActivity() {
+  private var foreground by mutableStateOf(false)
   private var readingBackend:ConnectedReadingRepository?=null
   private var playerLaunchPending=false
   private var audioBackend:LocalAudioRepository?=null
@@ -54,6 +55,24 @@ class MediaSpaceActivity : AppCompatActivity() {
       LaunchedEffect(appContent) { if(appContent!=null) { withFrameNanos{};withFrameNanos{};ready=true; } }
       Box(Modifier.fillMaxSize()) {
         appContent?.invoke()
+        val question by app.infinity.mpvz.music.MusicFeedback.pending.collectAsState()
+        if (foreground && !shown) question?.let { prompt ->
+          DisposableEffect(prompt) {
+            val dialog = androidx.appcompat.app.AlertDialog.Builder(this@MediaSpaceActivity)
+              .setTitle("这是你要听的版本吗？")
+              .setMessage(prompt.evidence.title.take(96) + "\nB 站 · " + prompt.evidence.candidate.take(160))
+              .setPositiveButton("记住此音源") { _, _ ->
+                app.infinity.mpvz.ui.player.PlaybackSession.answerMusicVersion(prompt, true)
+              }
+              .setNegativeButton("不对，换一个") { _, _ ->
+                app.infinity.mpvz.ui.player.PlaybackSession.answerMusicVersion(prompt, false)
+              }
+              .setNeutralButton("暂不判断") { _, _ -> app.infinity.mpvz.music.MusicFeedback.clear(prompt.ticket) }
+              .setOnCancelListener { app.infinity.mpvz.music.MusicFeedback.clear(prompt.ticket) }
+              .show()
+            onDispose { dialog.dismiss() }
+          }
+        }
         if(shown) MprLaunchAnimation(ready=ready,onOpened={window.decorView.post { if(!isFinishing && !isDestroyed) initializeContent() }},onFinished={shown=false})
       }
       LaunchedEffect(Unit) { if(!shown) initializeContent() }
@@ -101,8 +120,13 @@ class MediaSpaceActivity : AppCompatActivity() {
       }
     }
   }
+  override fun onPause() {
+    foreground = false
+    super.onPause()
+  }
   override fun onResume() {
     super.onResume()
+    foreground = true
     playerLaunchPending=false
     readingBackend?.refresh()
     activeGallery?.refresh()

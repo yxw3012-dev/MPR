@@ -64,7 +64,7 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
       return MusicProxyMedia(pinned)
     }
     // Downloads use the original recording, never a substitute video or a previous MPV selection.
-    if (pinned == null && ticket?.run?.skipLocal != true) {
+    if (pinned == null && ticket?.run?.skipLocal != true && ticket?.run?.probe == null) {
       val snapshot = repo.resolutionSnapshot()
       val identity = request.song.identity
       val scope = snapshot.audioCacheScope
@@ -105,13 +105,21 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
             owned = selection.media
             val value = selection.resolved
             val scope = snapshot.audioCacheScope
-            val cache = if (!request.head && ticket != null && scope != null && selection.media.whole &&
+            val cache = if (!request.head && ticket != null && ticket.run.probe == null && scope != null && selection.media.whole &&
               selection.media.allowsPersistentCache &&
               repo.audioCache.accepts(selection.media.length) &&
               request.song.kind == "song" && scope.allowsCapture(request.song, value))
               scope.fileKey(ticket.identity) else null
             val source = MusicPlayingSource(
               selection.trace ?: request.trace, value, selection.route.fallback, revision = snapshot.revision,
+              memory = if (ticket == null || request.head || ticket.run.probe != null) null else
+                snapshot.audioCacheScope?.let { scopeKey ->
+                  MusicRouteEvidence(MusicPlaybackMemory.key(scopeKey.accountEpoch, request.song),
+                    PlayedRoute(selection.route.platform, selection.route.source, selection.route.script?.digest.orEmpty()),
+                    if (value.source == "bilibili" && request.song.platform != "bili")
+                      VideoPart(value.song.id, value.clipStartSeconds, value.clipEndSeconds).takeIf { it.valid() }
+                    else null, request.song.title, value.song.title)
+                },
               cacheKey = cache, admission = if (cache != null && ticket != null) repo.cacheAdmission(snapshot, ticket) else null,
             )
             MusicProxyMedia(source, selection.media)

@@ -80,7 +80,7 @@ class MusicSchedulingTest {
   }
 
   @Test fun noRouteReportsTheActualPlannerGatesWithoutTryingAnything() = runBlocking {
-    val settings = MusicOptions(quality = "320k", downgrade = false, autoSwitch = true, crossPlatform = true)
+    val settings = MusicOptions(quality = "320k", downgrade = false, autoSwitch = true, crossPlatform = true, playbackFamilies = MusicPlaybackFamilies(bili = true))
     val disabled = scripts.first().copy(enabled = false, platforms = mapOf("tx" to listOf("320k")))
     val unsupported = scripts.first().copy(enabled = true, platforms = mapOf("tx" to listOf("128k")))
     val track = song.copy(platform = "tx")
@@ -94,7 +94,7 @@ class MusicSchedulingTest {
       val trace = MusicPlaybackTrace()
       val planner = MusicSourcePlan(health, upstreams)
       val snapshot = MusicResolutionSnapshot(1, settings, configured, 1)
-      // Use the same default Bilibili gate as production.
+      // An isolated planner without a video adapter must report the missing provider.
       val planned = planner.routes(track, snapshot, emptySet(), true, trace)
       assertTrue(planned.isEmpty())
       var calls = 0
@@ -337,7 +337,7 @@ class MusicSchedulingTest {
     time += 600_001
     assertFalse(origins.related(first, second))
     assertEquals("two", plan(origins)[1].source)
-    assertFalse(plan(origins, MusicOptions(crossPlatform = false, playbackFamilies = MusicPlaybackFamilies(bili = true))).any { it.source == "bilibili" })
+    assertTrue(plan(origins, MusicOptions(crossPlatform = false, playbackFamilies = MusicPlaybackFamilies(bili = true))).any { it.source == "bilibili" })
   }
 
   @Test fun retryAfterIsRespectedAcrossQualitiesButOnlyForTheAffectedRevision() {

@@ -100,10 +100,10 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
           SourceFamilyRow("第三方音源","控制已启用脚本的播放，不改变下方各脚本设置",families?.scripts==true,editable) {
             setFamily(OnlinePlaybackFamily.SCRIPTS,it)
           }
-          SourceFamilyRow("B 站","仅允许可用的授权通道；当前版本暂不能原生播放",families?.bili==true,editable) {
+          SourceFamilyRow("B 站","仅用于获准播放的内容，可独立点播或匹配歌曲。",families?.bili==true,editable) {
             setFamily(OnlinePlaybackFamily.BILI,it)
           }
-          if(families!=null && !families.official && !families.scripts) {
+          if(families!=null && !families.official && !families.scripts && !families.bili) {
             SourceHint("当前可用的在线播放音源均已关闭，本地歌曲和已有音频缓存仍可播放。",3)
           }
           if(state.sources.isNotEmpty()) {
@@ -156,7 +156,7 @@ internal data class SourceDemo(val id:Int,val version:String,val enabled:Boolean
               SourceRow("移除音源",height=56,danger=true){screen="remove"}
             }
             "strategy"->{
-              SourceHint("第三方音源开启时，固定后只使用所选脚本。关闭第三方音源会暂停固定选择，再次开启时恢复。",3)
+              SourceHint("固定只限制第三方脚本，不影响官方直连和 B 站。关闭第三方音源会暂停固定选择。",3)
               SourceRow("自动","推荐",checked=state.fixed==null){if(state.connected)perform{state.backend!!.sourceAction("fixed","")} else state.fixed=null}
               state.sources.filter{it.authorized&&(state.connected||it.status.isEmpty())}.forEach{s->SourceRow(s.name,if(s.enabled)s.summary else "已停用，启用后可选择",checked=state.fixed==s.id,enabled=s.enabled){if(state.connected)perform{state.backend!!.sourceAction("fixed",s.nativeId)} else state.fixed=s.id}}
             }

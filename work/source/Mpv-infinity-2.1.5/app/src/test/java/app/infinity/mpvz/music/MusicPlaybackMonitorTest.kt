@@ -36,8 +36,10 @@ class MusicPlaybackMonitorTest {
     repeat(6) { sample(1.4 + it, 1000) }
     sample(6.4, paused = true)
     repeat(6) { sample(7.4 + it, 1000) }
+    assertFalse(monitor.stable)
     assertFalse(trace.report(MusicResult.PLAYING).stable)
     repeat(6) { sample(13.4 + it, 1000) }
+    assertTrue(monitor.stable)
     assertTrue(trace.report(MusicResult.PLAYING).stable)
   }
 
