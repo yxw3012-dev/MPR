@@ -168,24 +168,27 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       }
     }
     scope.launch {
-      combine(playlists.observeMusicFavoriteEntries(),state.map{it.tracks}.distinctUntilChanged(),activeFavoriteScopes){entries,_,scopes->entries to scopes}
-        .collect{(entries,scopes)->
-          mutableState.update{old->
-            val known=old.tracks.mapTo(HashSet()){it.favoriteKey()}
-            // Local media originally saved from the full player can predate this library.
-            // Restore only device music/media paths, never a vault, remote URL or anonymous online key.
-            val local=entries.asSequence().filter{it.filePath !in known}.mapNotNull{entry->
-              val uri=LocalAudioPolicy.publicMusicUri(entry.filePath)?:return@mapNotNull null
-              LocalAudioTrack(LocalAudioPolicy.favoriteOnlyId(entry.filePath),uri,entry.fileName,"",0L)
-            }.distinctBy{it.id}.toList()
-            val tracked=old.tracks+local
-            val keys=entries.map{it.filePath}
-            val order=LocalAudioPolicy.orderedFavoriteTrackIds(tracked,keys,scopes)
-            val ids=order.toSet()
-            if(old.favorites==ids&&old.favoriteOrder==order&&local.isEmpty())old
-            else old.copy(tracks=tracked,favorites=ids,favoriteOrder=order)
-          }
+      combine(playlists.observeMusicFavoriteEntries(),state.map{it.tracks}.distinctUntilChanged(),activeFavoriteScopes){entries,tracks,scopes->
+        Triple(entries,tracks,scopes)
+      }.collectLatest{(entries,tracks,scopes)->
+        val (local,order,groups)=withContext(Dispatchers.Default){
+          val known=tracks.mapTo(HashSet()){it.favoriteKey()}
+          // Restore only public device paths, never an anonymous online key.
+          val local=entries.asSequence().filter{it.filePath !in known}.mapNotNull{entry->
+            val uri=LocalAudioPolicy.publicMusicUri(entry.filePath)?:return@mapNotNull null
+            LocalAudioTrack(LocalAudioPolicy.favoriteOnlyId(entry.filePath),uri,entry.fileName,"",0L)
+          }.distinctBy{it.id}.toList()
+          val tracked=tracks+local
+          val order=LocalAudioPolicy.orderedFavoriteTrackIds(tracked,entries.map{it.filePath},scopes)
+          Triple(local,order,LocalAudioPolicy.favoriteRows(tracked,order))
         }
+        val ids=order.toSet()
+        mutableState.update{old->
+          if(old.tracks!=tracks || activeFavoriteScopes.value!=scopes) old
+          else old.copy(tracks=if(local.isEmpty())tracks else tracks+local,
+            favorites=ids,favoriteOrder=order,favoriteGroups=groups)
+        }
+      }
     }
     scope.launch{combine(PlaybackSession.state,PlaybackSession.queue,PlaybackSession.propBoolean["pause"]){s,q,p->Triple(s,q,p)}.collect{(session,queue,paused)->
       if(!connectedToSession&&PlaybackSession.isInitialized&&queue.currentItem?.stableId in state.value.tracks.map{it.id})connectedToSession=true
@@ -519,10 +522,6 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     if(!connectedToSession){val ids=state.value.queue;val index=ids.indexOf(state.value.currentId);ids.getOrNull((index+delta).coerceIn(0,(ids.size-1).coerceAtLeast(0)))?.let{play(it,ids)};return}
     if(delta<0)PlaybackSession.playPrevious() else PlaybackSession.playNext()
   }
-  internal fun updateFavoriteGroups(groups:Map<String,List<String>>) {
-    mutableState.update { it.copy(favoriteGroups=groups) }
-  }
-
   override fun removeFavoriteRow(id:String) {
     val initial=state.value
     val ids=initial.favoriteGroups[id]?.filter { it in initial.favorites }.orEmpty()

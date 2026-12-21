@@ -254,7 +254,7 @@ data class VersionAction(val title:String, val invoke:()->Unit)
 @Composable fun SongVersionSheet(
   track:LocalAudioTrack, source:String, detail:String, prompt:Boolean, dismiss:()->Unit,
   primary:VersionAction?=null, secondary:VersionAction?=null, actions:List<VersionAction> = emptyList(),
-  lookup:(suspend (String,Int?)->List<VersionChoice>)?=null, listen:(Int)->Unit={},
+  lookup:(suspend (String,Int?)->List<VersionChoice>)?=null, platformName:String?=null, listen:(Int)->Unit={},
 ) {
   var page by remember { mutableIntStateOf(0) }
   var query by remember { mutableStateOf((track.title+" "+track.artist).trim()) }
@@ -314,6 +314,10 @@ data class VersionAction(val title:String, val invoke:()->Unit)
           Spacer(Modifier.height(12.dp))
           Column(Modifier.fillMaxWidth().background(MusicVisual.surface,RoundedCornerShape(16.dp)).padding(16.dp)) {
             MusicLabel(source,size=16,line=24,weight=500,maxLines=2)
+            if(!platformName.isNullOrBlank()) {
+              Spacer(Modifier.height(4.dp))
+              MusicLabel("来源平台 · $platformName",size=14,line=22)
+            }
             if(detail.isNotBlank()) SourceHint(detail,3)
           }
           Spacer(Modifier.height(16.dp))

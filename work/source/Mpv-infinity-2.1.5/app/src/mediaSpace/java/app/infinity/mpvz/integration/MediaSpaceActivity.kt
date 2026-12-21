@@ -250,7 +250,8 @@ class MediaSpaceActivity : AppCompatActivity() {
               }
             }
             key(ready,bili) {
-              SongVersionSheet(track,sourceName,detail,auto,::dismiss,main,other,actions,lookup) { index ->
+              SongVersionSheet(track,sourceName,detail,auto,::dismiss,main,other,actions,lookup,
+                platformName=if(failed || source?.local!=null) null else playbackPlatformName(resolved)) { index ->
                 val candidate=parts.getOrNull(index)
                 if(candidate==null || !PlaybackSession.selectVersion(ticket,candidate)) notifyUser("无法开始试听，请重试")
               }

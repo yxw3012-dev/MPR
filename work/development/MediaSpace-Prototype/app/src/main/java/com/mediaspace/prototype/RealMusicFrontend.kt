@@ -143,7 +143,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   if(removeGroups.isNotEmpty()) AlertDialog(
     onDismissRequest={removeGroups=emptyMap()},
     title={Text("取消收藏？")},
-    text={Text("所选 ${removeGroups.size} 首歌曲包含多个平台来源。将从 MPR 收藏中移除这些来源，不影响平台账号中的收藏。")},
+    text={Text("所选 ${removeGroups.size} 首歌曲共对应 ${removeGroups.values.sumOf{it.size}} 条收藏记录。将从 MPR 移除这些记录，不影响平台账号中的收藏。")},
     dismissButton={TextButton(onClick={removeGroups=emptyMap()}){Text("取消")}},
     confirmButton={TextButton(onClick={
       if(removeGroups.all{(id,group)->id in state.favorites && (state.favoriteGroups[id]?:listOf(id))==group})

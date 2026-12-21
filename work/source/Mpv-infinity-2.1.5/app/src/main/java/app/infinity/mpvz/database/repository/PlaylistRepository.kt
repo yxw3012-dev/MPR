@@ -48,7 +48,7 @@ class PlaylistRepository(
   }
 
   suspend fun removeMusicFavoriteGroup(paths:List<String>) {
-    require(paths.size in 2..3 && paths.all { it.startsWith("online:") })
+    require(paths.size >= 2 && paths.all { app.infinity.mpvz.music.MusicTrackScope.songId(it) })
     playlistDao.removeMusicFavoriteGroup(paths)
   }
 
