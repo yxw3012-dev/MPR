@@ -48,11 +48,26 @@ class WyPhoneLoginTest {
     }
   }
 
+  @Test fun challengeOffersOfficialWebLoginWithoutRetryOrAccountChange() = runBlocking {
+    var submissions = 0
+    val failure = runCatching {
+      completeWyLogin({
+        submissions++
+        throw MusicScriptDiagnostics.error("private fixture", "PARSE", "8821", true)
+      }, { error("unexpected verification") }, { _,_ -> error("unexpected save") })
+    }.exceptionOrNull() as WyPhoneFailure
+    assertEquals(1,submissions)
+    assertTrue(failure.offerWebLogin)
+    assertTrue(failure.hint.contains("8821"))
+    assertFalse(failure.hint.contains("private fixture"))
+  }
+
   @Test fun errorsAreStageSpecificAndNeverEchoServiceText() = runBlocking {
     for(stage in listOf("提交短信验证码","核验网易云账号","保存登录状态")) {
       val failure=runCatching { wyLoginStep(stage) {
         throw MusicResolutionException(MusicFailureKind.PARSE,"fixture-secret",businessCode="123")
       } }.exceptionOrNull() as WyPhoneFailure
+      assertFalse(failure.offerWebLogin)
       assertTrue(failure.hint.contains(stage))
       assertTrue(failure.hint.contains("123"))
       assertFalse(failure.hint.contains("fixture-secret"))

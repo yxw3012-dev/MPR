@@ -35,13 +35,14 @@ internal fun PlatformPhoneLogin(
   var country by remember { mutableStateOf("86") }
   var code by remember { mutableStateOf("") }
   var busy by remember { mutableStateOf(false) }
-  var feedback by remember { mutableStateOf("") }
+  var feedback by remember(phone, country) { mutableStateOf("") }
+  var offerWebLogin by remember(phone, country) { mutableStateOf(false) }
   var cooldown by remember { mutableIntStateOf(0) }
   LaunchedEffect(cooldown) {
     if (cooldown > 0) { delay(1000); cooldown-- }
   }
   fun submit(sendCode: Boolean) {
-    if (busy) return
+    if (busy || offerWebLogin) return
     busy = true
     feedback = ""
     scope.launch {
@@ -57,7 +58,11 @@ internal fun PlatformPhoneLogin(
           onSuccess()
         }
       } catch (e: CancellationException) { throw e }
-      catch (e: app.infinity.mpvz.music.WyPhoneFailure) { feedback = e.hint }
+      catch (e: app.infinity.mpvz.music.WyPhoneFailure) {
+        offerWebLogin = e.offerWebLogin
+        if (offerWebLogin) code = ""
+        feedback = e.hint
+      }
       catch (_: Exception) {
         feedback = if (sendCode) "验证码发送失败，请检查号码或使用网页登录。" else "登录失败，请检查验证码或使用网页登录。"
       } finally { busy = false }
@@ -95,16 +100,16 @@ internal fun PlatformPhoneLogin(
           },confirmButton={TextButton(onClick={if(custom.isNotEmpty())country=custom;regionsOpen=false}){Text("完成")}})
         }
       }
-      OutlinedTextField(phone,{phone=it.filter(Char::isDigit).take(15)},field,enabled=!busy && !qq,shape=shape,colors=colors,
+      OutlinedTextField(phone,{feedback="";phone=it.filter(Char::isDigit).take(15)},field,enabled=!busy && !qq,shape=shape,colors=colors,
         leadingIcon={Box(Modifier.size(13.dp,20.dp).border(1.5.dp,Color.DarkGray,RoundedCornerShape(3.dp)),contentAlignment=Alignment.BottomCenter){Spacer(Modifier.padding(bottom=3.dp).size(4.dp,1.dp).background(Color.DarkGray))}},
         placeholder={Text("手机号")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Phone))
       val validPhone=country.isNotBlank() && if(kugou) phone.length==11 else phone.length>=6
-      OutlinedTextField(code,{code=it.filter(Char::isDigit).take(8)},field,enabled=!busy && !qq,shape=shape,colors=colors,
+      OutlinedTextField(code,{code=it.filter(Char::isDigit).take(8)},field,enabled=!busy && !qq && !offerWebLogin,shape=shape,colors=colors,
         leadingIcon={Image(painterResource(com.mediaspace.prototype.R.drawable.ms_shield),null,Modifier.size(20.dp))},
         placeholder={Text("短信验证码")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.NumberPassword),
         trailingIcon={Row(Modifier.padding(end=8.dp),verticalAlignment=Alignment.CenterVertically){
           VerticalDivider(Modifier.height(20.dp))
-          TextButton(onClick={submit(true)},enabled=!busy && validPhone && cooldown==0 && !qq) {
+          TextButton(onClick={submit(true)},enabled=!busy && validPhone && cooldown==0 && !qq && !offerWebLogin) {
             Text(if(cooldown>0) "${cooldown} 秒后重发" else "获取验证码",
               Modifier.border(1.dp,Color.LightGray,RoundedCornerShape(20.dp)).padding(horizontal=8.dp,vertical=3.dp),
               style=MaterialTheme.typography.labelMedium)
@@ -113,11 +118,16 @@ internal fun PlatformPhoneLogin(
       if(feedback.isNotBlank()) Text(feedback)
       if(qq) Text("QQ 音乐的手机号验证需在官方网页完成。",color=Color.DarkGray)
       Button(onClick={
-        if(qq)onWeb() else if(!validPhone)feedback="请输入有效的手机号"
+        if(qq || offerWebLogin)onWeb() else if(!validPhone)feedback="请输入有效的手机号"
         else if(code.length<4)feedback="请输入短信验证码" else submit(false)
       },enabled=!busy,modifier=Modifier.fillMaxWidth().height(48.dp),shape=RoundedCornerShape(24.dp),
         colors=ButtonDefaults.buttonColors(containerColor=Color.Black,contentColor=Color.White)){
-        Text("登录")
+        Text(if(offerWebLogin) "前往网易云网页登录" else "登录")
+      }
+      if (offerWebLogin) {
+        TextButton(onClick={offerWebLogin=false;feedback=""},modifier=Modifier.fillMaxWidth()) {
+          Text("返回短信登录")
+        }
       }
       }
       }
