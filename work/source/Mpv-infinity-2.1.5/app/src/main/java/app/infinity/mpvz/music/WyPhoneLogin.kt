@@ -24,7 +24,7 @@ internal fun wyPhoneCookies(url: HttpUrl, headers: Headers, now: Long = System.c
   return cookies.entries.joinToString("; ") { (name,value) -> "$name=$value" }
 }
 
-internal class WyPhoneFailure(val hint: String, val offerWebLogin: Boolean = false) : IllegalStateException(hint)
+internal class WyPhoneFailure(val hint: String, val offerWebLogin: Boolean = false, val platformCode: String? = null) : IllegalStateException(hint)
 
 internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
   try {
@@ -40,7 +40,7 @@ internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
     if (code == "8821") {
       throw WyPhoneFailure(
         "网易云可能需要额外安全验证（8821）。请在网易云官网完成登录，再点「完成登录」。",
-        offerWebLogin = true,
+        offerWebLogin = true, platformCode = code,
       )
     }
     val suffix = code?.let { "（平台代码 $it）" }.orEmpty()
@@ -50,7 +50,7 @@ internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
       MusicFailureKind.TIMEOUT -> "网络连接异常，请稍后重试"
       else -> if (stage == "保存登录状态") "请检查设备存储空间" else "请稍后重试或使用网页登录"
     }
-    throw WyPhoneFailure("$stage 失败$suffix，$action")
+    throw WyPhoneFailure("$stage 失败$suffix，$action", platformCode = code)
   }
 }
 

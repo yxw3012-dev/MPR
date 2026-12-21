@@ -147,13 +147,8 @@ internal class MusicPlaybackResolver(
               safe.offer(requireNotNull(route.cached))
             }
             MusicProvider.ACCOUNT -> if (song.platform == "tx") {
-              val actual = if (AccountSongMetadata.mediaIds(song.raw).isEmpty() && song.title.isNotBlank()) {
-                val rows = catalog.search((song.title + " " + song.artist).trim(), "tx", 1, playback, child,
-                  forResolution = true).songs
-                current()
-                val exact = rows.singleOrNull { it.platform == "tx" && it.kind == song.kind && it.id == song.id }
-                AccountSongMetadata.merge(exact, song)
-              } else song
+              val actual = catalog.completeQqMedia(song, playback, child)
+              current()
               child?.identify(actual)
               repo.platformApi.playback.accountWithSession(actual, snapshot.options, child, session, safe)
             } else {

@@ -21,7 +21,6 @@ import app.infinity.mpvz.ui.icons.Icon
 import app.infinity.mpvz.ui.icons.Icons
 import app.infinity.mpvz.ui.utils.LocalBackStack
 import app.infinity.mpvz.ui.utils.popSafely
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 
@@ -106,6 +105,7 @@ import kotlinx.serialization.Serializable
       Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()){
           Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){TextButton(onClick={child.destroy();popup=null}){Text("关闭登录窗口")};TextButton(enabled=!busy,onClick=::finishWebLogin){Text("完成登录")}}
+          message?.let{Text(it,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error)}
           AndroidView(factory={child},modifier=Modifier.weight(1f).fillMaxWidth())
         }
       }

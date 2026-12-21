@@ -40,7 +40,7 @@ internal class LoginProgress(private val platform: String, origin: String, sink:
   fun finish(error: Exception? = null) {
     if (error == null) trace.login(platform, "VERIFIED", true, true)
     val code = (error as? MusicResolutionException)?.businessCode
-      ?: error?.message?.let { Regex("平台代码 (-?[0-9]+)|（(8821)）").find(it)?.groupValues?.drop(1)?.firstOrNull(String::isNotEmpty) }
+      ?: (error as? WyPhoneFailure)?.platformCode
     trace.record(MusicPlaybackStage.ACCOUNT, if (error == null) MusicPlaybackOutcome.OK else MusicPlaybackOutcome.ERROR,
       code = code?.takeIf { it.matches(Regex("-?[0-9]{1,12}")) })
     trace.publish(if (error == null) MusicResult.READY else MusicResult.FAILED)

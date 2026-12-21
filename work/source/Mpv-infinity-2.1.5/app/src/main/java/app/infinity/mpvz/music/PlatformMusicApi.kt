@@ -70,7 +70,7 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
   private var qqOwner:Pair<String,String>?=null
   private fun qqUid()=QqPlaybackLogin.parse(readCookie("tx")).uid
   private fun qqParams():Map<String,String>{
-    val c=cookies("tx");val key=c["qqmusic_key"]?.takeIf{it.isNotBlank()}?:c["qm_keyst"].orEmpty();var hash=5381
+    val key=QqPlaybackLogin.parse(readCookie("tx")).key;var hash=5381
     key.forEach{hash+=(hash shl 5)+it.code}
     return mapOf("format" to "json","inCharset" to "utf8","outCharset" to "utf-8","platform" to "yqq.json","g_tk" to (hash and 0x7fffffff).toString())
   }

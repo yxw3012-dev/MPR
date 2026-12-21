@@ -513,25 +513,19 @@ class OnlineMusicRepository(val context: Context) {
   }
   fun cookie(platform:String):String=prefs.getString("cookie.$platform","").orEmpty()
   fun accountLabel(platform:String):String=prefs.getString("account.$platform","").orEmpty()
-  suspend fun saveAccount(platform:String,cookie:String):String=withContext(Dispatchers.IO){
-    require(platform in listOf("wy","tx","kg"));require(cookie.length in 1..64*1024){"登录信息为空或过大"}
-    val label=if(platform=="wy"){
-      val uid=runtime.run("","__lxAccount().getUid(__accountCookie)",20,true,cookie).jsonPrimitive.content
-      "已验证 · UID $uid"
-    }else{
-      if (platform=="tx") QqPlaybackLogin.parse(cookie) else {
-        val marker=Regex("(?:^|;\\s*)(?:token|KUGOU_API_TOKEN|userid|KuGoo)=[^;]+",RegexOption.IGNORE_CASE)
-        require(marker.containsMatchIn(cookie)){"尚未取得平台登录信息，请完成网页登录"}
-      }
-      "登录信息已保存 · 有效性待平台确认"
-    }
-    persistLogin(platform,cookie,label,null)
-    label
+  suspend fun saveAccount(platform:String,cookie:String):String {
+    verifyWebLogin(platform,cookie)
+    return accountLabel(platform)
   }
-  suspend fun verifyWebLogin(platform:String,candidate:String)=withContext(Dispatchers.IO){
+
+  suspend fun verifyWebLogin(platform:String,candidate:String) = verifyLogin(platform,"WEB_LOGIN") { candidate }
+
+  private suspend fun verifyLogin(platform:String,origin:String,submit:suspend () -> String) = withContext(Dispatchers.IO){
     val revision = platformAccountRevision.value
-    val progress = LoginProgress(platform,"WEB_LOGIN",diagnostics)
+    val progress = LoginProgress(platform,origin,diagnostics)
     try {
+      if (origin == "SMS_LOGIN") progress.mark("SUBMIT")
+      val candidate = submit()
       progress.mark("SESSION")
       val session = webLoginSession(candidate)
       if(platform=="tx") QqPlaybackLogin.parse(session)
@@ -548,7 +542,9 @@ class OnlineMusicRepository(val context: Context) {
     } catch(e:CancellationException){throw e}
     catch(e:Exception){
       progress.finish(e)
-      if(e is WebLoginFailure) throw e
+      if(e is WebLoginFailure || progress.stage=="SUBMIT") throw e
+      if(platform=="kg" && progress.stage=="PROFILE" && e is IllegalArgumentException)
+        throw WebLoginFailure("酷狗登录信息不完整，请改用手机号登录")
       val code=(e as? MusicResolutionException)?.businessCode?.takeIf{it.matches(Regex("-?[0-9]{1,12}"))}
       throw WebLoginFailure(when(progress.stage){
         "SESSION" -> "未取得完整登录信息，请在网页完成授权后重试"
@@ -557,11 +553,11 @@ class OnlineMusicRepository(val context: Context) {
       })
     }
   }
-  private suspend fun persistLogin(platform:String,cookie:String,label:String,account:MusicAccount?,revision:Long=platformAccountRevision.value){
+  private suspend fun persistLogin(platform:String,cookie:String,label:String,account:MusicAccount,revision:Long){
     lock.withLock {
       if(revision!=platformAccountRevision.value)throw WebLoginFailure("账号状态已变化，请重新登录")
       platformLists.invalidatePlatform(platform)
-      val updated=if(account==null)accounts.value-platform else accounts.value+(platform to account)
+      val updated=accounts.value+(platform to account)
       resolutionState.change {
         check(prefs.edit()
           .putString("accounts",json.encodeToString(updated))
@@ -603,7 +599,8 @@ class OnlineMusicRepository(val context: Context) {
   suspend fun sendKugouCode(phone:String,country:String){require(country=="86"){"酷狗短信登录目前支持中国大陆区号 86"};kugou.sendCode(phone)}
   suspend fun loginKugouPhone(phone:String,code:String,country:String):String=withContext(Dispatchers.IO){
     require(country=="86"){"酷狗短信登录目前支持中国大陆区号 86"}
-    saveAccount("kg",kugou.login(phone,code));refreshAccount("kg");"已登录酷狗"
+    verifyLogin("kg","SMS_LOGIN"){kugou.login(phone,code)}
+    "已登录酷狗"
   }
   suspend fun sendPhoneCode(phone:String,country:String)=withContext(Dispatchers.IO){
     require(phone.matches(Regex("[0-9]{6,15}"))&&country.matches(Regex("[0-9]{1,4}"))){"请输入有效的手机号和国家区号"}
@@ -617,17 +614,17 @@ class OnlineMusicRepository(val context: Context) {
     progress.mark("SUBMIT")
     try {
       completeWyLogin(
-      submit = {
-        runtime.run("","__wyPhoneLogin(${JsonPrimitive(phone)},${JsonPrimitive(code)},${JsonPrimitive(country)})",25,true).jsonObject
-      },
-      verify = { session ->
-        progress.mark("PROFILE")
-        runtime.run("", "__wyVerifyPhoneSession()", 20, true, session).jsonObject
-      },
-      save = { session, account ->
-        progress.mark("SAVE")
-        persistLogin("wy",session,"已验证 · ${account.nickname.ifBlank { account.uid }}",account,revision)
-      },
+        submit = {
+          runtime.run("","__wyPhoneLogin(${JsonPrimitive(phone)},${JsonPrimitive(code)},${JsonPrimitive(country)})",25,true).jsonObject
+        },
+        verify = { session ->
+          progress.mark("PROFILE")
+          runtime.run("", "__wyVerifyPhoneSession()", 20, true, session).jsonObject
+        },
+        save = { session, account ->
+          progress.mark("SAVE")
+          persistLogin("wy",session,"已验证 · ${account.nickname.ifBlank { account.uid }}",account,revision)
+        },
       )
       progress.finish()
     } catch(e:CancellationException){throw e}

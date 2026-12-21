@@ -35,6 +35,14 @@ class AccountSongMetadataTest {
     }
   }
 
+  @Test fun catalogLookupRequiresUniqueExactIdBeforeDeduplication() {
+    val row = parse("""{"songmid":"abc","name":"歌曲"}""")
+    val other = parse("""{"songmid":"xxx","name":"歌曲","strMediaMid":"def"}""")
+    assertSame(row,AccountSongMetadata.completeFromBatch(row,listOf(other)))
+    assertSame(row,AccountSongMetadata.completeFromBatch(row,listOf(account,search)))
+    assertEquals(request(account),request(AccountSongMetadata.completeFromBatch(row,listOf(other,account))))
+  }
+
   @Test fun conflictingMediaNeverMakesARequest() {
     val row = parse("""{"songmid":"abc","file":{"media_mid":"x"},"strMediaMid":"y"}""")
     assertThrows(MusicResolutionException::class.java) { request(row) }
@@ -80,7 +88,7 @@ class AccountSongMetadataTest {
     val reports = mutableListOf<MusicDiagnosticReport>()
     val login = LoginProgress("wy","SMS_LOGIN") { reports.add(it) }
     login.mark("SUBMIT")
-    login.finish(IllegalStateException("（8821） private"))
+    login.finish(WyPhoneFailure("private", platformCode = "8821"))
     val report = reports.single().safeForDiagnosticExport()
     assertEquals("SUBMIT",report.loginStage)
     assertEquals("8821",report.events.last().code)

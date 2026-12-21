@@ -21,6 +21,7 @@ internal object AccountSongMetadata {
       else -> row.field("songmid", "songId", "id")
     }
     if (id.isEmpty()) return null
+    if (qq && row.field("mid").let { it.isNotBlank() && it != id }) return null
     val album = (row["al"] ?: row["album"]) as? JsonObject
     val albumMid = album?.field("mid").orEmpty().ifBlank { row.field("albumMid", "albummid") }
     val artist = row.field("singer", "artist").ifBlank {
@@ -40,6 +41,11 @@ internal object AccountSongMetadata {
     return OnlineSong(platform, id, row.field("title","name","songName","songname"), artist,
       row.field("albumName","albumname","album").ifBlank { album?.field("name").orEmpty() },
       if (qq) cover else MusicArtworkCachePolicy.requestUrl(cover), seconds, JsonObject(raw))
+  }
+
+  fun completeFromBatch(song: OnlineSong, rows: List<OnlineSong>): OnlineSong {
+    val exact = rows.singleOrNull { it.platform == song.platform && it.kind == song.kind && it.id == song.id }
+    return merge(exact, song)
   }
 
   // Never transfer account-specific fields or playback URLs between snapshots.
