@@ -6,17 +6,25 @@ globalThis.__wyRequest=async(path,data={})=>{
   if(!/^[a-zA-Z0-9/_-]+$/.test(path))throw Error('无效的平台请求');
   const crypto=__require('utils/musicSdk/wy/utils/crypto');
   const response=await __httpFetch('https://music.163.com/weapi/'+path,{method:'POST',headers:{Referer:'https://music.163.com/',Origin:'https://music.163.com'},form:crypto.weapi(data)}).promise;
-  if(response.body.code!==200)throw Error(response.body.message||response.body.msg||'平台请求失败，请检查登录状态');
+  const code=response.body?.code;
+  if(code!==200 && code!=='200'){
+    if(path==='login/cellphone'||path==='sms/captcha/sent'||path==='nuser/account/get')
+      throw __musicFailure('PARSE','网易云账号请求未成功',code);
+    throw Error(response.body?.message||response.body?.msg||'平台请求失败，请检查登录状态');
+  }
   return response;
 };
 globalThis.__wySms=(phone,country)=>__wyRequest('sms/captcha/sent',{cellphone:phone,ctcode:country});
 globalThis.__wyPhoneLogin=async(phone,captcha,country)=>{
   const r=await __wyRequest('login/cellphone',{phone,captcha,countrycode:country,rememberLogin:true});
-  const header=String(r.headers['set-cookie']||'');
-  const values=header.match(/(?:^|,\s*)([A-Za-z0-9_]+=[^;,]*)/g)||[];
-  const cookie=values.map(v=>v.replace(/^,\s*/, '')).join('; ');
-  if(!cookie.includes('MUSIC_U='))throw Error('未取得登录凭据，请改用官方网页登录完成验证');
-  return {cookie,profile:r.body.profile||{}};
+  // Native transport has already checked the origin and parsed each cookie.
+  return {cookie:r.headers['set-cookie']||'',uid:r.body.account?.id??r.body.profile?.userId};
+};
+globalThis.__wyVerifyPhoneSession=async()=>{
+  const token=(__accountCookie.match(/(?:^|;\s*)__csrf=([^;]*)/)||[])[1]||'';
+  const {body}=await __wyRequest('nuser/account/get',{csrf_token:token});
+  return {account:{id:body.account?.id},profile:{userId:body.profile?.userId,
+    nickname:body.profile?.nickname,avatarUrl:body.profile?.avatarUrl}};
 };
 globalThis.__wyContent=async(kind,page,id)=>{
   const offset=(page-1)*30;

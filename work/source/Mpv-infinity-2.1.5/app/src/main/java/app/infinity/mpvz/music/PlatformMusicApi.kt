@@ -68,7 +68,7 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
     return execute("__wyContent(${JsonPrimitive(kind)},$page,${JsonPrimitive(id)})")
   }
   private var qqOwner:Pair<String,String>?=null
-  private fun qqUid()=cookies("tx").let{it["uin"]?:it["web_uin"]?:it["wxuin"]?:""}.removePrefix("o").also{require(it.matches(Regex("[0-9]+"))){"请先登录 QQ 音乐"}}
+  private fun qqUid()=QqPlaybackLogin.parse(readCookie("tx")).uid
   private fun qqParams():Map<String,String>{
     val c=cookies("tx");val key=c["qqmusic_key"]?.takeIf{it.isNotBlank()}?:c["qm_keyst"].orEmpty();var hash=5381
     key.forEach{hash+=(hash shl 5)+it.code}
@@ -84,7 +84,8 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
   }
   private suspend fun qqDirectory(directory:String,page:Int):PlatformPage {
     require(directory.toLongOrNull()!=null){"QQ 歌单目录标识无效"}
-    val uid=qqUid();val key=cookies("tx")["qqmusic_key"]?:cookies("tx")["qm_keyst"].orEmpty()
+    val login=QqPlaybackLogin.parse(readCookie("tx"))
+    val uid=login.uid;val key=login.key
     val owner=qqOwner?.takeIf{it.first==uid}?.second?:run{
       val profile=http("tx","https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss",qqParams()+mapOf("hostuin" to uid,"sin" to "0","size" to "1"))
       ((profile["data"] as? JsonObject)?.text("encrypt_uin").orEmpty()).also{qqOwner=uid to it}

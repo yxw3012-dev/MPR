@@ -522,8 +522,11 @@ class OnlineMusicRepository(val context: Context) {
       val uid=runtime.run("","__lxAccount().getUid(__accountCookie)",20,true,cookie).jsonPrimitive.content
       "已验证 · UID $uid"
     }else{
-      val marker=if(platform=="tx")Regex("(?:^|;\\s*)(?:uin|wxuin|qqmusic_key|qm_keyst)=[^;]+") else Regex("(?:^|;\\s*)(?:token|KUGOU_API_TOKEN|userid|KuGoo)=[^;]+",RegexOption.IGNORE_CASE)
-      require(marker.containsMatchIn(cookie)){"尚未取得平台登录信息，请完成网页登录"};"登录信息已保存 · 有效性待平台确认"
+      if (platform=="tx") QqPlaybackLogin.parse(cookie) else {
+        val marker=Regex("(?:^|;\\s*)(?:token|KUGOU_API_TOKEN|userid|KuGoo)=[^;]+",RegexOption.IGNORE_CASE)
+        require(marker.containsMatchIn(cookie)){"尚未取得平台登录信息，请完成网页登录"}
+      }
+      "登录信息已保存 · 有效性待平台确认"
     }
     persistLogin(platform,cookie,label,null)
     label
@@ -533,7 +536,7 @@ class OnlineMusicRepository(val context: Context) {
     val account=when(platform){
       "kg"->KugouAccountApi({candidate},{kgDevice}).profile()
       "wy","tx"->{
-        if(platform=="tx") require(Regex("(?:^|;\\s*)(?:qqmusic_key|qm_keyst)=[^;]+").containsMatchIn(candidate))
+        if(platform=="tx") QqPlaybackLogin.parse(candidate)
         PlatformMusicApi(this@OnlineMusicRepository){candidate}.profile(platform)
       }
       else->error("未知平台")
@@ -590,14 +593,22 @@ class OnlineMusicRepository(val context: Context) {
   }
   suspend fun sendPhoneCode(phone:String,country:String)=withContext(Dispatchers.IO){
     require(phone.matches(Regex("[0-9]{6,15}"))&&country.matches(Regex("[0-9]{1,4}"))){"请输入有效的手机号和国家区号"}
-    runtime.run("","__wySms(${JsonPrimitive(phone)},${JsonPrimitive(country)})",20,true)
+    wyLoginStep("发送验证码") { runtime.run("","__wySms(${JsonPrimitive(phone)},${JsonPrimitive(country)})",20,true) }
     Unit
   }
   suspend fun loginPhone(phone:String,code:String,country:String):String=withContext(Dispatchers.IO){
     require(phone.matches(Regex("[0-9]{6,15}"))&&code.matches(Regex("[0-9]{4,8}"))&&country.matches(Regex("[0-9]{1,4}"))){"请检查手机号、区号和验证码"}
-    val result=runtime.run("","__wyPhoneLogin(${JsonPrimitive(phone)},${JsonPrimitive(code)},${JsonPrimitive(country)})",25,true).jsonObject
-    saveAccount("wy",result["cookie"]!!.jsonPrimitive.content)
-    try{refreshAccount("wy")}catch(e:CancellationException){throw e}catch(_:Exception){}
+    completeWyLogin(
+      submit = {
+        runtime.run("","__wyPhoneLogin(${JsonPrimitive(phone)},${JsonPrimitive(code)},${JsonPrimitive(country)})",25,true).jsonObject
+      },
+      verify = { session ->
+        runtime.run("", "__wyVerifyPhoneSession()", 20, true, session).jsonObject
+      },
+      save = { session, account ->
+        persistLogin("wy",session,"已验证 · ${account.nickname.ifBlank { account.uid }}",account)
+      },
+    )
     "已登录网易云"
   }
   suspend fun logout(platform:String)=withContext(Dispatchers.IO){

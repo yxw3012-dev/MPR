@@ -147,9 +147,7 @@ internal class MusicSourcePlan(
           excludedBy(MusicProvider.ACCOUNT, MusicRouteDecision.PLAYBACK_FAMILY_OFF)
         } else if (song.platform in setOf("tx", "wy")) {
           val account = "account.${song.platform}"
-          val qualities = if (song.platform == "tx") listOf("flac", "320k", "128k")
-            else listOf("hires", "flac", "320k", "128k")
-          val q = musicResolutionQualities(options, qualities).firstOrNull()
+          val q = accountQualities(song.platform, options).firstOrNull()
           if (song.platform in accounts && q != null) {
             add(MusicProvider.ACCOUNT, song.platform, account, q, 100, "authenticated-original")
           } else {

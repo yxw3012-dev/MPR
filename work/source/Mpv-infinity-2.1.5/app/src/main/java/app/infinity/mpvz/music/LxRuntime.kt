@@ -174,6 +174,7 @@ class LxRuntime internal constructor(
     val payload=if(kind=="base64") Base64.decode(data,Base64.DEFAULT) else data.toByteArray()
     val builder=Request.Builder().url(url)
     require(builder.build().url.scheme in listOf("http","https"))
+    val phoneLogin = network == null && url == WY_PHONE_URL
     val origin=builder.build().url.let{"${it.scheme}://${it.host}:${it.port}"}
     rateLimits.remaining(origin).takeIf{it>0}?.let{remaining->
       val failure=MusicResolutionException(MusicFailureKind.RATE_LIMIT,"音源服务器限流（HTTP 429），请约 ${(remaining+999)/1000} 秒后重试",remaining)
@@ -193,7 +194,7 @@ class LxRuntime internal constructor(
     val httpTrace=trace?.httpRequest(builder.build().url.host)
     diagnostics?.http(requestId, httpTrace)
     val http=(extensionClient ?: client).newBuilder().eventListener(MusicHttpTrace(httpTrace)).apply {
-      if (account != null || headers.keys.any { it.equals("cookie", true) || it.equals("authorization", true) }) {
+      if (phoneLogin || account != null || headers.keys.any { it.equals("cookie", true) || it.equals("authorization", true) }) {
         followRedirects(false).followSslRedirects(false)
       }
     }.build()
@@ -219,7 +220,9 @@ class LxRuntime internal constructor(
         put("ok",response.isSuccessful);put("status",response.code);put("statusText",response.message)
         put("url",response.request.url.toString());put("body",text)
         if (network != null) put("bodyBase64",Base64.encodeToString(bytes,Base64.NO_WRAP))
-        put("headers",JsonObject(response.headers.toMultimap().mapKeys{it.key.lowercase(java.util.Locale.ROOT)}.mapValues { JsonPrimitive(it.value.joinToString(", ")) }))
+        if (phoneLogin) {
+          putJsonObject("headers") { put("set-cookie", wyPhoneCookies(response.request.url, response.headers)) }
+        } else put("headers",JsonObject(response.headers.toMultimap().mapKeys{it.key.lowercase(java.util.Locale.ROOT)}.mapValues { JsonPrimitive(it.value.joinToString(", ")) }))
       }.toString()
     }
     } } catch(e:CancellationException){throw e}

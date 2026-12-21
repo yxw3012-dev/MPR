@@ -76,10 +76,12 @@ internal class MusicPlaybackResolver(
       }
       current()
       trace?.record(MusicPlaybackStage.RESOLVE_QUEUE, MusicPlaybackOutcome.OK, System.nanoTime() - start)
-      val accounts = if (snapshot.options.playbackFamilies.official && song.platform in setOf("wy", "tx") && repo.cookie(song.platform).isNotBlank())
-        setOf(song.platform) else emptySet()
-      trace?.configuration(snapshot.revision, accounts.isNotEmpty())
       val probe = ticket?.run?.probe
+      val session = if (snapshot.options.playbackFamilies.official && song.platform in setOf("wy", "tx") &&
+        (probe == null || probe == MusicProvider.ACCOUNT)) repo.cookie(song.platform) else ""
+      current()
+      val accounts = if (session.isNotBlank()) setOf(song.platform) else emptySet()
+      trace?.configuration(snapshot.revision, accounts.isNotEmpty())
       val planning = if (probe == null) snapshot else snapshot.copy(options = snapshot.options.copy(
         playbackFamilies = snapshot.options.playbackFamilies.run {
           MusicPlaybackFamilies(official && probe == MusicProvider.ACCOUNT,
@@ -144,9 +146,16 @@ internal class MusicPlaybackResolver(
               safe.offer(requireNotNull(route.cached))
             }
             MusicProvider.ACCOUNT -> if (song.platform == "tx") {
-              repo.platformApi.playback.account(song, snapshot.options, child, safe)
+              repo.platformApi.playback.accountWithSession(song, snapshot.options, child, session, safe)
             } else {
-              safe.offer(wyAccount(song, route.quality, snapshot.options, playback, child))
+              if (session.isBlank()) throw MusicResolutionException(MusicFailureKind.AUTH, "请登录网易云音乐")
+              val info = buildJsonObject { put("songmid", song.id) }
+              val resolved = wyAccountPlayback(song, snapshot.options, child) { quality ->
+                current()
+                repo.runtime.run("", "__lxAccountUrl($info,${JsonPrimitive(quality)})", timeout(snapshot.options, playback),
+                  true, session, playback = playback, trace = child).jsonObject
+              }
+              safe.offer(resolved)
             }
             MusicProvider.SCRIPT -> {
               val script = requireNotNull(route.script)
@@ -195,28 +204,6 @@ internal class MusicPlaybackResolver(
 
   private fun timeout(options: MusicOptions, playback: Boolean) =
     if (playback) minOf(5, options.timeoutSeconds) else options.timeoutSeconds
-
-  private suspend fun wyAccount(
-    song: OnlineSong, quality: String, options: MusicOptions, playback: Boolean, trace: MusicPlaybackTrace?,
-  ) = trace.measure(MusicPlaybackStage.ACCOUNT, detail = "requested=$quality") {
-    val info = JsonObject(song.raw + ("songmid" to JsonPrimitive(song.id)))
-    val response = repo.runtime.run("", "__lxAccountUrl($info,${JsonPrimitive(quality)})", timeout(options, playback),
-      true, repo.cookie("wy"), playback = playback, trace = trace).jsonObject
-    val url = MusicMediaUrl.secureUrl(PlatformContentCodec.text(response, "url"), "wy")
-      ?: throw MusicResolutionException(MusicFailureKind.PARSE, "网易云账号未返回安全播放地址")
-    val granted = when (PlatformContentCodec.text(response, "level")) {
-      "hires" -> "hires"
-      "lossless" -> "flac"
-      "exhigh" -> "320k"
-      "standard" -> "128k"
-      else -> "platform"
-    }
-    if (!options.downgrade && granted != quality) {
-      throw MusicResolutionException(MusicFailureKind.PERMISSION, "账号未获得所选音质")
-    }
-    val ttl = (response["expi"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }?.coerceAtMost(3600)
-    ResolvedMusic(song, url, "account.wy", granted, expiresAtMillis = ttl?.let { System.currentTimeMillis() + it * 1000 })
-  }
 
   private fun scriptResult(source: MusicSource, song: OnlineSong, quality: String, response: JsonElement): ResolvedMusic {
     val obj = response as? JsonObject
