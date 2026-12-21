@@ -543,7 +543,8 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     if(enabled){load(platform,"heartbeat");val ids=state.value.pages[onlinePageKey(platform,"heartbeat")]?.tracks.orEmpty();check(ids.isNotEmpty()){"平台没有返回心动歌单，请检查登录状态"};play(ids.first(),ids)}
     mutable.update{it.copy(heartbeat=if(enabled)it.heartbeat+platform else it.heartbeat-platform)}
   }}
-  override fun play(id:String,queue:List<String>){if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};prepareSearchAction(queue+id);audio.play(id,queue.filter(::visibleSong))}
+  override fun play(id:String,queue:List<String>) = playFrom(id,queue,"ACCOUNT_PAGE")
+  override fun playFrom(id:String,queue:List<String>,entry:String){if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};prepareSearchAction(queue+id);audio.playFrom(id,queue.filter(::visibleSong),entry)}
   override fun favorite(id:String){
     if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return}
     prepareSearchAction(listOf(id));audio.toggleFavorite(id)

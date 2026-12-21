@@ -54,6 +54,15 @@ internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
   }
 }
 
+internal fun verifiedWyProfile(response: JsonObject, expected: String? = null): MusicAccount {
+    val profile = response["profile"] as? JsonObject
+    fun id(obj: JsonObject?, name: String) = (obj?.get(name) as? JsonPrimitive)?.contentOrNull
+    val actual = listOfNotNull(id(response["account"] as? JsonObject, "id"), id(profile, "userId")).distinct().singleOrNull()
+    if (actual == null || !actual.matches(Regex("[1-9][0-9]*")) || expected != null && expected != actual)
+      throw WyPhoneFailure("网易云登录会话未通过账号核验，请使用网页登录")
+    return MusicAccount(actual, id(profile,"nickname").orEmpty().take(128), id(profile,"avatarUrl").orEmpty().take(2048), true)
+}
+
 internal suspend fun completeWyLogin(
   submit: suspend () -> JsonObject,
   verify: suspend (String) -> JsonObject,
@@ -65,13 +74,7 @@ internal suspend fun completeWyLogin(
     throw WyPhoneFailure("网易云未返回有效登录凭据，请使用网页登录完成验证")
   val account = wyLoginStep("核验网易云账号") {
     val response = verify(session)
-    val profile = response["profile"] as? JsonObject
-    fun id(obj: JsonObject?, name: String) = (obj?.get(name) as? JsonPrimitive)?.contentOrNull
-    val actual = listOfNotNull(id(response["account"] as? JsonObject, "id"), id(profile, "userId")).distinct().singleOrNull()
-    val expected = id(result,"uid")
-    if (actual == null || !actual.matches(Regex("[1-9][0-9]*")) || expected != null && expected != actual)
-      throw WyPhoneFailure("网易云登录会话未通过账号核验，请使用网页登录")
-    MusicAccount(actual, id(profile,"nickname").orEmpty().take(128), id(profile,"avatarUrl").orEmpty().take(2048), true)
+    verifiedWyProfile(response, (result["uid"] as? JsonPrimitive)?.contentOrNull)
   }
   wyLoginStep("保存登录状态") { save(session,account) }
 }

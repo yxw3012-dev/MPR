@@ -82,6 +82,7 @@ internal class MusicPlaybackResolver(
       current()
       val accounts = if (session.isNotBlank()) setOf(song.platform) else emptySet()
       trace?.configuration(snapshot.revision, accounts.isNotEmpty())
+      trace?.profile(repo.accounts.value[song.platform]?.verified == true)
       val planning = if (probe == null) snapshot else snapshot.copy(options = snapshot.options.copy(
         playbackFamilies = snapshot.options.playbackFamilies.run {
           MusicPlaybackFamilies(official && probe == MusicProvider.ACCOUNT,
@@ -146,7 +147,15 @@ internal class MusicPlaybackResolver(
               safe.offer(requireNotNull(route.cached))
             }
             MusicProvider.ACCOUNT -> if (song.platform == "tx") {
-              repo.platformApi.playback.accountWithSession(song, snapshot.options, child, session, safe)
+              val actual = if (AccountSongMetadata.mediaIds(song.raw).isEmpty() && song.title.isNotBlank()) {
+                val rows = catalog.search((song.title + " " + song.artist).trim(), "tx", 1, playback, child,
+                  forResolution = true).songs
+                current()
+                val exact = rows.singleOrNull { it.platform == "tx" && it.kind == song.kind && it.id == song.id }
+                AccountSongMetadata.merge(exact, song)
+              } else song
+              child?.identify(actual)
+              repo.platformApi.playback.accountWithSession(actual, snapshot.options, child, session, safe)
             } else {
               if (session.isBlank()) throw MusicResolutionException(MusicFailureKind.AUTH, "请登录网易云音乐")
               val info = buildJsonObject { put("songmid", song.id) }

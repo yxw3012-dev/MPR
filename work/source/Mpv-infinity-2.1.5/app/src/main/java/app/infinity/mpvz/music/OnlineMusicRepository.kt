@@ -199,7 +199,7 @@ class OnlineMusicRepository(val context: Context) {
   fun stagePlaybackSongs(items: List<OnlineSong>) {
     songs.update { existing ->
       val byKey = existing.associateByTo(LinkedHashMap()) { it.key }
-      items.filter(MusicTrackScope::playable).forEach { byKey[it.key] = it }
+      items.filter(MusicTrackScope::playable).forEach { byKey[it.key] = AccountSongMetadata.merge(byKey[it.key], it) }
       val merged = byKey.values.toList()
       if (merged == existing) existing else merged
     }
@@ -432,15 +432,12 @@ class OnlineMusicRepository(val context: Context) {
   }
 
   fun normalize(platform:String,raw:JsonObject):OnlineSong?{
+    if(platform=="tx" || platform=="wy") return AccountSongMetadata.normalize(platform,raw,false)
     fun s(vararg keys:String)=keys.firstNotNullOfOrNull{(raw[it] as? JsonPrimitive)?.contentOrNull?.takeIf{v->v.isNotBlank()&&v!="null"}}.orEmpty()
     val id=s("songmid","songId","id","hash","rid","copyrightId");if(id.isBlank())return null
     val secs=musicDurationSeconds(s("interval","duration"))
     val cover=s("img","cover","picUrl","pic_url","artwork","albumPic","pic")
-      .let { if(platform=="wy" && !it.startsWith("http://") && !it.startsWith("https://") && !it.startsWith("//")) "" else it }
-      .ifBlank { if(platform=="wy") (raw["al"] as? JsonObject ?: raw["album"] as? JsonObject)
-        ?.get("picUrl")?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty() else "" }
       .let { if(it.startsWith("//")) "https:$it" else it }
-      .let { if(platform=="wy") MusicArtworkCachePolicy.requestUrl(it) else it }
     return OnlineSong(platform,id,s("name","title"),s("singer","artist"),s("albumName","album"),cover,secs,raw)
   }
   /** Opaque persistent cache epoch; never shares credentials. */
@@ -532,21 +529,38 @@ class OnlineMusicRepository(val context: Context) {
     label
   }
   suspend fun verifyWebLogin(platform:String,candidate:String)=withContext(Dispatchers.IO){
-    require(candidate.length in 1..64*1024)
-    val account=when(platform){
-      "kg"->KugouAccountApi({candidate},{kgDevice}).profile()
-      "wy","tx"->{
-        if(platform=="tx") QqPlaybackLogin.parse(candidate)
-        PlatformMusicApi(this@OnlineMusicRepository){candidate}.profile(platform)
+    val revision = platformAccountRevision.value
+    val progress = LoginProgress(platform,"WEB_LOGIN",diagnostics)
+    try {
+      progress.mark("SESSION")
+      val session = webLoginSession(candidate)
+      if(platform=="tx") QqPlaybackLogin.parse(session)
+      progress.mark("PROFILE")
+      val account = when(platform){
+        "kg" -> KugouAccountApi({session},{kgDevice}).profile()
+        "wy","tx" -> PlatformMusicApi(this@OnlineMusicRepository){session}.profile(platform)
+        else -> error("未知平台")
       }
-      else->error("未知平台")
+      require(account.verified && account.uid.isNotBlank() && account.uid!="0")
+      progress.mark("SAVE")
+      persistLogin(platform,session,"已验证 · ${account.nickname.ifBlank{account.uid}}",account,revision)
+      progress.finish()
+    } catch(e:CancellationException){throw e}
+    catch(e:Exception){
+      progress.finish(e)
+      if(e is WebLoginFailure) throw e
+      val code=(e as? MusicResolutionException)?.businessCode?.takeIf{it.matches(Regex("-?[0-9]{1,12}"))}
+      throw WebLoginFailure(when(progress.stage){
+        "SESSION" -> "未取得完整登录信息，请在网页完成授权后重试"
+        "SAVE" -> "账号已核验，但保存失败，请检查设备存储空间"
+        else -> "账号核验失败"+code?.let{"（平台代码 $it）"}.orEmpty()+"，请检查网络或重新登录"
+      })
     }
-    require(account.verified && account.uid.isNotBlank() && account.uid!="0")
-    persistLogin(platform,candidate,"已验证 · ${account.nickname.ifBlank{account.uid}}",account)
   }
-  private suspend fun persistLogin(platform:String,cookie:String,label:String,account:MusicAccount?){
-    platformLists.invalidatePlatform(platform)
+  private suspend fun persistLogin(platform:String,cookie:String,label:String,account:MusicAccount?,revision:Long=platformAccountRevision.value){
     lock.withLock {
+      if(revision!=platformAccountRevision.value)throw WebLoginFailure("账号状态已变化，请重新登录")
+      platformLists.invalidatePlatform(platform)
       val updated=if(account==null)accounts.value-platform else accounts.value+(platform to account)
       resolutionState.change {
         check(prefs.edit()
@@ -598,17 +612,26 @@ class OnlineMusicRepository(val context: Context) {
   }
   suspend fun loginPhone(phone:String,code:String,country:String):String=withContext(Dispatchers.IO){
     require(phone.matches(Regex("[0-9]{6,15}"))&&code.matches(Regex("[0-9]{4,8}"))&&country.matches(Regex("[0-9]{1,4}"))){"请检查手机号、区号和验证码"}
-    completeWyLogin(
+    val revision = platformAccountRevision.value
+    val progress = LoginProgress("wy","SMS_LOGIN",diagnostics)
+    progress.mark("SUBMIT")
+    try {
+      completeWyLogin(
       submit = {
         runtime.run("","__wyPhoneLogin(${JsonPrimitive(phone)},${JsonPrimitive(code)},${JsonPrimitive(country)})",25,true).jsonObject
       },
       verify = { session ->
+        progress.mark("PROFILE")
         runtime.run("", "__wyVerifyPhoneSession()", 20, true, session).jsonObject
       },
       save = { session, account ->
-        persistLogin("wy",session,"已验证 · ${account.nickname.ifBlank { account.uid }}",account)
+        progress.mark("SAVE")
+        persistLogin("wy",session,"已验证 · ${account.nickname.ifBlank { account.uid }}",account,revision)
       },
-    )
+      )
+      progress.finish()
+    } catch(e:CancellationException){throw e}
+    catch(e:Exception){progress.finish(e);throw e}
     "已登录网易云"
   }
   suspend fun logout(platform:String)=withContext(Dispatchers.IO){

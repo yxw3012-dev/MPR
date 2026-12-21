@@ -347,12 +347,13 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     active.setPlaylistInfo(true)
     check(!requestAudioFocus||active.takeAudioOwnership()){ "暂时无法获取音频焦点，请稍后重试" }
   }
-  override fun play(id:String,queue:List<String>){
+  override fun play(id:String,queue:List<String>) = playFrom(id,queue,"LIBRARY")
+  override fun playFrom(id:String,queue:List<String>,entry:String){
     if(!availableToCurrentAccount(id)){fail("账号已切换，请重新打开当前列表");return}
-    startPlayback(id,queue.filter(::availableToCurrentAccount),0, trigger=MusicTrigger.MANUAL)
+    startPlayback(id,queue.filter(::availableToCurrentAccount),0, trigger=MusicTrigger.MANUAL,entry=entry)
   }
   private class MusicQueueExhausted: IllegalStateException()
-  private fun startPlayback(id:String,queue:List<String>,resumePosition:Long,initiallyPaused:Boolean=false,trigger:MusicTrigger=MusicTrigger.RESUME){
+  private fun startPlayback(id:String,queue:List<String>,resumePosition:Long,initiallyPaused:Boolean=false,trigger:MusicTrigger=MusicTrigger.RESUME,entry:String=""){
     PlaybackSession.beginMusicSelection()
     selectionId=id
     clearError()
@@ -363,6 +364,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       val repo = OnlineMusic.get(app)
       MusicPlaybackTrace(repo.diagnostics).also { trace ->
         trace.intent(trigger,ticket)
+        trace.entry(entry)
         state.value.tracks.firstOrNull { it.id == id }?.uri?.let(repo::find)?.let(trace::identify)
         trace.record(MusicPlaybackStage.REQUEST, MusicPlaybackOutcome.START,
           detail = "selection=$ticket index=${queue.indexOf(id)} size=${queue.size}")

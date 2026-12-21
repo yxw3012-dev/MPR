@@ -12,8 +12,7 @@ internal object QqAccountPlaybackCodec {
 
   private fun filename(song: OnlineSong, quality: String): String {
     val (prefix, extension) = requireNotNull(formats[quality]) { "QQ 账号暂不支持请求的音质" }
-    val media = listOfNotNull((song.raw["file"] as? JsonObject)?.text("media_mid"),
-      song.raw.text("strMediaMid"), song.raw.text("media_mid")).filter(String::isNotBlank).distinct().singleOrNull()
+    val media = AccountSongMetadata.mediaIds(song.raw).singleOrNull()
     if (media == null || !media.matches(validId))
       throw MusicResolutionException(MusicFailureKind.MATCH_REJECTED, "QQ 媒体标识缺失或冲突")
     return prefix + media + extension
@@ -40,7 +39,7 @@ internal object QqAccountPlaybackCodec {
           put("guid", guid)
           put("ctx", 0)
           putJsonArray("songmid") { qualities.forEach { add(song.id) } }
-          putJsonArray("songtype") { qualities.forEach { add((song.raw["type"] as? JsonPrimitive)?.intOrNull ?: 0) } }
+          putJsonArray("songtype") { qualities.forEach { add(AccountSongMetadata.songType(song.raw) ?: 0) } }
           putJsonArray("filename") { qualities.forEach { add(filename(song, it)) } }
         }
       }

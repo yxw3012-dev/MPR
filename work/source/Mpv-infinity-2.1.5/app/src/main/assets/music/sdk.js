@@ -893,7 +893,8 @@ module.exports.default = {
         interval: formatPlayTime(item.interval),
         songId: item.id,
         albumMid: item.album?.mid ?? '',
-        strMediaMid: item.file.media_mid,
+        strMediaMid: item.file?.media_mid,
+        type: item.type,
         songmid: item.mid,
         img:
           albumId === '' || albumId === '空'

@@ -114,23 +114,7 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
     return emptyList()
   }
   private fun song(platform:String,row:JsonObject):OnlineSong? {
-    if(platform=="wy"){
-      val id=row.text("id","songId");if(id.isBlank())return null
-      val artist=(row["ar"]?:row["artists"]) as? JsonArray
-      val album=(row["al"]?:row["album"]) as? JsonObject
-      val raw=JsonObject(row+mapOf("songmid" to JsonPrimitive(id)))
-      return OnlineSong("wy",id,row.text("name","songName"),artist.orEmpty().joinToString("、"){it.jsonObject.text("name")},album?.text("name").orEmpty(),album?.text("picUrl").orEmpty(),((row["dt"]?:row["duration"])?.jsonPrimitive?.longOrNull?:0).div(1000).toInt(),raw)
-    }
-    if(platform=="tx"){
-      val id=row.text("mid","songmid");if(id.isBlank())return null
-      val album=row["album"] as? JsonObject
-      val albumMid=album?.text("mid")?.ifBlank{row.text("albummid")}.orEmpty().ifBlank{row.text("albummid")}
-      val singers=(row["singer"] as? JsonArray).orEmpty().joinToString("、"){it.jsonObject.text("name")}
-      val raw=JsonObject(row+mapOf("songmid" to JsonPrimitive(id),"strMediaMid" to JsonPrimitive((row["file"] as? JsonObject)?.text("media_mid").orEmpty().ifBlank{row.text("strMediaMid","media_mid")})))
-      val cover=row.text("picUrl","picurl","cover","img").ifBlank{album?.text("picUrl","picurl","cover").orEmpty()}
-        .ifBlank{if(albumMid.isBlank())"" else "https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumMid.jpg"}.let{if(it.startsWith("//"))"https:$it" else it}
-      return OnlineSong("tx",id,row.text("title","songname","name"),singers,album?.text("name").orEmpty().ifBlank{row.text("albumname")},cover,row["interval"]?.jsonPrimitive?.intOrNull?:0,raw)
-    }
+    if(platform=="wy" || platform=="tx") return AccountSongMetadata.normalize(platform,row,true)
     val nested=(row["audio_info"] as? JsonObject)?:row
     val id=nested.text("hash","audio_hash").ifBlank{row.text("hash","song_hash")};if(id.isBlank())return null
     val full=row.text("name","songname","song_name","filename").ifBlank{(row["base"] as? JsonObject)?.text("songname").orEmpty()}
@@ -141,7 +125,7 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
   }
   suspend fun profile(platform:String):MusicAccount=withContext(Dispatchers.IO){
     when(platform){
-      "wy"->{val p=wy("profile");MusicAccount(p.text("userId"),p.text("nickname"),p.text("avatarUrl"),p.text("userId").isNotBlank())}
+      "wy"->verifiedWyProfile(wy("profile"))
       "tx"->{
         val uid=qqUid()
         val r=http("tx","https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg",qqParams()+mapOf("cid" to "205360838","userid" to uid,"reqfrom" to "1"))
