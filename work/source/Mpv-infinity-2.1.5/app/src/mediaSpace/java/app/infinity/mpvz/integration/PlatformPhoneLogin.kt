@@ -48,13 +48,16 @@ internal fun PlatformPhoneLogin(
       try {
         if (sendCode) {
           if (kugou) repo.sendKugouCode(phone,country) else repo.sendPhoneCode(phone,country)
+          code = ""
           cooldown = 60
           feedback = "验证码已发送"
         } else {
           if (kugou) repo.loginKugouPhone(phone,code,country) else repo.loginPhone(phone,code,country)
+          code = ""
           onSuccess()
         }
       } catch (e: CancellationException) { throw e }
+      catch (e: app.infinity.mpvz.music.WyPhoneFailure) { feedback = e.hint }
       catch (_: Exception) {
         feedback = if (sendCode) "验证码发送失败，请检查号码或使用网页登录。" else "登录失败，请检查验证码或使用网页登录。"
       } finally { busy = false }
