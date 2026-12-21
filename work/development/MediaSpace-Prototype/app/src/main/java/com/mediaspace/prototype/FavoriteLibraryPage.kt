@@ -56,12 +56,9 @@ import kotlinx.coroutines.flow.collect
   val catalog=if(library.connected)library.localTracks().toSet() else (onlineTrackIds+local.localIds).toSet()
   val labels=listOf("歌曲","歌单","歌手","专辑")
   Column(Modifier.fillMaxSize()) {
-    Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp).height(40.dp)) {
-      MusicAction(R.drawable.ms_back,"返回",Modifier.height(40.dp),visual=20.dp){
-        if(batch){batch=false;selected=emptySet()} else onBack()
-      }
-    }
-    MusicPageHeading("LIKED","YOUR FAVORITES")
+    MusicLibraryBar(onlinePlatform?.let{platformNames.getOrNull(it)}?.let{"$it · 我的"}?:"我的收藏",{
+      if(batch){batch=false;selected=emptySet()} else onBack()
+    })
     SearchResultTabs(library.tab,labels,modifier=Modifier.padding(horizontal=24.dp),equalWidth=true) { tab ->
       tabJob?.cancel()
       if(tab!=library.tab){

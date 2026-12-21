@@ -226,8 +226,7 @@ internal val demo = mutableStateListOf(
         }
       } else Column(Modifier.fillMaxSize()) {
 
-          Row(Modifier.fillMaxWidth().padding(top = 8.dp, start = 16.dp).height(40.dp)) { MusicAction(R.drawable.ms_back, "返回", Modifier.height(40.dp),visual=20.dp) { navigateBack() } }
-          MusicPageHeading(when(shownPage){"liked"->"LIKED";"daily"->"DAILY";else->"RECENT"},when(shownPage){"liked"->"YOUR FAVORITES";"daily"->"DAILY RECOMMENDATIONS";else->"RECENTLY PLAYED"})
+          MusicLibraryBar(when(shownPage){"liked"->"我的收藏";"daily"->"每日推荐";else->"最近播放"},{navigateBack()})
           Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).fillMaxHeight().quietClick { val ids=(if(shownPage=="recent")playback.history.toList() else localTrackIds).let{when(sort){1->it.sortedBy{id->demo[id].name};2->it.sortedBy{id->demo[id].artist};else->it}};if(!batch&&ids.isNotEmpty())play(ids.first(),ids,origins=if(shownPage=="recent")ids.associateWith{playback.historySource(it)} else emptyMap()) }, verticalAlignment = Alignment.CenterVertically) {
               Box(Modifier.size(32.dp).background(MusicVisual.ink, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) { MusicAsset(R.drawable.ms_play_all, Modifier.size(18.dp)) }

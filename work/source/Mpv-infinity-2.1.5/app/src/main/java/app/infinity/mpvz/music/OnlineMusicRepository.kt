@@ -34,6 +34,7 @@ class OnlineMusicRepository(val context: Context) {
   // Share the visitor lifecycle, rate-limit cooldown and metadata caches across the two paths.
   val bilibili = BilibiliMusicApi()
   internal val nativeVideo = NativeVideoPlayback(bilibili)
+  @Volatile internal var favoriteGroups = MusicFavoriteGroups.EMPTY
   internal val routeMemory = MusicPlaybackMemory(
     { key -> prefs.getString(key, null) },
     { key, value -> prefs.edit().putString(key, value).apply() },

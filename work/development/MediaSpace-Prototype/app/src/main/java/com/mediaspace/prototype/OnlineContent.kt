@@ -17,10 +17,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,7 +45,7 @@ import kotlinx.coroutines.launch
   var batchAction by remember{mutableStateOf<String?>(null)}
   var pickingSongs by remember{mutableStateOf(false)}
   androidx.activity.compose.BackHandler(batch){batch=false;selected=emptySet()}
-  val word=when(route.key){"playlist","userlist"->"PLAYLIST";"artist"->"ARTIST";"album"->"ALBUM";else->route.feature?.word?:"TRACKS"}
+  val pageLabel=when(route.key){"playlist","userlist"->"歌单";"artist"->"歌手";"album"->"专辑";else->route.feature?.label?:"歌曲"}
   val trackIds=connected?.trackIds(route)?:if(route.key in listOf("playlist","userlist"))library.tracks(route) else if(p<0)LocalTransfers.current.localIds.toList() else onlineTrackIds
   val onlineGroup=LocalOnlineCollections.current.get(p)
   val hidden=if(route.key=="daily")onlineGroup.hidden.value else emptySet()
@@ -66,13 +62,12 @@ import kotlinx.coroutines.launch
     "fm"->"PERSONAL FM";"heartbeat"->"HEARTBEAT MIX";else->"${activeIds.size} TRACKS"
   }
   Column(Modifier.fillMaxSize()) {
-    Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp,end=16.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically){
-      MusicAction(R.drawable.ms_back,"返回",Modifier.height(40.dp),visual=20.dp){if(batch){batch=false;selected=emptySet()}else onBack()};Spacer(Modifier.weight(1f))
+    MusicLibraryBar(pageLabel,{if(batch){batch=false;selected=emptySet()}else onBack()}) {
       if(route.kind!="radio")MusicAction(R.drawable.ms_add,if(route.key in listOf("playlist","userlist"))"向当前歌单添加歌曲" else "选择歌曲加入歌单",Modifier.height(40.dp),visual=18.dp,enabled=(!batch||selected.isNotEmpty())&&(route.key!="artist"||artistTab==0)){if(batch){playlistIds=selected;batchAction="add"}else{playlistIds=emptySet();pickingSongs=true}}
       library.idFor(route)?.let{id->FavoriteButton(id in library.saved,"collection:$id",Modifier.height(40.dp)){library.toggle(id)}}
     }
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-      OnlineHeading(word,subtitle)
+      if(route.kind=="detail") Spacer(Modifier.height(8.dp))
       when(route.kind) {
         "collection"->Column(Modifier.padding(horizontal=24.dp)) {
           MusicRule()
@@ -237,15 +232,7 @@ import kotlinx.coroutines.launch
   }
 }
 
-@Composable private fun OnlineHeading(word:String,subtitle:String) {
-  val measurer=rememberTextMeasurer()
-  val density=LocalDensity.current
-  val measured=measurer.measure(word,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(850),fontSize=64.sp,letterSpacing=(-0.06).em),softWrap=false).size.width
-  BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val available=with(density){(maxWidth-64.dp).toPx()}
-    MusicPageHeading(word,subtitle,(64f*(available/measured.coerceAtLeast(1)).coerceAtMost(1f)).toInt().coerceAtLeast(36))
-  }
-}
+
 
 
 

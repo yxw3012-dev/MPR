@@ -135,6 +135,23 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   SideEffect{nav.homes[0]=page=="home"&&!menu&&!search&&!sourceSheet&&notice==null&&state.error==null}
   val selecting = editing || (page == "import" && importBatch.enabled.value)
   BackHandler(search||selecting||menu){when{selecting->clearSelection();search->search=false;else->menu=false}}
+  var removeGroups by remember { mutableStateOf<Map<String,List<String>>>(emptyMap()) }
+  fun removeRows(ids:Collection<String>){
+    val choices=ids.filter{it in state.favorites}.associateWith{state.favoriteGroups[it]?:listOf(it)}
+    if(choices.values.any{it.size>1}) removeGroups=choices else choices.keys.forEach(backend::removeFavoriteRow)
+  }
+  if(removeGroups.isNotEmpty()) AlertDialog(
+    onDismissRequest={removeGroups=emptyMap()},
+    title={Text("取消收藏？")},
+    text={Text("所选 ${removeGroups.size} 首歌曲包含多个平台来源。将从 MPR 收藏中移除这些来源，不影响平台账号中的收藏。")},
+    dismissButton={TextButton(onClick={removeGroups=emptyMap()}){Text("取消")}},
+    confirmButton={TextButton(onClick={
+      if(removeGroups.all{(id,group)->id in state.favorites && (state.favoriteGroups[id]?:listOf(id))==group})
+        removeGroups.keys.forEach(backend::removeFavoriteRow)
+      else notice="收藏已发生变化，请重新选择"
+      removeGroups=emptyMap()
+    }){Text("取消收藏")}}
+  )
   fun rowsFor(route:String):List<LocalAudioTrack> {
     if(route=="liked"&&favoriteTab!=0)return emptyList()
     val tracks=if(route=="liked")state.favoriteTracks() else {
@@ -188,13 +205,15 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
           ImportPage({if(selecting)clearSelection() else navigate("home")},likes,{handle->connected.songId(handle)?.let(backend::toggleFavorite)},importBatch){handle->connected.songId(handle)?.let{id->backend.play(id,state.imports);navigate("home")}}
         } else {
           Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=8.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically) {
-              MusicAction(R.drawable.ms_back,"返回",Modifier.height(40.dp),visual=20.dp){if(editing)clearSelection() else backFromLibrary()}
-              Spacer(Modifier.weight(1f))
-              if(shown.name=="import")MusicAction(R.drawable.ms_add,if(adding)"关闭本地添加" else "本地添加",Modifier.height(40.dp).graphicsLayer{rotationZ=plusRotation},visual=20.dp){adding=!adding}
+            val pageLabel=when(shown.name){
+              "liked" -> "我的收藏"
+              "recent" -> "最近播放"
+              "songlist" -> musicPlaylists.firstOrNull{it.id==selectedPlaylist}?.name?:"歌单"
+              else -> "导入音乐"
             }
-            MusicPageHeading(if(shown.name=="liked")"LIKED" else if(shown.name=="recent")"RECENT" else if(shown.name=="songlist")"PLAYLIST"else "IMPORT",
-              if(shown.name=="liked")"YOUR FAVORITES" else if(shown.name=="recent")"PICK UP YOUR SOUND." else if(shown.name=="songlist")musicPlaylists.firstOrNull{it.id==selectedPlaylist}?.name.orEmpty()else "BRING YOUR SOUND.",homeEyebrow=shown.name=="import")
+            MusicLibraryBar(pageLabel,{if(editing)clearSelection() else backFromLibrary()}) {
+              if(shown.name=="import")MusicAction(R.drawable.ms_add,if(adding)"关闭本地添加" else "本地添加",Modifier.size(48.dp).graphicsLayer{rotationZ=plusRotation},visual=20.dp){adding=!adding}
+            }
             if(shown.name=="liked")SearchResultTabs(favoriteTab,listOf("歌曲","歌单","歌手","专辑"),modifier=Modifier.padding(horizontal=24.dp),equalWidth=true){favoriteTab=it;editing=false;selected=emptySet()}
             if(shown.name=="import") {
               AnimatedVisibility(adding,enter=expandVertically(tween(220)),exit=shrinkVertically(tween(220))) {
@@ -206,7 +225,6 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
                   MusicRule()
                 }
               }
-              Spacer(Modifier.height(16.dp));Box(Modifier.padding(horizontal=24.dp)){MusicEyebrow("02 / RECENT")};Spacer(Modifier.height(12.dp))
             }
             if(shown.name=="liked"&&favoriteTab==1){
               RealMusicPlaylists(musicPlaylists,{playlistName="";creatingPlaylist=true},{id->selectedPlaylist=id;navigate("songlist")},Modifier.weight(1f))
@@ -228,7 +246,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
               QuietTextButton(onClick={importMusic()}){MusicLabel("选择音乐文件")}
             }
             RealTrackList(rows,state,editing,selected,{id->selected=if(id in selected)selected-id else selected+id},
-              {track,ids->backend.playFrom(track.id,ids,playbackEntry);navigate("home")},backend::toggleFavorite,Modifier.weight(1f),
+              {track,ids->backend.playFrom(track.id,ids,playbackEntry);navigate("home")},{id->if(shown.name=="liked")removeRows(listOf(id)) else backend.toggleFavorite(id)},Modifier.weight(1f),
               removalOwner=if(shown.name=="liked")"liked:$favoriteTab:$query:$sort"else null,
               onStartSelection={id->if(shown.name==page){editing=true;selected=setOf(id)}})
             }
@@ -242,8 +260,8 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
         MusicBottomHandoff(if(importMode)importBatch.enabled.value else editing,mini={MusicMiniPlayer(current?.presentation()?:emptySong,state.playing,current?.id in state.favorites,{navigate("home")},
           {current?.let{backend.toggleFavorite(it.id)}},backend::togglePlayback,onPlaylist,current!=null,onOpenCover=onFullPlayer)}) { ready,position ->
           BatchBottomBar(ready,activeSelection.size,if(importMode)importBatch.visible.isNotEmpty()&&importBatch.selected.value.containsAll(importBatch.visible) else visibleIds.isNotEmpty()&&selected.containsAll(visibleIds),{
-            when(shown.name){"liked"->selected.filter{it in state.favorites}.forEach(backend::toggleFavorite);"import"->if(importMode)connected!!.transfers.removeRecords(importBatch.selected.value) else backend.removeImportRecords(selected);"recent"->backend.removeHistory(selected)};selected=emptySet();importBatch.selected.value=emptySet()
-          },{val liked=activeSelection.all{it in state.favorites};activeSelection.filter{(it in state.favorites)==liked}.forEach(backend::toggleFavorite)},
+            when(shown.name){"liked"->removeRows(selected);"import"->if(importMode)connected!!.transfers.removeRecords(importBatch.selected.value) else backend.removeImportRecords(selected);"recent"->backend.removeHistory(selected)};selected=emptySet();importBatch.selected.value=emptySet()
+          },{val liked=activeSelection.all{it in state.favorites};if(shown.name=="liked"&&liked)removeRows(activeSelection) else activeSelection.filter{(it in state.favorites)==liked}.forEach(backend::toggleFavorite)},
             {if(importMode)importBatch.selected.value=if(importBatch.selected.value.containsAll(importBatch.visible))emptySet() else importBatch.visible.toSet() else selected=if(selected.containsAll(visibleIds))emptySet() else visibleIds},
             ::clearSelection,favoriteAction=true,allFavorite=activeSelection.isNotEmpty()&&activeSelection.all{it in state.favorites},visibilityOverride=position,
             deleteLabel=if(shown.name=="liked")"取消收藏" else "移除记录",showDeleteAction=shown.name!="songlist")

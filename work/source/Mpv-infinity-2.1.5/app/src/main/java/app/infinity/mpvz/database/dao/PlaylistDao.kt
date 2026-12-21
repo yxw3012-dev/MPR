@@ -40,6 +40,12 @@ interface PlaylistDao {
   suspend fun musicFavoriteEntriesByPath(path:String):List<PlaylistItemEntity>
 
   @Transaction
+  suspend fun removeMusicFavoriteGroup(paths:List<String>) {
+    val entries=paths.distinct().flatMap { musicFavoriteEntriesByPath(it) }
+    if(entries.isNotEmpty()) deletePlaylistItems(entries)
+  }
+
+  @Transaction
   suspend fun changeMusicFavorite(path:String,title:String,desired:Boolean?):Boolean {
     val existing=musicFavoriteEntriesByPath(path)
     val liked=desired?:existing.isEmpty()

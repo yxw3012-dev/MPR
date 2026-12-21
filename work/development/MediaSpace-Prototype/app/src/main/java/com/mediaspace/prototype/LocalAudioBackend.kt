@@ -17,11 +17,20 @@ data class LocalAudioSnapshot(
   val importing: Boolean = false, val error: String? = null,
   val indexingAlbums: Boolean = false,
   val favoriteOrder:List<String> = emptyList(),
+  val favoriteGroups:Map<String,List<String>> = emptyMap(),
 ){
   fun favoriteTracks():List<LocalAudioTrack> {
     val byId=tracks.associateBy{it.id}
+    val seen=hashSetOf<String>()
     return (favoriteOrder+favorites).distinct().asSequence().filter{it in favorites}
-      .mapNotNull(byId::get).distinctBy{if(it.id.startsWith("online:"))it.id else it.uri}.toList()
+      .mapNotNull(byId::get).mapNotNull { row ->
+        val group=favoriteGroups[row.id]
+        if(group==null) row else {
+          // The oldest member keeps playback memory, the latest addition sets list position.
+          val primary=group.lastOrNull { it in favorites && it in byId } ?: row.id
+          if(seen.add(primary)) byId[primary] else null
+        }
+      }.distinctBy{if(it.id.startsWith("online:"))it.id else it.uri}.toList()
   }
 }
 interface LocalAudioBackend {
@@ -38,6 +47,7 @@ interface LocalAudioBackend {
   fun seek(fraction: Float)
   fun step(delta: Int)
   fun toggleFavorite(id: String)
+  fun removeFavoriteRow(id:String) = setFavorite(id,false){}
   fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit)
   fun setMode(mode: LocalAudioMode)
   fun moveQueueItem(from: Int, to: Int)
