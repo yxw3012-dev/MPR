@@ -24,7 +24,7 @@ internal fun wyPhoneCookies(url: HttpUrl, headers: Headers, now: Long = System.c
   return cookies.entries.joinToString("; ") { (name,value) -> "$name=$value" }
 }
 
-internal class WyPhoneFailure(val hint: String) : IllegalStateException(hint)
+internal class WyPhoneFailure(val hint: String, val offerWebLogin: Boolean = false) : IllegalStateException(hint)
 
 internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
   try {
@@ -37,6 +37,12 @@ internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
     val problem = e as? MusicResolutionException
     val code = problem?.businessCode?.takeIf { it.matches(Regex("-?[0-9]{1,12}")) && it != "200" }
       ?: problem?.httpStatus?.takeIf { it in 400..599 }?.toString()
+    if (code == "8821") {
+      throw WyPhoneFailure(
+        "网易云可能需要额外安全验证（8821）。请在网易云官网完成登录，再点「完成登录」。",
+        offerWebLogin = true,
+      )
+    }
     val suffix = code?.let { "（平台代码 $it）" }.orEmpty()
     val action = when (problem?.kind) {
       MusicFailureKind.RATE_LIMIT -> "请求过于频繁，请稍后重试"

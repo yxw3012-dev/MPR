@@ -2,9 +2,11 @@ package app.infinity.mpvz.integration
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import androidx.core.widget.doAfterTextChanged
 import android.os.Bundle
 import android.os.Message
 import android.graphics.Bitmap
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
 import android.widget.*
@@ -44,7 +46,7 @@ class PlatformWebLoginActivity:AppCompatActivity() {
     val index=intent.getIntExtra("platform",-1)
     if(index !in 0..2){finish();return}
     val platform=ConnectedOnlineRepository.platforms[index]
-    if (!intent.getBooleanExtra("web",false)) {
+    if (platform != "tx" && !intent.getBooleanExtra("web",false)) {
       setContent {
         app.infinity.mpvz.ui.theme.MprSettingsTheme {
           PlatformPhoneLogin(platform, OnlineMusic.get(applicationContext),
@@ -76,7 +78,13 @@ class PlatformWebLoginActivity:AppCompatActivity() {
         } else finish()
       })
     }}
-    val status=TextView(this).apply{setPadding(16,8,16,8)}
+    val status=TextView(this).apply {
+      val dp=resources.displayMetrics.density
+      setPadding((20*dp).toInt(),(6*dp).toInt(),(20*dp).toInt(),(6*dp).toInt())
+      setTextColor(android.graphics.Color.DKGRAY)
+      visibility=View.GONE
+      doAfterTextChanged { visibility=if(it.isNullOrBlank()) View.GONE else View.VISIBLE }
+    }
     val retry=Button(this).apply{text="重试";visibility=android.view.View.GONE;setOnClickListener{(popup?:web).reload()}}
     val frame=FrameLayout(this)
     content.addView(header);content.addView(status);content.addView(retry)
@@ -129,9 +137,10 @@ class PlatformWebLoginActivity:AppCompatActivity() {
       }catch(e:CancellationException){throw e}catch(_:Exception){status.text="请先完成平台网页登录，再点击完成登录"}finally{verifying=false}
     }}
     content.addView(ComposeView(this).apply{setContent{
-      Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)){
-        LoginButton("返回",Modifier.weight(1f)){finish()}
-        LoginButton("完成登录",Modifier.weight(1f),!verifying,::complete)
+      Box(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=10.dp),
+        contentAlignment=androidx.compose.ui.Alignment.Center) {
+        LoginButton(if(verifying) "正在核验账号…" else "完成登录",
+          Modifier.widthIn(max=480.dp).fillMaxWidth(),!verifying,::complete)
       }
     }})
     setContentView(content);web.loadUrl(start)
