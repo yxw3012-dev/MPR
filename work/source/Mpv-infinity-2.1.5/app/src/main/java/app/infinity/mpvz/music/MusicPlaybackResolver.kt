@@ -77,18 +77,22 @@ internal class MusicPlaybackResolver(
       current()
       trace?.record(MusicPlaybackStage.RESOLVE_QUEUE, MusicPlaybackOutcome.OK, System.nanoTime() - start)
       val probe = ticket?.run?.probe
-      val session = if (snapshot.options.playbackFamilies.official && song.platform in setOf("wy", "tx") &&
-        (probe == null || probe == MusicProvider.ACCOUNT)) repo.cookie(song.platform) else ""
+      val linked = if (playback && ticket != null && probe == null && snapshot.options.autoSwitch &&
+          snapshot.options.crossPlatform && ticket.run.audition == null)
+        repo.favoriteGroups.linked(song, snapshot.accountRevision) else emptyMap()
+      val sessions = if (snapshot.options.playbackFamilies.official && (probe == null || probe == MusicProvider.ACCOUNT))
+        (linked.keys + song.platform).filter { it == "wy" || it == "tx" }.associateWith(repo::cookie)
+          .filterValues { it.isNotBlank() } else emptyMap()
       current()
-      val accounts = if (session.isNotBlank()) setOf(song.platform) else emptySet()
-      trace?.configuration(snapshot.revision, accounts.isNotEmpty())
+      val accounts = sessions.keys
+      trace?.configuration(snapshot.revision, song.platform in accounts)
       trace?.profile(repo.accounts.value[song.platform]?.verified == true)
       val planning = if (probe == null) snapshot else snapshot.copy(options = snapshot.options.copy(
         playbackFamilies = snapshot.options.playbackFamilies.run {
           MusicPlaybackFamilies(official && probe == MusicProvider.ACCOUNT,
             scripts && probe == MusicProvider.SCRIPT, bili && probe == MusicProvider.BILIBILI)
         }))
-      val routes = plan.routes(song, planning, accounts, playback, trace, exclude).toMutableList()
+      val routes = plan.routes(song, planning, accounts, playback, trace, exclude, linked.keys).toMutableList()
       if (probe != null) {
         routes.removeAll { it.provider != probe }
         trace?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.START, detail = "isolated-probe=$probe")
@@ -96,7 +100,17 @@ internal class MusicPlaybackResolver(
       val saved = if (ticket == null) SongRoutes() else
         snapshot.audioCacheScope?.let { repo.routeMemory.get(MusicPlaybackMemory.key(it.accountEpoch, song)) }
           ?: SongRoutes()
-      val history = if (probe == null) saved else SongRoutes(denied = saved.denied)
+      val history = when {
+        probe != null -> SongRoutes(denied = saved.denied)
+        linked.isEmpty() -> saved
+        else -> {
+          val epoch = snapshot.audioCacheScope?.accountEpoch
+          val others = if (epoch == null) emptyList() else linked.values.map {
+            repo.routeMemory.get(MusicPlaybackMemory.key(epoch, it))
+          }
+          saved.copy(recent = (saved.recent + others.flatMap { it.recent }).distinct().take(8))
+        }
+      }
       if (ticket != null && routes.isEmpty()) ticket.unavailableReason =
         plan.blockedReason(planning.options) ?: if (probe != null) "指定音源没有可用的播放路径" else null
       val cached = if (force || probe != null) null else state.cached(song, snapshot, playback, trace)
@@ -146,24 +160,28 @@ internal class MusicPlaybackResolver(
               route.script?.let { code(it) }
               safe.offer(requireNotNull(route.cached))
             }
-            MusicProvider.ACCOUNT -> if (song.platform == "tx") {
-              val actual = catalog.completeQqMedia(song, playback, child)
-              current()
-              child?.identify(actual)
-              repo.platformApi.playback.accountWithSession(actual, snapshot.options, child, session, safe)
-            } else {
-              if (session.isBlank()) throw MusicResolutionException(MusicFailureKind.AUTH, "请登录网易云音乐")
-              val info = buildJsonObject { put("songmid", song.id) }
-              val resolved = wyAccountPlayback(song, snapshot.options, child) { quality ->
+            MusicProvider.ACCOUNT -> {
+              val target = if (route.platform == song.platform) song else linked.getValue(route.platform)
+              val session = sessions.getValue(route.platform)
+              if (target.platform == "tx") {
+                val actual = catalog.completeQqMedia(target, playback, child)
                 current()
-                repo.runtime.run("", "__lxAccountUrl($info,${JsonPrimitive(quality)})", timeout(snapshot.options, playback),
-                  true, session, playback = playback, trace = child).jsonObject
+                if (target.platform == song.platform) child?.identify(actual)
+                repo.platformApi.playback.accountWithSession(actual, snapshot.options, child, session, safe)
+              } else {
+                if (session.isBlank()) throw MusicResolutionException(MusicFailureKind.AUTH, "请登录网易云音乐")
+                val info = buildJsonObject { put("songmid", target.id) }
+                val resolved = wyAccountPlayback(target, snapshot.options, child) { quality ->
+                  current()
+                  repo.runtime.run("", "__lxAccountUrl($info,${JsonPrimitive(quality)})", timeout(snapshot.options, playback),
+                    true, session, playback = playback, trace = child).jsonObject
+                }
+                safe.offer(resolved)
               }
-              safe.offer(resolved)
             }
             MusicProvider.SCRIPT -> {
               val script = requireNotNull(route.script)
-              val actual = if (route.platform == song.platform) song else catalog.match(song, route.platform, playback, child)
+              val actual = if (route.platform == song.platform) song else linked[route.platform] ?: catalog.match(song, route.platform, playback, child)
               val raw = code(script)
               val link = child.measure(MusicPlaybackStage.SOURCE, MusicLayer.SCRIPT, MusicFailureKind.SCRIPT) {
                 val response = repo.runtime.runInstalledSource(
@@ -196,7 +214,7 @@ internal class MusicPlaybackResolver(
           state.invalidate(selection.resolved)
         } else if (remember && probe == null && selection.route.provider != MusicProvider.CACHE &&
           selection.route.provider != MusicProvider.BILIBILI) {
-          state.remember(song, snapshot, selection.resolved, playback)
+          if (selection.route.platform !in linked) state.remember(song, snapshot, selection.resolved, playback)
         }
         selection
       } catch (e: Throwable) {

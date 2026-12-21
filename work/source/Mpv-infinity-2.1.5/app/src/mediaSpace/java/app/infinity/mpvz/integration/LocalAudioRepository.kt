@@ -519,6 +519,26 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     if(!connectedToSession){val ids=state.value.queue;val index=ids.indexOf(state.value.currentId);ids.getOrNull((index+delta).coerceIn(0,(ids.size-1).coerceAtLeast(0)))?.let{play(it,ids)};return}
     if(delta<0)PlaybackSession.playPrevious() else PlaybackSession.playNext()
   }
+  internal fun updateFavoriteGroups(groups:Map<String,List<String>>) {
+    mutableState.update { it.copy(favoriteGroups=groups) }
+  }
+
+  override fun removeFavoriteRow(id:String) {
+    val initial=state.value
+    val ids=initial.favoriteGroups[id]?.filter { it in initial.favorites }.orEmpty()
+    if(ids.size<2){changeFavorite(id,false,null);return}
+    scope.launch { mutations.withLock {
+      if(ids.any { !availableToCurrentAccount(it) } || state.value.favoriteGroups[id]!=initial.favoriteGroups[id]){
+        fail("收藏或账号已变化，请重新选择");return@withLock
+      }
+      try {
+        withContext(Dispatchers.IO){playlists.removeMusicFavoriteGroup(ids)}
+        mutableState.update { old -> old.copy(favorites=old.favorites-ids.toSet(),
+          favoriteOrder=old.favoriteOrder.filterNot { it in ids }) }
+      } catch(e:CancellationException){ throw e }
+      catch(_:Exception){fail("收藏更新失败，请重试")}
+    } }
+  }
   override fun toggleFavorite(id:String){changeFavorite(id,null,null)}
   override fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit){changeFavorite(id,liked,onResult)}
   private fun changeFavorite(id:String,desired:Boolean?,onResult:((Boolean)->Unit)?){scope.launch{mutations.withLock{

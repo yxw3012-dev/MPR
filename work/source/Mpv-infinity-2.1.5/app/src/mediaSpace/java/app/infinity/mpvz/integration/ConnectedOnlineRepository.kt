@@ -162,6 +162,10 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
       }}
       if(contextChanged){pageJobs.values.forEach{it.cancel()};pageJobs.clear();stores.clear();cancelSearch()}
       val activeScopes=platforms.indices.map(::prefix).toSet()
+      if(contextChanged){
+        repo.favoriteGroups=MusicFavoriteGroups.EMPTY
+        audio.updateFavoriteGroups(emptyMap())
+      }
       audio.activeFavoriteScopes.value=activeScopes
       mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,activeTrackScopes=activeScopes,
         accounts=platforms.take(3).map{p->accounts[p]?.let{OnlineAccountData(it.nickname,true,it.verified,MusicArtworkStore.cached(app,it.avatar)?.absolutePath)}?:OnlineAccountData()})}
@@ -189,7 +193,22 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         playbackFamilies=options.playbackFamilies.run { OnlinePlaybackFamilies(official,scripts,bili) })}
     }}
     scope.launch {
-      combine(playlists.observeAudioFavoritePaths(),repo.songs,repo.accounts){paths,songs,_->paths.toSet() to songs}.collect{(keys,songs)->
+      combine(playlists.observeMusicFavoriteEntries(),repo.songs,repo.accounts,repo.platformAccountRevision){entries,songs,_,revision->
+        Triple(entries.map { it.filePath },songs,revision)
+      }.collectLatest{(paths,songs,revision)->
+        val keys=paths.toSet()
+        val prefixes=platforms.indices.associate { platforms[it] to prefix(it) }
+        val groups=withContext(Dispatchers.Default) {
+          val indexed=songs.mapNotNull { song ->
+            val prefix=prefixes[song.platform] ?: return@mapNotNull null
+            val id=prefix+song.kind+":"+song.id
+            if(id in keys) id to song else null
+          }.toMap()
+          MusicFavoriteGroups.build(revision,paths.mapNotNull { id -> indexed[id]?.let { id to it } })
+        }
+        if(revision!=repo.platformAccountRevision.value || platforms.indices.any{prefixes[platforms[it]]!=prefix(it)})return@collectLatest
+        repo.favoriteGroups=groups
+        audio.updateFavoriteGroups(groups.rows)
         favoritePaths=keys
         mutable.update{s->s.copy(favorites=s.tracks.keys.filter{it in keys}.toSet())}
         // A favorite made in the native music screen can predate this screen's catalog.

@@ -135,10 +135,8 @@ private data class Feature(val label:String,val icon:Int)
   val recommendations=onlineFeatures(platform).filter{it.key in listOf("daily","recommended")}
   val dailyTracks=(connected?.daily(platform)?:onlineTrackIds).filter{it !in LocalOnlineCollections.current.get(platform).hidden.value}
   Column(Modifier.fillMaxSize()) {
-    MusicPageBack("返回音乐首页",onBack)
+    MusicLibraryBar("在线音乐",onBack)
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scrolls[platform])) {
-      MusicPageHeading("ONLINE","YOUR MUSIC, CONNECTED.")
-      Spacer(Modifier.height(12.dp))
       Column(Modifier.padding(horizontal=24.dp)) {
         Row(Modifier.fillMaxWidth().height(56.dp).quietClick{picker=true},verticalAlignment=Alignment.CenterVertically) {
           MusicCover(logos[platform],Modifier.size(28.dp),artwork=accounts.avatars[platform].takeIf{accounts.loggedIn[platform]});Spacer(Modifier.width(12.dp))

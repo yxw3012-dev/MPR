@@ -81,6 +81,7 @@ internal class MusicSourcePlan(
     playback: Boolean,
     trace: MusicPlaybackTrace?,
     excluded: Set<String> = emptySet(),
+    linkedFavorites: Set<String> = emptySet(),
   ): List<MusicRoute> {
     val options = snapshot.options
     val families = options.playbackFamilies
@@ -93,6 +94,8 @@ internal class MusicSourcePlan(
       else -> null
     }
     val cross = options.autoSwitch && options.crossPlatform && locked.isEmpty()
+    val linked = if (playback && options.autoSwitch && options.crossPlatform)
+      linkedFavorites - song.platform else emptySet()
     val routes = mutableListOf<MusicRoute>()
     val evidence = mutableMapOf<Pair<String, String>, MusicHealthSnapshot>()
     val exclusions = if (trace != null) MusicRouteDecisionCounts() else null
@@ -122,7 +125,7 @@ internal class MusicSourcePlan(
       val stats = evidence.getOrPut(platform to id) { health.snapshot(platform, MusicRedaction.source(id, revision)) }
       val adjustment = stats.adjustment()
       routes += MusicRoute(type, key, base + adjustment,
-        "$reason base=$base health=$adjustment plays=${stats.play.successes}/${stats.play.attempts}", fallback, script, needsCatalog = type == MusicProvider.SCRIPT && platform != song.platform)
+        "$reason base=$base health=$adjustment plays=${stats.play.successes}/${stats.play.attempts}", fallback, script, needsCatalog = type == MusicProvider.SCRIPT && platform != song.platform && platform !in linked)
     }
 
     when {
@@ -159,6 +162,11 @@ internal class MusicSourcePlan(
           }
         } else {
           excludedBy(MusicProvider.ACCOUNT, MusicRouteDecision.NOT_APPLICABLE)
+        }
+        if (families.official) for (platform in linked) {
+          if (platform !in setOf("wy","tx") || platform !in accounts) continue
+          val quality = accountQualities(platform, options).firstOrNull() ?: continue
+          add(MusicProvider.ACCOUNT, platform, "account.$platform", quality, 97, "linked-favorite", fallback = true)
         }
         val direct = routes.isNotEmpty()
         if (exclusions != null) configuredScripts = snapshot.sources.size

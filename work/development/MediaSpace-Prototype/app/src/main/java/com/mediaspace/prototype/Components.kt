@@ -97,6 +97,14 @@ internal object MusicVisual {
       letterSpacing = spacing, platformStyle = PlatformTextStyle(includeFontPadding = false)))
 }
 
+@Composable internal fun MusicLibraryBar(title:String,onBack:()->Unit,actions:@Composable RowScope.()->Unit={}) {
+  Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).height(56.dp),verticalAlignment=Alignment.CenterVertically) {
+    MusicAction(R.drawable.ms_back,"返回",Modifier.size(48.dp),visual=20.dp,onClick=onBack)
+    MusicLabel(title,Modifier.weight(1f).padding(end=8.dp),size=17,line=24,weight=500)
+    actions()
+  }
+}
+
 @Composable fun MusicPageBack(label:String="返回",onClick:()->Unit) {
   Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp).height(40.dp)){
     MusicAction(R.drawable.ms_back,label,Modifier.height(40.dp),visual=20.dp,onClick=onClick)

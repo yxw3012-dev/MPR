@@ -44,9 +44,7 @@ import androidx.compose.ui.graphics.Color
   val rotation by animateFloatAsState(if(adding)45f else 0f,tween(240),label="import plus to close")
   BackHandler(adding){adding=false}
   Column(Modifier.fillMaxSize()) {
-    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=8.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically) {
-      MusicAction(R.drawable.ms_back,"返回",Modifier.height(40.dp),visual=20.dp,onClick=onBack)
-      Spacer(Modifier.weight(1f))
+    MusicLibraryBar("导入音乐",onBack) {
       Box(Modifier.width(48.dp).height(40.dp).semantics{contentDescription=if(adding)"关闭本地添加" else "本地添加"}.quietClick{adding=!adding},contentAlignment=Alignment.Center) {
         Canvas(Modifier.size(20.dp).graphicsLayer{rotationZ=rotation}) {
           val half=8.dp.toPx();val stroke=1.2.dp.toPx()
@@ -57,7 +55,6 @@ import androidx.compose.ui.graphics.Color
     }
     LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=24.dp)) {
       item {
-        Box(Modifier.offset(x=(-24).dp).fillParentMaxWidth()){MusicPageHeading("IMPORT","BRING YOUR SOUND.",homeEyebrow=true)}
         AnimatedVisibility(adding,enter=fadeIn(tween(180))+expandVertically(tween(220)),exit=fadeOut(tween(140))+shrinkVertically(tween(220))) {
           Column(Modifier.fillMaxWidth().padding(bottom=16.dp)) {
             MusicRule()
@@ -69,8 +66,7 @@ import androidx.compose.ui.graphics.Color
           }
         }
         message?.let{MusicLabel(it,Modifier.padding(vertical=8.dp),size=12,line=20,color=MusicVisual.secondary)}
-        Spacer(Modifier.height(16.dp));MusicEyebrow("02 / RECENT")
-        Spacer(Modifier.height(12.dp));Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically){MusicLabel(if(batch)"已选 ${selected.size} 首" else "最近导入",Modifier.weight(1f),size=18,line=28);BatchAction(batch,visual=20.dp){batch=!batch;selected=emptySet()}}
+        Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically){MusicLabel(if(batch)"已选 ${selected.size} 首" else "最近导入",Modifier.weight(1f),size=18,line=28);BatchAction(batch,visual=20.dp){batch=!batch;selected=emptySet()}}
         Spacer(Modifier.height(2.dp));MusicRule()
       }
       itemsIndexed(transfers.tasks,key={_,task->task.songId}) { index,task ->
