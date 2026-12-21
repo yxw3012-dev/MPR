@@ -24,7 +24,7 @@ internal fun wyPhoneCookies(url: HttpUrl, headers: Headers, now: Long = System.c
   return cookies.entries.joinToString("; ") { (name,value) -> "$name=$value" }
 }
 
-internal class WyPhoneFailure(val hint: String, val offerWebLogin: Boolean = false) : IllegalStateException(hint)
+internal class WyPhoneFailure(val hint: String, val offerWebLogin: Boolean = false, val platformCode: String? = null) : IllegalStateException(hint)
 
 internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
   try {
@@ -40,7 +40,7 @@ internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
     if (code == "8821") {
       throw WyPhoneFailure(
         "网易云可能需要额外安全验证（8821）。请在网易云官网完成登录，再点「完成登录」。",
-        offerWebLogin = true,
+        offerWebLogin = true, platformCode = code,
       )
     }
     val suffix = code?.let { "（平台代码 $it）" }.orEmpty()
@@ -50,8 +50,17 @@ internal suspend fun <T> wyLoginStep(stage: String, block: suspend () -> T): T {
       MusicFailureKind.TIMEOUT -> "网络连接异常，请稍后重试"
       else -> if (stage == "保存登录状态") "请检查设备存储空间" else "请稍后重试或使用网页登录"
     }
-    throw WyPhoneFailure("$stage 失败$suffix，$action")
+    throw WyPhoneFailure("$stage 失败$suffix，$action", platformCode = code)
   }
+}
+
+internal fun verifiedWyProfile(response: JsonObject, expected: String? = null): MusicAccount {
+    val profile = response["profile"] as? JsonObject
+    fun id(obj: JsonObject?, name: String) = (obj?.get(name) as? JsonPrimitive)?.contentOrNull
+    val actual = listOfNotNull(id(response["account"] as? JsonObject, "id"), id(profile, "userId")).distinct().singleOrNull()
+    if (actual == null || !actual.matches(Regex("[1-9][0-9]*")) || expected != null && expected != actual)
+      throw WyPhoneFailure("网易云登录会话未通过账号核验，请使用网页登录")
+    return MusicAccount(actual, id(profile,"nickname").orEmpty().take(128), id(profile,"avatarUrl").orEmpty().take(2048), true)
 }
 
 internal suspend fun completeWyLogin(
@@ -65,13 +74,7 @@ internal suspend fun completeWyLogin(
     throw WyPhoneFailure("网易云未返回有效登录凭据，请使用网页登录完成验证")
   val account = wyLoginStep("核验网易云账号") {
     val response = verify(session)
-    val profile = response["profile"] as? JsonObject
-    fun id(obj: JsonObject?, name: String) = (obj?.get(name) as? JsonPrimitive)?.contentOrNull
-    val actual = listOfNotNull(id(response["account"] as? JsonObject, "id"), id(profile, "userId")).distinct().singleOrNull()
-    val expected = id(result,"uid")
-    if (actual == null || !actual.matches(Regex("[1-9][0-9]*")) || expected != null && expected != actual)
-      throw WyPhoneFailure("网易云登录会话未通过账号核验，请使用网页登录")
-    MusicAccount(actual, id(profile,"nickname").orEmpty().take(128), id(profile,"avatarUrl").orEmpty().take(2048), true)
+    verifiedWyProfile(response, (result["uid"] as? JsonPrimitive)?.contentOrNull)
   }
   wyLoginStep("保存登录状态") { save(session,account) }
 }

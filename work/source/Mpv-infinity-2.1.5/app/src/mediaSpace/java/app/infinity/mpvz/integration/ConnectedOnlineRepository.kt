@@ -219,7 +219,10 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private suspend fun stage(songs:List<OnlineSong>,fetchArtwork:Boolean=true):List<String> {
     if(songs.isEmpty())return emptyList()
     val expected=songs.map{platforms.indexOf(it.platform)}.distinct().associateWith{owner(it)}
-    val prepared=songs.filter(MusicTrackScope::playable).map{song->if(song.cover.isBlank())song.copy(cover=repo.normalize(song.platform,song.raw)?.cover.orEmpty()) else song}
+    val prepared=songs.filter(MusicTrackScope::playable).map{row->
+      val song=AccountSongMetadata.merge(rawSongs[trackId(row)],row)
+      if(song.cover.isBlank())song.copy(cover=repo.normalize(song.platform,song.raw)?.cover.orEmpty()) else song
+    }
     val changedSongs=prepared.filter{rawSongs[trackId(it)]!=it}
     if(changedSongs.isNotEmpty())repo.rememberSongs(changedSongs)
     if(expected.any{(p,value)->owner(p)!=value})return emptyList()
@@ -295,7 +298,13 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
       old!=null&&old.copy(raw=song.raw)==song&&trackId(song) in mutable.value.tracks
     }&&result.collections.all{rawEntities[prefix(platform)+it.kind+":"+it.id]==it}
     if(same){
-      if(result.songs.any{rawSongs[trackId(it)]!=it}){repo.rememberSongs(result.songs);result.songs.forEach{rawSongs[trackId(it)]=it}}
+      val changed=result.songs.map{AccountSongMetadata.merge(rawSongs[trackId(it)],it)}
+        .filter{rawSongs[trackId(it)]!=it}
+      if(changed.isNotEmpty()){
+        repo.rememberSongs(changed)
+        if(capturedOwner!=owner(platform))return
+        changed.forEach{rawSongs[trackId(it)]=it}
+      }
       if(capturedOwner!=owner(platform))return
       mutable.update{it.copy(pages=it.pages+(key to previous!!.copy(loading=false,more=result.more,error=error)))}
       recoverEntityArtwork(expectedEntities)
@@ -348,11 +357,13 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private fun stageSearchRows(songs:List<OnlineSong>,preferKnown:Boolean=false):List<String>{
     val additions=linkedMapOf<String,OnlineTrackData>()
     val ordered=ArrayList<String>(songs.size)
-    for(song in songs){
-      val p=platforms.indexOf(song.platform);if(p<0||!MusicTrackScope.playable(song))continue
-      val id=trackId(song);ordered.add(id)
+    for(row in songs){
+      val p=platforms.indexOf(row.platform);if(p<0||!MusicTrackScope.playable(row))continue
+      val id=trackId(row);ordered.add(id)
       val old=rawSongs[id]
-      if((preferKnown&&old!=null||old==song)&&id in mutable.value.tracks)continue
+      val song=if(preferKnown&&old!=null)AccountSongMetadata.merge(row,old)
+        else AccountSongMetadata.merge(old,row)
+      if(old==song&&id in mutable.value.tracks)continue
       if(old?.cover!=song.cover){artworkJobs.remove(id)?.cancel();artworkFailures.remove(id)}
       rawSongs[id]=song
       additions[id]=OnlineTrackData(id,p,song.title,song.artist,song.duration*1000L,
@@ -543,7 +554,8 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     if(enabled){load(platform,"heartbeat");val ids=state.value.pages[onlinePageKey(platform,"heartbeat")]?.tracks.orEmpty();check(ids.isNotEmpty()){"平台没有返回心动歌单，请检查登录状态"};play(ids.first(),ids)}
     mutable.update{it.copy(heartbeat=if(enabled)it.heartbeat+platform else it.heartbeat-platform)}
   }}
-  override fun play(id:String,queue:List<String>){if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};prepareSearchAction(queue+id);audio.play(id,queue.filter(::visibleSong))}
+  override fun play(id:String,queue:List<String>) = playFrom(id,queue,"ACCOUNT_PAGE")
+  override fun playFrom(id:String,queue:List<String>,entry:String){if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};prepareSearchAction(queue+id);audio.playFrom(id,queue.filter(::visibleSong),entry)}
   override fun favorite(id:String){
     if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return}
     prepareSearchAction(listOf(id));audio.toggleFavorite(id)

@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import app.infinity.mpvz.music.OnlineMusic
+import app.infinity.mpvz.music.WebLoginFailure
+import app.infinity.mpvz.music.webLoginEndpoint
 import kotlinx.coroutines.*
 
 /** Platform authorization window only; the app's account sheet stays the original frontend. */
@@ -122,23 +124,19 @@ class PlatformWebLoginActivity:AppCompatActivity() {
     }
     web=WebView(this);configure(web);frame.addView(web)
     var verifying by mutableStateOf(false)
-    fun complete(){if(verifying)return;verifying=true;lifecycleScope.launch{
+    var loginError by mutableStateOf("")
+    fun complete(){if(verifying)return;verifying=true;loginError="";lifecycleScope.launch{
       try {
-        val endpoint=when(platform){
-          "tx" -> "https://u.y.qq.com/cgi-bin/musicu.fcg"
-          "wy" -> "https://music.163.com/"
-          else -> "https://www.kugou.com/"
-        }
-        val cookie=CookieManager.getInstance().getCookie(endpoint).orEmpty()
-        val names=cookie.split(';').map{it.trim().substringBefore('=')}
-        require(names.size==names.distinct().size){"登录会话冲突，请重新登录"}
+        val cookie=CookieManager.getInstance().getCookie(webLoginEndpoint(platform)).orEmpty()
         OnlineMusic.get(applicationContext).verifyWebLogin(platform,cookie)
         CookieManager.getInstance().flush();setResult(Activity.RESULT_OK);finish()
-      }catch(e:CancellationException){throw e}catch(_:Exception){status.text="请先完成平台网页登录，再点击完成登录"}finally{verifying=false}
+      }catch(e:CancellationException){throw e}catch(e:WebLoginFailure){loginError=e.message.orEmpty()}catch(_:Exception){loginError="无法读取网页登录状态，请重新打开登录页面"}finally{verifying=false}
     }}
     content.addView(ComposeView(this).apply{setContent{
-      Box(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=10.dp),
-        contentAlignment=androidx.compose.ui.Alignment.Center) {
+      Column(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=10.dp),
+        horizontalAlignment=androidx.compose.ui.Alignment.CenterHorizontally) {
+        if(loginError.isNotBlank()) androidx.compose.material3.Text(loginError,Modifier.padding(bottom=8.dp),
+          color=androidx.compose.material3.MaterialTheme.colorScheme.error)
         LoginButton(if(verifying) "正在核验账号…" else "完成登录",
           Modifier.widthIn(max=480.dp).fillMaxWidth(),!verifying,::complete)
       }

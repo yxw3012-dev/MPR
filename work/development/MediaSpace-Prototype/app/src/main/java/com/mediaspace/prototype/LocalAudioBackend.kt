@@ -33,6 +33,7 @@ interface LocalAudioBackend {
   fun createMusicPlaylist(name:String)
   fun importDocuments(uris: List<String>)
   fun play(id: String, queue: List<String>)
+  fun playFrom(id:String,queue:List<String>,entry:String) = play(id,queue)
   fun togglePlayback()
   fun seek(fraction: Float)
   fun step(delta: Int)

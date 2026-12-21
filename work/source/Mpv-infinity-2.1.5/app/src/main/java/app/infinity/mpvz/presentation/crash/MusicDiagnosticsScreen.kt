@@ -289,15 +289,41 @@ private fun Options(value: String, values: Map<String, String>, onSelected: (Str
 @Composable
 private fun ReportTitle(report: MusicDiagnosticReport) {
   val origin = musicPlatforms[report.platform] ?: report.platform
+  val entry = when(report.entry) {
+    "WEB_LOGIN" -> "网页登录"
+    "SMS_LOGIN" -> "短信登录"
+    "ACCOUNT_PAGE" -> "平台页面"
+    "SEARCH" -> "搜索"
+    "FAVORITES" -> "收藏"
+    "HISTORY" -> "最近播放"
+    "PLAYLIST" -> "歌单"
+    "LIBRARY" -> "音乐库"
+    else -> ""
+  }
+  if (report.loginStage.isNotBlank()) {
+    Text("$origin · $entry", style = MaterialTheme.typography.titleMedium)
+    Text(displayTime.format(Instant.ofEpochMilli(report.timeMillis)), style = MaterialTheme.typography.bodySmall)
+    return
+  }
   val search = report.generation == 0L && report.events.firstOrNull()?.stage == MusicPlaybackStage.SEARCH
   Text(listOf(report.title.ifBlank { "未识别歌曲" }, report.artist).filter { it.isNotBlank() }.joinToString(" · "),
     style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-  Text(listOf(displayTime.format(Instant.ofEpochMilli(report.timeMillis)), origin,
+  Text(listOf(displayTime.format(Instant.ofEpochMilli(report.timeMillis)), origin, entry,
     (if (search) "检索 · " else "") + report.result.label).filter { it.isNotBlank() }.joinToString("  "),
     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-private fun MusicDiagnosticReport.summary() = listOfNotNull(
+private fun MusicDiagnosticReport.summary() = if (loginStage.isNotBlank()) {
+  val label = when(loginStage) {
+    "SUBMIT" -> "提交验证码失败"
+    "SESSION" -> "读取登录信息失败"
+    "PROFILE" -> "核验账号失败"
+    "SAVE" -> "保存账号失败"
+    "VERIFIED" -> "已核验并保存账号"
+    else -> "登录状态未知"
+  }
+  label + events.lastOrNull()?.code?.let { " · 平台代码 $it" }.orEmpty()
+} else listOfNotNull(
   selected.takeIf { it.isNotEmpty() }, selectedQuality.takeIf { it.isNotEmpty() },
   startupMs?.let { "启动 $it ms" } ?: "耗时 $elapsedMs ms", "HTTP $httpRequests 次",
   if (recoveries > 0) "恢复 $recoveries 次" else null,
@@ -351,7 +377,15 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         ReportTitle(report)
         Text(report.summary())
-        if (report.schema >= 2) {
+        if (report.catalogId.isNotBlank()) {
+          Text(listOfNotNull("歌曲 ID ${report.catalogId}",
+            report.mediaMid.takeIf { it.isNotEmpty() }?.let { "媒体 ID $it" },
+            report.songType?.let { "歌曲类型 $it" }).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+          report.profileVerified?.let {
+            Text(if (it) "已核验账号资料" else "未确认账号资料",style = MaterialTheme.typography.bodySmall)
+          }
+        }
+        if (report.schema >= 2 && report.loginStage.isBlank()) {
           val stages = mapOf(
             MusicPlaybackStage.SEARCH to "检索", MusicPlaybackStage.MATCH to "匹配",
             MusicPlaybackStage.RESOLVE to "取址", MusicPlaybackStage.HTTP_HEADERS to "响应头",
@@ -378,7 +412,7 @@ private fun ReportDetails(modifier: Modifier, report: MusicDiagnosticReport) {
             if (report.played) "已确认播放" else "未确认播放", style = MaterialTheme.typography.bodySmall)
         }
         SelectionContainer { Text(report.traceId, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium) }
-        Text("复制和导出时隐藏曲名、艺人、搜索词和自由文本，每次重新分配关联编号。", style = MaterialTheme.typography.bodySmall,
+        Text("复制和导出包含 QQ 音乐、网易云歌曲的曲名、艺人、歌曲标识和点播入口。请留意分享范围。", style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
     }

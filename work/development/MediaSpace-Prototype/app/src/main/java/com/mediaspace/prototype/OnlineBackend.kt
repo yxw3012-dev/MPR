@@ -64,6 +64,7 @@ interface OnlineBackend {
   fun clearSearchHistory()
   fun heartbeat(platform:Int,enabled:Boolean)
   fun play(id:String,queue:List<String>)
+  fun playFrom(id:String,queue:List<String>,entry:String) = play(id,queue)
   fun favorite(id:String)
   fun saveEntity(id:String)
   fun createPlaylist(platform:Int,name:String)

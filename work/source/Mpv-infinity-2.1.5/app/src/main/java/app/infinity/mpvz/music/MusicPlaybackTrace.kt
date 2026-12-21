@@ -135,6 +135,12 @@ internal data class MusicDiagnosticReport(
   val routePlans: List<MusicRoutePlanReport> = emptyList(),
   val routePlansOmitted: Int = 0,
   val routesNotStarted: List<MusicRouteDecisionCount> = emptyList(),
+  val entry: String = "",
+  val catalogId: String = "",
+  val mediaMid: String = "",
+  val songType: Int? = null,
+  val profileVerified: Boolean? = null,
+  val loginStage: String = "",
 ) {
   /** Build the compact index on the IO writer. Keep all individual attempts, including races. */
   fun indexed(): MusicDiagnosticReport {
@@ -200,6 +206,12 @@ private class MusicTraceState(val sink: MusicReportSink?, val clock: () -> Long)
   var ticket = 0L
   var revision: Long? = null
   var account: Boolean? = null
+  var entry = ""
+  var catalogId = ""
+  var mediaMid = ""
+  var songType: Int? = null
+  var profileVerified: Boolean? = null
+  var loginStage = ""
   var stable = false
   val operations = AtomicInteger()
   val requests = AtomicInteger()
@@ -331,11 +343,23 @@ class MusicPlaybackTrace private constructor(
     }
   }
 
+  internal fun entry(value: String) = synchronized(state) { state.entry = diagnosticEntry(value) }
+  internal fun profile(verified: Boolean) = synchronized(state) { state.profileVerified = verified }
+  internal fun login(platform: String, stage: String, present: Boolean, verified: Boolean) = synchronized(state) {
+    state.platform = platform
+    state.loginStage = stage
+    state.account = present
+    state.profileVerified = verified
+  }
+
   internal fun identify(song: OnlineSong) = synchronized(state) {
     state.platform = song.platform.takeIf { it in musicPlatforms }.orEmpty()
     state.title = MusicRedaction.clean(song.title, 120)
     state.artist = MusicRedaction.clean(song.artist, 100)
     state.song = MusicRedaction.id(song.key)
+    state.catalogId = diagnosticSongId(song.platform, song.id)
+    state.mediaMid = if (song.platform == "tx") AccountSongMetadata.mediaIds(song.raw).singleOrNull().orEmpty() else ""
+    state.songType = if (song.platform == "tx") AccountSongMetadata.songType(song.raw) else null
     state.seconds = song.duration
   }
 
@@ -475,6 +499,8 @@ class MusicPlaybackTrace private constructor(
       trigger = state.trigger, parent = state.parent, chain = state.chain, intentGeneration = state.intent,
       ticketGeneration = state.ticket, configuration = state.revision, accountPresent = state.account, stable = state.stable,
       traceId = state.id, timeMillis = state.timeMillis, elapsedMs = elapsedMs,
+      entry = state.entry, catalogId = state.catalogId, mediaMid = state.mediaMid, songType = state.songType,
+      profileVerified = state.profileVerified, loginStage = state.loginStage,
       platform = state.platform, title = state.title, artist = state.artist, song = state.song,
       durationSec = state.seconds, queueIndex = state.queueIndex, queueSize = state.queueSize,
       generation = state.generation, result = result, played = state.startup != null,

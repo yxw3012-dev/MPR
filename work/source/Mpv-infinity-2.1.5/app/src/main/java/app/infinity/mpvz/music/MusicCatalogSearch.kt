@@ -65,6 +65,16 @@ internal class MusicCatalogSearch(
     }
   }
 
+  // Examine the original batch before normal search collapses duplicate IDs for display.
+  suspend fun completeQqMedia(song: OnlineSong, playback: Boolean, trace: MusicPlaybackTrace?): OnlineSong {
+    if (song.platform != "tx" || song.title.isBlank() || AccountSongMetadata.mediaIds(song.raw).isNotEmpty()) return song
+    val revision = owner()
+    val query = (song.title + " " + song.artist).trim().take(200)
+    val rows = one("tx", query, 1, playback, revision, trace).songs
+    ensureCurrent(revision)
+    return AccountSongMetadata.completeFromBatch(song, rows)
+  }
+
   suspend fun search(
     query: String, platform: String, page: Int, playback: Boolean, trace: MusicPlaybackTrace?,
     forResolution: Boolean = true, onPartial: ((List<OnlineSong>) -> Unit)? = null,

@@ -121,7 +121,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   }
   fun navigate(target:String){clearSelection();menu=false;page=target;search=false;query="";adding=false}
   fun backFromLibrary(){navigate(if(page=="songlist")"liked"else"home")}
-  if(connected!=null){connected.transfers.pickFiles={importMusic()};connected.transfers.pickFolder={notice="文件夹导入尚未接通，请选择音乐文件"};connected.onSearchChoose={id,queue->online!!.play(id,queue);search=false;query=""};connected.onSearchEntity={entity->if(entity.platform in 0..2){onlineEntry=connected.route(entity).name;navigate("online")}else notice="当前平台未提供歌手或专辑详情接口"}}
+  if(connected!=null){connected.transfers.pickFiles={importMusic()};connected.transfers.pickFolder={notice="文件夹导入尚未接通，请选择音乐文件"};connected.onSearchChoose={id,queue->online!!.playFrom(id,queue,"SEARCH");search=false;query=""};connected.onSearchEntity={entity->if(entity.platform in 0..2){onlineEntry=connected.route(entity).name;navigate("online")}else notice="当前平台未提供歌手或专辑详情接口"}}
   DisposableEffect(online,query,onlineSearch,searchPlatform,search,searchType,connected?.snapshot?.accountRevision){
     val wasOnlineSearch=search&&onlineSearch
     onDispose{if(wasOnlineSearch)online?.cancelSearch()}
@@ -146,6 +146,12 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   }
   MusicPageMotion(MusicScene(page,if(page=="songlist")"liked"else"home"),page!="home"&&!selecting&&!search,{backFromLibrary()}) { shown ->
     val rows=rowsFor(shown.name)
+    val playbackEntry=when(shown.name) {
+      "liked" -> "FAVORITES"
+      "recent" -> "HISTORY"
+      "songlist" -> "PLAYLIST"
+      else -> "LIBRARY"
+    }
     val visibleIds = rows.map { it.id }.toSet()
     if (shown.name == page) SideEffect { selected = selected.intersect(visibleIds) }
     Column(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().imePadding(),horizontalAlignment=Alignment.CenterHorizontally) {
@@ -172,7 +178,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             SearchResultTabs(searchType,labels=listOf("歌曲","歌手","专辑")){searchType=it};MusicRule(Modifier.padding(horizontal=24.dp))
             if(onlineSearch&&connected!=null)SearchResultsBody(query,searchType,true,searchPlatform,Modifier.weight(1f),emptySet(),{},{query=it},emptyList(),{},{_,_->})
             else LocalMusicSearchResults(query,searchType.coerceAtMost(2),state,backend,Modifier.weight(1f)){track,ids->
-              backend.play(track.id,ids);search=false;query=""
+              backend.playFrom(track.id,ids,"SEARCH");search=false;query=""
             }
           }
         } else if(shown.name=="online"&&online!=null) {
@@ -209,7 +215,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             Row(Modifier.fillMaxWidth().padding(horizontal=24.dp).height(48.dp),verticalAlignment=Alignment.CenterVertically) {
               if(editing)MusicLabel("已选 ${selected.size} 首",Modifier.weight(1f),size=14,line=24,weight=500)
               else if(shown.name=="import")MusicLabel("最近导入",Modifier.weight(1f),size=18,line=28)
-              else Row(Modifier.weight(1f).height(48.dp).quietClick{rows.firstOrNull()?.let{backend.play(it.id,rows.map{track->track.id});navigate("home")}},verticalAlignment=Alignment.CenterVertically) {
+              else Row(Modifier.weight(1f).height(48.dp).quietClick{rows.firstOrNull()?.let{backend.playFrom(it.id,rows.map{track->track.id},playbackEntry);navigate("home")}},verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.size(32.dp).background(Color.Black,androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center){MusicAsset(R.drawable.ms_play_all,Modifier.size(18.dp))}
                 Spacer(Modifier.width(16.dp));MusicLabel("全部播放 (${rows.size})",size=14,line=24,weight=500)
               }
@@ -222,7 +228,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
               QuietTextButton(onClick={importMusic()}){MusicLabel("选择音乐文件")}
             }
             RealTrackList(rows,state,editing,selected,{id->selected=if(id in selected)selected-id else selected+id},
-              {track,ids->backend.play(track.id,ids);navigate("home")},backend::toggleFavorite,Modifier.weight(1f),
+              {track,ids->backend.playFrom(track.id,ids,playbackEntry);navigate("home")},backend::toggleFavorite,Modifier.weight(1f),
               removalOwner=if(shown.name=="liked")"liked:$favoriteTab:$query:$sort"else null,
               onStartSelection={id->if(shown.name==page){editing=true;selected=setOf(id)}})
             }

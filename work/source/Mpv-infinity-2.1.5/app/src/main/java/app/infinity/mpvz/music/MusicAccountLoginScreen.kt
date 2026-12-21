@@ -21,7 +21,6 @@ import app.infinity.mpvz.ui.icons.Icon
 import app.infinity.mpvz.ui.icons.Icons
 import app.infinity.mpvz.ui.utils.LocalBackStack
 import app.infinity.mpvz.ui.utils.popSafely
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 
@@ -67,10 +66,9 @@ import kotlinx.serialization.Serializable
       }
     }
     fun finishWebLogin(){vm.perform{
-      val cookie=platformHosts(platform).flatMap{host->CookieManager.getInstance().getCookie("https://$host")?.split(';').orEmpty()}.map{it.trim()}.filter{it.contains('=')}.distinctBy{it.substringBefore('=')}.joinToString("; ")
-      vm.repo.saveAccount(platform,cookie)
-      try{vm.repo.refreshAccount(platform)}catch(e:CancellationException){throw e}catch(e:Exception){if(platform=="kg")throw e}
-      CookieManager.getInstance().flush();"已保存登录信息"
+      val cookie=CookieManager.getInstance().getCookie(webLoginEndpoint(platform)).orEmpty()
+      vm.repo.verifyWebLogin(platform,cookie)
+      CookieManager.getInstance().flush();"已核验并保存登录信息"
     }}
     Scaffold(topBar={TopAppBar(title={Text("${musicPlatforms[platform]} 登录")},navigationIcon={IconButton(onClick={stack.popSafely()}){Icon(Icons.RoundedFilled.ArrowBack,"返回")}},actions={if(!(phoneMode&&platform in listOf("wy","kg")))TextButton(enabled=!busy,onClick=::finishWebLogin){Text("完成登录")}})}){padding->
       Column(Modifier.fillMaxSize().padding(padding)){
@@ -107,6 +105,7 @@ import kotlinx.serialization.Serializable
       Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()){
           Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){TextButton(onClick={child.destroy();popup=null}){Text("关闭登录窗口")};TextButton(enabled=!busy,onClick=::finishWebLogin){Text("完成登录")}}
+          message?.let{Text(it,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error)}
           AndroidView(factory={child},modifier=Modifier.weight(1f).fillMaxWidth())
         }
       }

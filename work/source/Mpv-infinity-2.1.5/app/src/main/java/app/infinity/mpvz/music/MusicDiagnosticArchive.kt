@@ -97,13 +97,31 @@ private fun quality(value: String) =
 
 private fun safePlatform(value: String) = value.takeIf { it == "other" || it in musicPlatforms }.orEmpty()
 /** Reapply export policy to legacy stored snapshots, and derive summaries from sanitized events. */
+internal fun diagnosticEntry(value: String) = value.takeIf {
+  it in setOf("ACCOUNT_PAGE","SEARCH","LIBRARY","HISTORY","FAVORITES","PLAYLIST","WEB_LOGIN","SMS_LOGIN")
+}.orEmpty()
+
+internal fun diagnosticSongId(platform: String, value: String) = value.takeIf {
+  when (platform) {
+    "wy" -> it.matches(Regex("[0-9]{1,24}"))
+    "tx" -> it != "search" && it.matches(Regex("[a-zA-Z0-9]{1,64}"))
+    else -> false
+  }
+}.orEmpty()
+
 internal fun MusicDiagnosticReport.safeForDiagnosticExport(ids: ExportIds = ExportIds()): MusicDiagnosticReport = copy(
   traceId = ids.trace(traceId).orEmpty(),
   parent = parent?.let(ids::trace),
   chain = chain?.let(ids::trace),
   buildSha = buildSha.takeIf { it.matches(Regex("[a-fA-F0-9]{7,40}")) }.orEmpty(),
   platform = safePlatform(platform),
-  title = "", artist = "", song = "", queueIndex = -1,
+  entry = diagnosticEntry(entry),
+  loginStage = loginStage.takeIf { it in setOf("SESSION","PROFILE","SAVE","VERIFIED","SUBMIT") }.orEmpty(),
+  catalogId = diagnosticSongId(platform,catalogId),
+  mediaMid = if (platform == "tx") diagnosticSongId("tx",mediaMid) else "",
+  title = if (diagnosticSongId(platform,catalogId).isNotEmpty()) MusicRedaction.clean(title,120) else "",
+  artist = if (diagnosticSongId(platform,catalogId).isNotEmpty()) MusicRedaction.clean(artist,100) else "",
+  song = "", queueIndex = if (diagnosticSongId(platform,catalogId).isNotEmpty()) queueIndex else -1,
   selected = ids.source(selected),
   selectedPlatform = safePlatform(selectedPlatform),
   selectedQuality = quality(selectedQuality),

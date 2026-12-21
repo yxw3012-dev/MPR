@@ -31,7 +31,7 @@ globalThis.__wyContent=async(kind,page,id)=>{
   const a=__lxAccount();
   if(kind==='daily')return {songs:(await __lxDaily()).list,normalized:true};
   if(kind==='playlist'){const p=await __lxPlaylist(id,page);return {songs:p.list,normalized:true,more:page<p.allPage};}
-  if(kind==='profile')return (await __wyRequest('nuser/account/get')).body.profile||{};
+  if(kind==='profile')return __wyVerifyPhoneSession();
   if(kind==='my'||kind==='sub'){
     const uid=await a.getUid(__accountCookie);
     const all=await a.getUserPlaylists(uid,__accountCookie);
