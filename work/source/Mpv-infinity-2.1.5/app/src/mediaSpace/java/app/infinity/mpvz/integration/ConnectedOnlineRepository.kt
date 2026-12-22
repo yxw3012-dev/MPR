@@ -579,9 +579,52 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   }}
   override fun play(id:String,queue:List<String>) = playFrom(id,queue,"ACCOUNT_PAGE")
   override fun playFrom(id:String,queue:List<String>,entry:String){if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return};prepareSearchAction(queue+id);audio.playFrom(id,queue.filter(::visibleSong),entry)}
+  override suspend fun addFavoritesOrdered(ids:List<String>):BulkFavoriteResult {
+    require(ids.all(::visibleSong)){"账号已变化，请重新打开列表"}
+    prepareSearchAction(ids)
+    return audio.addFavoritesOrdered(ids)
+  }
+
+  /** Resolve metadata for the entire list without publishing intermediate UI pages or downloading artwork. */
+  override suspend fun addAllFavorites(platform:Int,section:String,id:String,sort:Int,excluded:Set<String>):BulkFavoriteResult {
+    require(platform in 0..2 && section in setOf("liked","daily","playlist","artist","album"))
+    val captured=owner(platform);val revision=repo.platformAccountRevision.value
+    fun valid()=captured==owner(platform)&&revision==repo.platformAccountRevision.value
+    val key=onlinePageKey(platform,section,id)
+    if(id in localEntities){
+      require(visible(id)&&valid()){"账号已变化，请重新打开列表"}
+      val members=localMembers[id].orEmpty().filter{it !in excluded}
+      val sorted=when(sort){1->members.sortedBy{mutable.value.tracks[it]?.title.orEmpty()};2->members.sortedBy{mutable.value.tracks[it]?.artist.orEmpty()};else->members}
+      return addFavoritesOrdered(sorted)
+    }
+    val rawId=rawEntities[id]?.id?:id
+    val required=section in setOf("liked","daily")
+    val accountOwner=repo.platformCacheOwner(platforms[platform],required)
+    require(valid()){"账号已变化，请重新打开列表"}
+    pageJobs[key]?.join()
+    require(valid()){"账号已变化，请重新打开列表"}
+    val store=stores.getOrPut(key){repo.platformLists.store(PlatformCacheKey(platforms[platform],accountOwner,section,rawId),{page->repo.platformApi.load(platforms[platform],section,page,rawId)},::safe)}
+    store.restore()
+    if(!store.state.value.complete || store.state.value.error!=null)store.synchronize()
+    require(valid()){"账号已变化，请重新打开列表"}
+    val page=store.state.value
+    check(page.complete&&page.error==null){"未能加载全部歌曲，请重新尝试"}
+    val songs=page.songs.filter{MusicTrackScope.playable(it)&&trackId(it) !in excluded}.distinctBy{it.key}
+    val sorted=when(sort){1->songs.sortedBy{it.title};2->songs.sortedBy{it.artist};else->songs}
+    val ids=stage(sorted,fetchArtwork=false)
+    require(valid()&&ids.size==sorted.size){"账号已变化，请重新打开列表"}
+    return audio.addFavoritesOrdered(ids)
+  }
   override fun favorite(id:String){
     if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return}
     prepareSearchAction(listOf(id));audio.toggleFavorite(id)
+  }
+  override fun removeFavorites(ids:List<String>,onResult:(Boolean)->Unit){
+    val requested=ids.distinct()
+    if(requested.any{!visibleSong(it)||it !in state.value.favorites}){
+      fail(IllegalStateException("账号已变化，请重新打开当前列表"));onResult(false);return
+    }
+    audio.removeExactFavoriteRows(requested,onResult)
   }
   override fun saveEntity(id:String){perform{
     require(visible(id)){"账号已变化，请重新打开列表"}

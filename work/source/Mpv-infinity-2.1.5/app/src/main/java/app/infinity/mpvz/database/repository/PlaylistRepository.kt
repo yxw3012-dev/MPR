@@ -52,10 +52,22 @@ class PlaylistRepository(
     playlistDao.removeMusicFavoriteGroup(paths)
   }
 
+  suspend fun removeMusicFavoriteBatch(paths:List<String>) {
+    val keys=paths.map(::normalizeFavoritePath).distinct()
+    require(keys.isNotEmpty() && keys.all { it.isNotBlank() })
+    playlistDao.removeMusicFavoriteGroup(keys)
+  }
+
   suspend fun changeMusicFavorite(filePath:String,fileName:String,desired:Boolean?=null):Boolean {
     val key=normalizeFavoritePath(filePath)
     require(key.isNotBlank()){"歌曲信息未就绪，请重试"}
     return playlistDao.changeMusicFavorite(key,fileName,desired)
+  }
+
+  suspend fun addMusicFavorites(items:List<Pair<String,String>>,anchors:Map<String,String>,valid:()->Boolean):Int {
+    val normalized=items.map{(key,title)->normalizeFavoritePath(key) to title}
+    require(normalized.all{it.first.isNotBlank()}){"歌曲信息未就绪，请重试"}
+    return playlistDao.addMusicFavorites(normalized,anchors.mapKeys{normalizeFavoritePath(it.key)}.mapValues{normalizeFavoritePath(it.value)},valid)
   }
 
   private val remotePlaylistWriteMutex = Mutex()

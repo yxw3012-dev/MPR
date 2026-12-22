@@ -538,6 +538,55 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       catch(_:Exception){fail("收藏更新失败，请重试")}
     } }
   }
+  override fun removeFavoriteRows(groups:Map<String,List<String>>,onResult:(Boolean)->Unit) {
+    deleteFavoriteBatch(groups,exact=false,onResult=onResult)
+  }
+  /** Platform page removes only selected concrete source IDs, never their cross-platform group. */
+  internal fun removeExactFavoriteRows(ids:List<String>,onResult:(Boolean)->Unit) {
+    deleteFavoriteBatch(ids.distinct().associateWith{listOf(it)},exact=true,onResult=onResult)
+  }
+  private fun deleteFavoriteBatch(groups:Map<String,List<String>>,exact:Boolean,onResult:(Boolean)->Unit) {
+    if(groups.isEmpty()){onResult(true);return}
+    val requested=groups.mapValues { it.value.toList() }
+    val scopes=activeFavoriteScopes.value
+    scope.launch { mutations.withLock {
+      val current=state.value
+      val members=requested.values.flatten().distinct()
+      val tracks=current.tracks.associateBy{it.id}
+      if(scopes!=activeFavoriteScopes.value ||
+        requested.any{(id,group)->id !in current.favorites ||
+          (!exact&&group!=(current.favoriteGroups[id]?:listOf(id)))} ||
+        members.any{it !in current.favorites || !availableToCurrentAccount(it) || it !in tracks}){
+        fail("收藏或账号已变化，请重新选择");onResult(false);return@withLock
+      }
+      try {
+        val paths=members.map{tracks.getValue(it).favoriteKey()}
+        // One transaction and one Room invalidation; the existing observer publishes the result.
+        withContext(Dispatchers.IO){playlists.removeMusicFavoriteBatch(paths)}
+        onResult(true)
+      }catch(e:CancellationException){throw e}
+      catch(_:Exception){fail("收藏更新失败，请重试");onResult(false)}
+    } }
+  }
+  override suspend fun addFavoritesOrdered(ids:List<String>):BulkFavoriteResult=mutations.withLock {
+    val captured=activeFavoriteScopes.value
+    val unique=ids.distinct()
+    fun valid()=activeFavoriteScopes.value==captured && unique.all(::availableToCurrentAccount)
+    check(valid()){"账号已变化，请重新打开列表"}
+    val snapshot=state.value
+    val byId=snapshot.tracks.associateBy{it.id}
+    val tracks=unique.map{requireNotNull(byId[it]){"歌曲信息未就绪，请重试"}}
+    val order=snapshot.favoriteOrder.filter{it in snapshot.favorites}
+    val anchors=withContext(Dispatchers.Default){
+      LocalAudioPolicy.favoriteGroupAnchors(snapshot.tracks,unique,order).mapNotNull{(id,anchor)->
+        val track=byId[id] ?: return@mapNotNull null
+        val linked=byId[anchor] ?: return@mapNotNull null
+        track.favoriteKey() to linked.favoriteKey()
+      }.toMap()
+    }
+    val count=withContext(Dispatchers.IO){playlists.addMusicFavorites(tracks.map{it.favoriteKey() to it.title},anchors,::valid)}
+    BulkFavoriteResult(count,unique.size-count)
+  }
   override fun toggleFavorite(id:String){changeFavorite(id,null,null)}
   override fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit){changeFavorite(id,liked,onResult)}
   private fun changeFavorite(id:String,desired:Boolean?,onResult:((Boolean)->Unit)?){scope.launch{mutations.withLock{

@@ -33,7 +33,9 @@ data class LocalAudioSnapshot(
       }.distinctBy{if(it.id.startsWith("online:"))it.id else it.uri}.toList()
   }
 }
+data class BulkFavoriteResult(val added:Int,val skipped:Int)
 interface LocalAudioBackend {
+  suspend fun addFavoritesOrdered(ids:List<String>):BulkFavoriteResult = error("批量收藏暂不可用")
   suspend fun recoverArtwork(path:String):String?=null
   fun indexLocalAlbums()
   val state: StateFlow<LocalAudioSnapshot>
@@ -48,6 +50,8 @@ interface LocalAudioBackend {
   fun step(delta: Int)
   fun toggleFavorite(id: String)
   fun removeFavoriteRow(id:String) = setFavorite(id,false){}
+  /** Frozen visible groups, validated again by the backend before one transaction. */
+  fun removeFavoriteRows(groups:Map<String,List<String>>,onResult:(Boolean)->Unit = {})
   fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit)
   fun setMode(mode: LocalAudioMode)
   fun moveQueueItem(from: Int, to: Int)

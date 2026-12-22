@@ -39,10 +39,44 @@ interface PlaylistDao {
     WHERE p.isAudio=1 AND p.name='Favorites' COLLATE NOCASE AND i.filePath=:path""")
   suspend fun musicFavoriteEntriesByPath(path:String):List<PlaylistItemEntity>
 
+  @Query("""DELETE FROM PlaylistItemEntity WHERE filePath IN (:paths)
+    AND playlistId IN (SELECT id FROM PlaylistEntity WHERE isAudio=1 AND name='Favorites' COLLATE NOCASE)""")
+  suspend fun deleteMusicFavoritePaths(paths:List<String>)
+
   @Transaction
   suspend fun removeMusicFavoriteGroup(paths:List<String>) {
-    val entries=paths.distinct().flatMap { musicFavoriteEntriesByPath(it) }
-    if(entries.isNotEmpty()) deletePlaylistItems(entries)
+    // Keep below SQLite's bind-variable limit; all chunks commit together.
+    paths.distinct().chunked(400).forEach { deleteMusicFavoritePaths(it) }
+  }
+
+  @Query("""SELECT i.* FROM PlaylistItemEntity i INNER JOIN PlaylistEntity p ON p.id=i.playlistId
+    WHERE p.isAudio=1 AND p.name='Favorites' COLLATE NOCASE ORDER BY i.addedAt DESC,i.id DESC""")
+  suspend fun musicFavoriteEntries():List<PlaylistItemEntity>
+
+  @Query("""SELECT MAX(i.addedAt) FROM PlaylistItemEntity i INNER JOIN PlaylistEntity p ON p.id=i.playlistId
+    WHERE p.isAudio=1 AND p.name='Favorites' COLLATE NOCASE""")
+  suspend fun latestMusicFavoriteTime():Long?
+
+  /** A single transaction for the entire ordered selection, even when SQLite binds are chunked. */
+  @Transaction
+  suspend fun addMusicFavorites(items:List<Pair<String,String>>,anchors:Map<String,String>,valid:()->Boolean):Int {
+    check(valid()){"账号已变化，请重新打开列表"}
+    val existing=musicFavoriteEntries()
+    val byPath=existing.associateBy{it.filePath}
+    val pending=items.distinctBy{it.first}.filter{it.first !in byPath}
+    if(pending.isEmpty())return 0
+    val now=maxOf(System.currentTimeMillis(),(existing.maxOfOrNull{it.addedAt}?:0L)+1)
+    val playlistId=getAllPlaylists().firstOrNull{it.isAudio&&it.name.equals("Favorites",ignoreCase=true)}?.id
+      ?:insertPlaylist(PlaylistEntity(name="Favorites",createdAt=now,updatedAt=now,isAudio=true)).toInt()
+    val firstPosition=(getMaxPosition(playlistId)?:-1)+1
+    val rows=pending.mapIndexed{index,(key,title)->
+      val anchor=anchors[key]?.let(byPath::get)
+      PlaylistItemEntity(playlistId=playlistId,filePath=key,fileName=title,
+        position=firstPosition+index,addedAt=anchor?.addedAt?.let{if(it==Long.MIN_VALUE)it else it-1}?:now+pending.lastIndex-index)
+    }
+    rows.asReversed().chunked(400).forEach{ check(valid()){"账号已变化，请重新打开列表"};insertPlaylistItems(it) }
+    check(valid()){"账号已变化，请重新打开列表"}
+    return pending.size
   }
 
   @Transaction
@@ -54,7 +88,7 @@ interface PlaylistDao {
       return false
     }
     if(existing.isNotEmpty()) return true
-    val now=System.currentTimeMillis()
+    val now=maxOf(System.currentTimeMillis(),(latestMusicFavoriteTime()?:0L)+1)
     val playlistId=getAllPlaylists().firstOrNull{
       it.isAudio&&it.name.equals("Favorites",ignoreCase=true)
     }?.id?:insertPlaylist(PlaylistEntity(name="Favorites",createdAt=now,updatedAt=now,isAudio=true)).toInt()
