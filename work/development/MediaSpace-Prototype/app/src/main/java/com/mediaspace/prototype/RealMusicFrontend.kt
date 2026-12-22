@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 
 /** The original music demo remains available in the P84 target; this host never starts its timers. */
 @Composable fun MediaSpaceConnectedApp(backend: LocalAudioBackend, onSettings: () -> Unit, onFullPlayer: () -> Unit,online:OnlineBackend?=null,onPlaylist:()->Unit=onFullPlayer,gallery:GalleryBackend?=null,reading:ReadingBackend?=null,entranceReady:Boolean=true, onSongInfo:((LocalAudioTrack)->Unit)?=null, songOverlay:@Composable ()->Unit={}) {
@@ -83,6 +84,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
 
 @Composable private fun RealMusicModule(backend:LocalAudioBackend,onSettings:()->Unit,onFullPlayer:()->Unit,online:OnlineBackend?,onPlaylist:()->Unit) {
   val connected=LocalConnectedOnline.current
+  val scope=rememberCoroutineScope()
   val state by backend.state.collectAsStateWithLifecycle()
   val tracksById=remember(state.tracks){state.tracks.associateBy{it.id}}
   val musicPlaylists by backend.musicPlaylists.collectAsStateWithLifecycle()
@@ -261,7 +263,11 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
           {current?.let{backend.toggleFavorite(it.id)}},backend::togglePlayback,onPlaylist,current!=null,onOpenCover=onFullPlayer)}) { ready,position ->
           BatchBottomBar(ready,activeSelection.size,if(importMode)importBatch.visible.isNotEmpty()&&importBatch.selected.value.containsAll(importBatch.visible) else visibleIds.isNotEmpty()&&selected.containsAll(visibleIds),{
             when(shown.name){"liked"->removeRows(selected);"import"->if(importMode)connected!!.transfers.removeRecords(importBatch.selected.value) else backend.removeImportRecords(selected);"recent"->backend.removeHistory(selected)};selected=emptySet();importBatch.selected.value=emptySet()
-          },{val liked=activeSelection.all{it in state.favorites};if(shown.name=="liked"&&liked)removeRows(activeSelection) else activeSelection.filter{(it in state.favorites)==liked}.forEach(backend::toggleFavorite)},
+          },{val liked=activeSelection.all{it in state.favorites};if(shown.name=="liked"&&liked)removeRows(activeSelection) else if(liked)activeSelection.forEach(backend::toggleFavorite) else scope.launch {
+            val ordered=if(importMode)importBatch.visible.mapNotNull(connected!!::songId).filter{it in activeSelection}
+              else rows.map{it.id}.filter{it in activeSelection}
+            try{val result=backend.addFavoritesOrdered(ordered);notice="已收藏 ${result.added} 首，跳过 ${result.skipped} 首"}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){notice="收藏失败，请重试"}
+          }},
             {if(importMode)importBatch.selected.value=if(importBatch.selected.value.containsAll(importBatch.visible))emptySet() else importBatch.visible.toSet() else selected=if(selected.containsAll(visibleIds))emptySet() else visibleIds},
             ::clearSelection,favoriteAction=true,allFavorite=activeSelection.isNotEmpty()&&activeSelection.all{it in state.favorites},visibilityOverride=position,
             deleteLabel=if(shown.name=="liked")"取消收藏" else "移除记录",showDeleteAction=shown.name!="songlist")
