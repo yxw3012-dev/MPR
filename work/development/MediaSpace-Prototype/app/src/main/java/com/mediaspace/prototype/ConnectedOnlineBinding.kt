@@ -136,8 +136,9 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
   val shownPage=route?.name?:page
   LaunchedEffect(initialRoute){if(initialRoute!=null){page=initialRoute;stack=listOf("online");stackEntities=listOf("");OnlineRoute.parse(initialRoute)?.let{platform=it.platform;pageEntity=binding.entity(it)?.id}}}
   val group=binding.groups.get(platform)
+  val favoriteScrolls=key(platform,value.accountRevision){List(4){androidx.compose.foundation.lazy.rememberLazyListState()}}
   fun back(){batch.enabled.value=false;batch.selected.value=emptySet();if(stack.isEmpty())onBack() else{page=stack.last();stack=stack.dropLast(1);pageEntity=stackEntities.lastOrNull()?.takeIf{it.isNotBlank()};stackEntities=stackEntities.dropLast(1)}}
-  fun open(target:OnlineRoute){batch.enabled.value=false;batch.selected.value=emptySet();stack=stack+shownPage;stackEntities=stackEntities+pageEntity.orEmpty();platform=target.platform;page=target.name;pageEntity=binding.entity(target)?.id}
+  fun open(target:OnlineRoute){if(target.key=="liked")binding.groups.get(target.platform).library.tab=0;batch.enabled.value=false;batch.selected.value=emptySet();stack=stack+shownPage;stackEntities=stackEntities+pageEntity.orEmpty();platform=target.platform;page=target.name;pageEntity=binding.entity(target)?.id}
   LaunchedEffect(platform,page,value.accountRevision){
     if(page=="online") {
       launch{backend.load(platform,"daily")}
@@ -164,7 +165,7 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
               if(feature=="我的")open(OnlineRoute(platform,"liked"))
               else onlineFeatures(platform).firstOrNull{it.label==feature}?.let{open(OnlineRoute(platform,it.key))}
             }
-            shownRoute?.key=="liked"->FavoriteLibraryPage(group.songs.value,true,batch,{back()},binding::like,binding::play,::open,scopeKey="platform:$platform:${value.accountRevision}",onlinePlatform=platform,songIds=binding.trackIds(OnlineRoute(platform,"liked")))
+            shownRoute?.key=="liked"->FavoriteLibraryPage(group.songs.value,true,batch,{back()},binding::like,binding::play,::open,scopeKey="platform:$platform:${value.accountRevision}",onlinePlatform=platform,songIds=binding.trackIds(OnlineRoute(platform,"liked")),scrollStates=favoriteScrolls)
             shownRoute!=null->OnlineContent(shownRoute,binding.handle(playback.currentId.orEmpty())?:0,playback.playing,group.songs.value,0f,audio::seek,binding::play,
               audio::togglePlayback,{audio.step(-1)},{audio.step(1)},binding::like,::open,{back()},emptyList(),1,0,batch,false)
           }
