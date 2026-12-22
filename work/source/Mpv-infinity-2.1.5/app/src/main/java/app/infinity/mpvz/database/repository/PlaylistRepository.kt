@@ -64,6 +64,12 @@ class PlaylistRepository(
     return playlistDao.changeMusicFavorite(key,fileName,desired)
   }
 
+  suspend fun addMusicFavorites(items:List<Pair<String,String>>,anchors:Map<String,String>,valid:()->Boolean):Int {
+    val normalized=items.map{(key,title)->normalizeFavoritePath(key) to title}
+    require(normalized.all{it.first.isNotBlank()}){"歌曲信息未就绪，请重试"}
+    return playlistDao.addMusicFavorites(normalized,anchors.mapKeys{normalizeFavoritePath(it.key)}.mapValues{normalizeFavoritePath(it.value)},valid)
+  }
+
   private val remotePlaylistWriteMutex = Mutex()
 
   // Playlist operations

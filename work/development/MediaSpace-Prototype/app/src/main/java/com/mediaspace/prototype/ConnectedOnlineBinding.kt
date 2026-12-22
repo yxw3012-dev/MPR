@@ -46,6 +46,10 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
   fun recommendations(platform:Int)=snapshot.pages[onlinePageKey(platform,"recommend")]?.entities.orEmpty().mapNotNull{snapshot.entities[it]}
   fun play(handle:Int,queue:List<Int>){songId(handle)?.let{backend.play(it,queue.mapNotNull(::songId))}}
   fun like(handle:Int){songId(handle)?.let(backend::favorite)}
+  suspend fun addSelected(handles:List<Int>):BulkFavoriteResult {
+    val ids=handles.map{requireNotNull(songId(it)){"歌曲信息未就绪，请重试"}}
+    return backend.addFavoritesOrdered(ids)
+  }
   private fun register(track:LocalAudioTrack):Int {
     val presentation=Song(track.title,track.artist,musicTime(track.durationMs/1000),R.drawable.ms_cover_empty,track.artworkPath,track.id)
     val index=songs.getOrPut(track.id){demo.size.also{demo.add(presentation);identities[it]=track.id}}
@@ -125,12 +129,14 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
   val playback by audio.state.collectAsStateWithLifecycle()
   val binding=LocalConnectedOnline.current?:remember(backend){ConnectedOnlineBinding.get(backend)}
   val scope=rememberCoroutineScope()
+  val bindingContext=androidx.compose.ui.platform.LocalContext.current
   var platform by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
   var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(initialRoute?:"online")}
   var stack by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(emptyList<String>())}
   var pageEntity by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<String?>(null)}
   var stackEntities by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(emptyList<String>())}
   var showSources by remember{mutableStateOf(false)}
+  var addingFavoriteBatch by remember{mutableStateOf(false)}
   val batch=remember{BatchSession()}
   var batchRemovingIds by remember{mutableStateOf(emptySet<Int>())}
   var batchDeletePending by remember{mutableStateOf(false)}
@@ -138,6 +144,7 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
   val shownPage=route?.name?:page
   LaunchedEffect(initialRoute){if(initialRoute!=null){page=initialRoute;stack=listOf("online");stackEntities=listOf("");OnlineRoute.parse(initialRoute)?.let{platform=it.platform;pageEntity=binding.entity(it)?.id}}}
   val group=binding.groups.get(platform)
+  val favoriteScrolls=key(platform,value.accountRevision){List(4){androidx.compose.foundation.lazy.rememberLazyListState()}}
   fun removeVisibleFavorites(handles:Set<Int>){
     if(batchDeletePending)return
     val targets=handles.filter{it in group.songs.value}.toSet()
@@ -156,7 +163,7 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
     }
   }
   fun back(){batch.enabled.value=false;batch.selected.value=emptySet();if(stack.isEmpty())onBack() else{page=stack.last();stack=stack.dropLast(1);pageEntity=stackEntities.lastOrNull()?.takeIf{it.isNotBlank()};stackEntities=stackEntities.dropLast(1)}}
-  fun open(target:OnlineRoute){batch.enabled.value=false;batch.selected.value=emptySet();stack=stack+shownPage;stackEntities=stackEntities+pageEntity.orEmpty();platform=target.platform;page=target.name;pageEntity=binding.entity(target)?.id}
+  fun open(target:OnlineRoute){if(target.key=="liked")binding.groups.get(target.platform).library.tab=0;batch.enabled.value=false;batch.selected.value=emptySet();stack=stack+shownPage;stackEntities=stackEntities+pageEntity.orEmpty();platform=target.platform;page=target.name;pageEntity=binding.entity(target)?.id}
   LaunchedEffect(platform,page,value.accountRevision){
     if(page=="online") {
       launch{backend.load(platform,"daily")}
@@ -183,7 +190,7 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
               if(feature=="我的")open(OnlineRoute(platform,"liked"))
               else onlineFeatures(platform).firstOrNull{it.label==feature}?.let{open(OnlineRoute(platform,it.key))}
             }
-            shownRoute?.key=="liked"->FavoriteLibraryPage(group.songs.value,true,batch,{back()},binding::like,binding::play,::open,scopeKey="platform:$platform:${value.accountRevision}",onlinePlatform=platform,songIds=binding.trackIds(OnlineRoute(platform,"liked")),batchRemovalIds=batchRemovingIds,onBatchConsumed={batchRemovingIds=batchRemovingIds-it})
+            shownRoute?.key=="liked"->FavoriteLibraryPage(group.songs.value,true,batch,{back()},binding::like,binding::play,::open,scopeKey="platform:$platform:${value.accountRevision}",onlinePlatform=platform,songIds=binding.trackIds(OnlineRoute(platform,"liked")),scrollStates=favoriteScrolls,batchRemovalIds=batchRemovingIds,onBatchConsumed={batchRemovingIds=batchRemovingIds-it})
             shownRoute!=null->OnlineContent(shownRoute,binding.handle(playback.currentId.orEmpty())?:0,playback.playing,group.songs.value,0f,audio::seek,binding::play,
               audio::togglePlayback,{audio.step(-1)},{audio.step(1)},binding::like,::open,{back()},emptyList(),1,0,batch,false)
           }
@@ -199,7 +206,20 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
         },{backend.download(batch.selected.value.mapNotNull(binding::songId));batch.selected.value=emptySet();batch.enabled.value=false;onImport()},
           {batch.selected.value=if(batch.selected.value.containsAll(batch.visible))emptySet() else batch.visible.toSet()},
           {batch.enabled.value=false;batch.selected.value=emptySet()},extraFavorite=true,extraFavoriteChecked=batch.selected.value.isNotEmpty()&&batch.selected.value.all{it in group.songs.value},
-          onExtraFavorite={batch.selected.value.forEach(binding::like)},visibilityOverride=position,
+          onExtraFavorite={
+            val ordered=batch.visible.filter{it in batch.selected.value}
+            if(ordered.isNotEmpty()&&!addingFavoriteBatch){addingFavoriteBatch=true;scope.launch {
+              try {
+                if(ordered.all{it in group.songs.value})removeVisibleFavorites(ordered.toSet())
+                else {
+                  val result=binding.addSelected(ordered)
+                  android.widget.Toast.makeText(bindingContext,"已收藏 ${result.added} 首，跳过 ${result.skipped} 首",android.widget.Toast.LENGTH_SHORT).show()
+                }
+              }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){
+                android.widget.Toast.makeText(bindingContext,"收藏失败，请重试",android.widget.Toast.LENGTH_SHORT).show()
+              }finally{addingFavoriteBatch=false}
+            }}
+          },visibilityOverride=position,
           deleteLabel=if(route?.key=="liked")"取消收藏" else "隐藏所选推荐",
           showDeleteAction=route?.key=="liked"||route?.key=="daily")
       }

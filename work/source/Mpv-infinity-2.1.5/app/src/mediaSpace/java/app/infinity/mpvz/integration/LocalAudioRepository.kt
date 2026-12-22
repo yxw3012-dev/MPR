@@ -568,6 +568,24 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       catch(_:Exception){fail("收藏更新失败，请重试");onResult(false)}
     } }
   }
+  override suspend fun addFavoritesOrdered(ids:List<String>):BulkFavoriteResult=mutations.withLock {
+    val captured=activeFavoriteScopes.value
+    val unique=ids.distinct()
+    fun valid()=activeFavoriteScopes.value==captured && unique.all(::availableToCurrentAccount)
+    check(valid()){"账号已变化，请重新打开列表"}
+    val snapshot=state.value
+    val byId=snapshot.tracks.associateBy{it.id}
+    val tracks=unique.map{requireNotNull(byId[it]){"歌曲信息未就绪，请重试"}}
+    val order=snapshot.favoriteOrder.filter{it in snapshot.favorites}
+    val groups=withContext(Dispatchers.Default){LocalAudioPolicy.favoriteRows(snapshot.tracks,(tracks.map{it.id}+order).distinct())}
+    val anchors=tracks.mapNotNull{track->
+      val group=groups[track.id].orEmpty().toSet()
+      val oldestKnown=order.firstOrNull{it in group && it!=track.id}?.let(byId::get)
+      oldestKnown?.let{track.favoriteKey() to it.favoriteKey()}
+    }.toMap()
+    val count=withContext(Dispatchers.IO){playlists.addMusicFavorites(tracks.map{it.favoriteKey() to it.title},anchors,::valid)}
+    BulkFavoriteResult(count,unique.size-count)
+  }
   override fun toggleFavorite(id:String){changeFavorite(id,null,null)}
   override fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit){changeFavorite(id,liked,onResult)}
   private fun changeFavorite(id:String,desired:Boolean?,onResult:((Boolean)->Unit)?){scope.launch{mutations.withLock{

@@ -67,6 +67,8 @@ interface OnlineBackend {
   fun playFrom(id:String,queue:List<String>,entry:String) = play(id,queue)
   fun favorite(id:String)
   fun removeFavorites(ids:List<String>,onResult:(Boolean)->Unit)
+  suspend fun addFavoritesOrdered(ids:List<String>):BulkFavoriteResult = error("批量收藏暂不可用")
+  suspend fun addAllFavorites(platform:Int,section:String,id:String,sort:Int,excluded:Set<String>):BulkFavoriteResult = error("批量收藏暂不可用")
   fun saveEntity(id:String)
   fun createPlaylist(platform:Int,name:String)
   fun addToPlaylist(entity:String,tracks:List<String>)
