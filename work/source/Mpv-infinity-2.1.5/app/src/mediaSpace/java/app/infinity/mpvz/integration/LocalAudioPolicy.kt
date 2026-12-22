@@ -1,6 +1,9 @@
 package app.infinity.mpvz.integration
 
 import com.mediaspace.prototype.LocalAudioTrack
+import app.infinity.mpvz.music.MusicFavoriteGroups
+import app.infinity.mpvz.music.MusicTrackScope
+import app.infinity.mpvz.music.OnlineSong
 import java.security.MessageDigest
 
 internal object LocalAudioPolicy {
@@ -26,6 +29,18 @@ internal object LocalAudioPolicy {
     val aliases=tracks.filter{!it.id.startsWith("online:")||scopes.any(it.id::startsWith)}
       .groupBy{favoriteKey(it.id,it.uri)}
     return keys.flatMap{aliases[it].orEmpty().map{track->track.id}}.distinct()
+  }
+
+  /** The order has already been filtered by the active ownership scopes. */
+  fun favoriteRows(tracks:List<LocalAudioTrack>,order:List<String>):Map<String,List<String>> {
+    val byId=tracks.associateBy { it.id }
+    return MusicFavoriteGroups.displayRows(order.mapNotNull { id ->
+      if (!MusicTrackScope.songId(id)) return@mapNotNull null
+      val track=byId[id] ?: return@mapNotNull null
+      val parts=id.split(':',limit=5)
+      id to OnlineSong(parts[1],parts[4],track.title,track.artist,track.album.orEmpty(),
+        duration=(track.durationMs/1000).toInt())
+    })
   }
 
   fun publicMusicUri(path:String):String? {

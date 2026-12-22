@@ -9,6 +9,24 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 
+/** Use the winning provider, never the platform of the item originally tapped. */
+internal fun playbackPlatformName(resolved: ResolvedMusic?): String? {
+  if (resolved == null) return null
+  val code = when {
+    resolved.source.startsWith("account.") -> resolved.source.removePrefix("account.")
+    resolved.source == "bilibili" -> return null // Already named in the heading.
+    else -> resolved.song.platform
+  }
+  return when (code) {
+    "tx" -> "QQ 音乐"
+    "wy" -> "网易云音乐"
+    "kg" -> "酷狗音乐"
+    "kw" -> "酷我音乐"
+    "mg" -> "咪咕音乐"
+    else -> null
+  }
+}
+
 internal data class MusicPlayingSource(
   val trace: MusicPlaybackTrace,
   val resolved: ResolvedMusic? = null,

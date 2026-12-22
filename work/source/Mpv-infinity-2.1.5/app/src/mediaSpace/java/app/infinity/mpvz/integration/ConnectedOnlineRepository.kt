@@ -164,7 +164,6 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
       val activeScopes=platforms.indices.map(::prefix).toSet()
       if(contextChanged){
         repo.favoriteGroups=MusicFavoriteGroups.EMPTY
-        audio.updateFavoriteGroups(emptyMap())
       }
       audio.activeFavoriteScopes.value=activeScopes
       mutable.update{s->s.copy(pages=if(contextChanged)emptyMap()else s.pages,tracks=s.tracks.filterKeys(::visible),entities=(s.entities+localEntities+remoteEntities).filterKeys(::visible),savedEntities=savedEntities.filter(::visible).toSet(),searchHistory=searchHistory[historyKey()].orEmpty(),heartbeat=if(contextChanged)emptySet()else s.heartbeat,accountRevision=revision,activeTrackScopes=activeScopes,
@@ -208,7 +207,6 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         }
         if(revision!=repo.platformAccountRevision.value || platforms.indices.any{prefixes[platforms[it]]!=prefix(it)})return@collectLatest
         repo.favoriteGroups=groups
-        audio.updateFavoriteGroups(groups.rows)
         favoritePaths=keys
         mutable.update{s->s.copy(favorites=s.tracks.keys.filter{it in keys}.toSet())}
         // A favorite made in the native music screen can predate this screen's catalog.
@@ -256,7 +254,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
       rawSongs[id]=song
       OnlineTrackData(id,platforms.indexOf(song.platform),song.title,song.artist,song.duration*1000L,artwork[id],song.kind)}
     mutable.update{val merged=it.tracks+values.associateBy{track->track.id};it.copy(tracks=merged,favorites=merged.keys.filter{key->key in favoritePaths}.toSet())}
-    audio.stageOnlineTracks(values.map{value->LocalAudioTrack(value.id,rawSongs.getValue(value.id).identity,value.title,value.artist,value.durationMs,value.artwork)})
+    audio.stageOnlineTracks(values.map{value->LocalAudioTrack(value.id,rawSongs.getValue(value.id).identity,value.title,value.artist,value.durationMs,value.artwork,album=rawSongs.getValue(value.id).album.takeIf{it.isNotBlank()})})
     values.forEach{value->val raw=rawSongs.getValue(value.id);if(fetchArtwork&&raw.cover.isNotBlank()&&value.artwork==null&&artworkJobs[value.id]?.isActive!=true&&artworkFailures[value.id]?.let{android.os.SystemClock.elapsedRealtime()-it<60_000}!=true){
       artworkJobs[value.id]=scope.launch{
         try{val path=MusicArtworkStore.resolve(app,raw.cover)?.absolutePath
