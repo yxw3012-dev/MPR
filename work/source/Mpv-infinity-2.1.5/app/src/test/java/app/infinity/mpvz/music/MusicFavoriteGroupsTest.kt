@@ -114,6 +114,39 @@ class MusicFavoriteGroupsTest {
     assertNull(playbackPlatformName(resolved.copy(source="bilibili")))
   }
 
+  @Test fun pairedTitleJoinsOriginalAndTranslationInAnyOrder() {
+    val a=tx.copy(title="12월의 기적（十二月的奇迹）",artist="EXO",duration=275)
+    val b=wy.copy(title="12월의 기적",artist="EXO",duration=274)
+    val c=kg.copy(title="十二月的奇迹",artist="exo",duration=276)
+    assertEquals(mapOf("wy" to b,"kg" to c),build(c,a,b).linked(a,5))
+    assertTrue(build(b,c).rows.isEmpty())
+    val snapshot=restored(listOf(row("kg","a",c.title,c.artist,276),
+      row("wy","1",b.title,b.artist,274),row("tx","c",a.title,a.artist,275)))
+    assertEquals(1,snapshot.favoriteTracks().size)
+    assertEquals(3,snapshot.favorites.size)
+  }
+
+  @Test fun doNotGuessBetweenVersionsOrUnrelatedRecordings() {
+    val song=tx.copy(title="삐딱하게 (Crooked)",artist="G-DRAGON")
+    val english=wy.copy(title="Crooked",artist="G-DRAGON")
+    assertEquals(2,build(song,english).rows.size)
+    for (other in listOf(english.copy(artist="另一位"),english.copy(album="English Version"),
+        english.copy(duration=0),english.copy(duration=280),english.copy(title="Crooked (Live)"))) {
+      assertTrue(MusicFavoriteGroups.displayRows(listOf("a" to song,"b" to other)).isEmpty())
+    }
+    assertTrue(build(song,english,kg.copy(artist="G-DRAGON",title="다른 노래 (Crooked)")).rows.isEmpty())
+    for (suffix in listOf("English Version","Live","Remix","feat. A","Korean Ver.","中文版")) {
+      assertTrue(build(tx.copy(title="晴天 ($suffix)"),wy).rows.isEmpty())
+    }
+  }
+
+  @Test fun refuseToMixExplicitLanguageEditions() {
+    val a=tx.copy(title="Miracles in December (十二月的奇迹)",album="Korean Ver.")
+    val b=wy.copy(title="十二月的奇迹",album="Chinese Ver.")
+    assertTrue(build(a,b).rows.isEmpty())
+    assertTrue(build(a,b.copy(title=a.title)).rows.isEmpty())
+  }
+
   private fun routes(options:MusicOptions=MusicOptions(),playback:Boolean=true,
       accounts:Set<String> = setOf("tx","wy"),exclude:Set<String> = emptySet()) =
     MusicSourcePlan(MusicResolutionHealth(),MusicUpstreams()).routes(kg,
