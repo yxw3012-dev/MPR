@@ -538,6 +538,28 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       catch(_:Exception){fail("收藏更新失败，请重试")}
     } }
   }
+  override fun removeFavoriteRows(groups:Map<String,List<String>>) {
+    if(groups.isEmpty())return
+    val requested=groups.mapValues { it.value.toList() }
+    val scopes=activeFavoriteScopes.value
+    scope.launch { mutations.withLock {
+      val current=state.value
+      val members=requested.values.flatten().distinct()
+      val tracks=current.tracks.associateBy{it.id}
+      if(scopes!=activeFavoriteScopes.value ||
+        requested.any{(id,group)->id !in current.favorites ||
+          group!=(current.favoriteGroups[id]?:listOf(id))} ||
+        members.any{it !in current.favorites || !availableToCurrentAccount(it) || it !in tracks}){
+        fail("收藏或账号已变化，请重新选择");return@withLock
+      }
+      try {
+        val paths=members.map{tracks.getValue(it).favoriteKey()}
+        // One transaction and one Room invalidation; the existing observer publishes the result.
+        withContext(Dispatchers.IO){playlists.removeMusicFavoriteBatch(paths)}
+      }catch(e:CancellationException){throw e}
+      catch(_:Exception){fail("收藏更新失败，请重试")}
+    } }
+  }
   override fun toggleFavorite(id:String){changeFavorite(id,null,null)}
   override fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit){changeFavorite(id,liked,onResult)}
   private fun changeFavorite(id:String,desired:Boolean?,onResult:((Boolean)->Unit)?){scope.launch{mutations.withLock{
