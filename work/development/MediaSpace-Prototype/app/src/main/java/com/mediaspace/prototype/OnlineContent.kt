@@ -63,7 +63,7 @@ import kotlinx.coroutines.launch
   }
   Column(Modifier.fillMaxSize()) {
     MusicLibraryBar(pageLabel,{if(batch){batch=false;selected=emptySet()}else onBack()}) {
-      if(route.kind!="radio")MusicAction(R.drawable.ms_add,if(route.key in listOf("playlist","userlist"))"向当前歌单添加歌曲" else "选择歌曲加入歌单",Modifier.height(40.dp),visual=18.dp,enabled=(!batch||selected.isNotEmpty())&&(route.key!="artist"||artistTab==0)){if(batch){playlistIds=selected;batchAction="add"}else{playlistIds=emptySet();pickingSongs=true}}
+      if(route.kind!="radio"&&(route.key !in listOf("daily","artist","playlist","userlist","album")||(batch&&selected.isNotEmpty())))MusicAction(R.drawable.ms_add,if(route.key in listOf("playlist","userlist"))"向当前歌单添加歌曲" else "选择歌曲加入歌单",Modifier.height(40.dp),visual=18.dp,enabled=(!batch||selected.isNotEmpty())&&(route.key!="artist"||artistTab==0)){if(batch){playlistIds=selected;batchAction="add"}else{playlistIds=emptySet();pickingSongs=true}}
       library.idFor(route)?.let{id->FavoriteButton(id in library.saved,"collection:$id",Modifier.height(40.dp)){library.toggle(id)}}
     }
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
