@@ -11,6 +11,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -138,7 +139,9 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   var removeGroups by remember { mutableStateOf<Map<String,List<String>>>(emptyMap()) }
   fun removeRows(ids:Collection<String>){
     val choices=ids.filter{it in state.favorites}.associateWith{state.favoriteGroups[it]?:listOf(it)}
-    if(choices.values.any{it.size>1}) removeGroups=choices else choices.keys.forEach(backend::removeFavoriteRow)
+    if(choices.values.any{it.size>1}) removeGroups=choices
+    else if(editing) backend.removeFavoriteRows(choices)
+    else choices.keys.forEach(backend::removeFavoriteRow)
   }
   if(removeGroups.isNotEmpty()) AlertDialog(
     onDismissRequest={removeGroups=emptyMap()},
@@ -147,7 +150,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
     dismissButton={TextButton(onClick={removeGroups=emptyMap()}){Text("取消")}},
     confirmButton={TextButton(onClick={
       if(removeGroups.all{(id,group)->id in state.favorites && (state.favoriteGroups[id]?:listOf(id))==group})
-        removeGroups.keys.forEach(backend::removeFavoriteRow)
+        backend.removeFavoriteRows(removeGroups)
       else notice="收藏已发生变化，请重新选择"
       removeGroups=emptyMap()
     }){Text("取消收藏")}}
@@ -395,10 +398,13 @@ private data class LocalMusicSearchGroup(
   val activeIds=tracks.map{it.id}
   val retained=remember(removalOwner){mutableMapOf<String,LocalAudioTrack>()}
   retained.putAll(tracks.associateBy{it.id})
-  val presentation=rememberFavoriteRows(activeIds,removalOwner?:"tracks",retainRemovals=removalOwner!=null&&!editing)
+  val listState=rememberLazyListState()
+  val presentation=if(editing&&removalOwner!=null) rememberBatchFavoriteRows(activeIds,removalOwner){
+    listState.layoutInfo.visibleItemsInfo.mapNotNull{it.key as? String}.toSet()
+  }else rememberFavoriteRows(activeIds,removalOwner?:"tracks",retainRemovals=removalOwner!=null&&!editing)
   val displayed=presentation.ids.mapNotNull(retained::get)
   SideEffect{retained.keys.retainAll(presentation.ids.toSet())}
-  LazyColumn(modifier.fillMaxWidth().then(if(displayed.isNotEmpty())Modifier.musicListEntrance()else Modifier),contentPadding=PaddingValues(horizontal=24.dp,vertical=8.dp)) {
+  LazyColumn(modifier.fillMaxWidth().then(if(displayed.isNotEmpty())Modifier.musicListEntrance()else Modifier),state=listState,contentPadding=PaddingValues(horizontal=24.dp,vertical=8.dp)) {
     itemsIndexed(displayed,key={_,track->track.id}){index,track->
       FavoriteCollapsingRow(track.id in presentation.collapsing,showDivider=false){
       Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
