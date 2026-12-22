@@ -42,6 +42,10 @@ internal class DeferredOnlineBackend(private val scope:CoroutineScope):OnlineBac
   override fun play(id:String,queue:List<String>)=enqueue{it.play(id,queue)}
   override fun playFrom(id:String,queue:List<String>,entry:String)=enqueue{it.playFrom(id,queue,entry)}
   override fun favorite(id:String)=enqueue{it.favorite(id)}
+  override fun removeFavorites(ids:List<String>,onResult:(Boolean)->Unit){scope.launch{
+    try{backend.await().removeFavorites(ids,onResult)}catch(e:CancellationException){throw e}
+    catch(_:Exception){mutable.update{it.copy(error="在线操作暂未完成，请重试")};onResult(false)}
+  }}
   override fun saveEntity(id:String)=enqueue{it.saveEntity(id)}
   override fun createPlaylist(platform:Int,name:String)=enqueue{it.createPlaylist(platform,name)}
   override fun addToPlaylist(entity:String,tracks:List<String>)=enqueue{it.addToPlaylist(entity,tracks)}
