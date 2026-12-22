@@ -101,7 +101,7 @@ internal data class FavoriteRowsPresentation<T>(val ids:List<T>,val collapsing:S
 }
 
 /** A batch only animates previously displayed rows that intersect the actual viewport. */
-internal fun <T> batchFavoriteRemovalRows(previous:List<T>,active:List<T>,visible:Set<T>):List<T>{
+fun <T> batchFavoriteRemovalRows(previous:List<T>,active:List<T>,visible:Set<T>):List<T>{
   val remaining=active.toHashSet()
   return previous.filter{it !in remaining && it in visible}.distinct()
 }
