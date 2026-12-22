@@ -132,10 +132,29 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
   var stackEntities by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(emptyList<String>())}
   var showSources by remember{mutableStateOf(false)}
   val batch=remember{BatchSession()}
+  var batchRemovingIds by remember{mutableStateOf(emptySet<Int>())}
+  var batchDeletePending by remember{mutableStateOf(false)}
   val route=pageEntity?.let{value.entities[it]}?.let(binding::route)?:OnlineRoute.parse(page)
   val shownPage=route?.name?:page
   LaunchedEffect(initialRoute){if(initialRoute!=null){page=initialRoute;stack=listOf("online");stackEntities=listOf("");OnlineRoute.parse(initialRoute)?.let{platform=it.platform;pageEntity=binding.entity(it)?.id}}}
   val group=binding.groups.get(platform)
+  fun removeVisibleFavorites(handles:Set<Int>){
+    if(batchDeletePending)return
+    val targets=handles.filter{it in group.songs.value}.toSet()
+    val ids=targets.mapNotNull(binding::songId)
+    if(ids.isEmpty()||ids.size!=targets.size)return
+    val platformAtRequest=platform
+    batchDeletePending=true;batchRemovingIds=batchRemovingIds+targets
+    backend.removeFavorites(ids){ok->
+      batchDeletePending=false
+      if(ok){
+        batch.selected.value=batch.selected.value-targets
+        // Platform membership is distinct from MPR favorites: retained platform rows stay visible.
+        val platformRows=binding.trackIds(OnlineRoute(platformAtRequest,"liked")).toSet()
+        batchRemovingIds=batchRemovingIds-(targets intersect platformRows)
+      } else batchRemovingIds=batchRemovingIds-targets
+    }
+  }
   fun back(){batch.enabled.value=false;batch.selected.value=emptySet();if(stack.isEmpty())onBack() else{page=stack.last();stack=stack.dropLast(1);pageEntity=stackEntities.lastOrNull()?.takeIf{it.isNotBlank()};stackEntities=stackEntities.dropLast(1)}}
   fun open(target:OnlineRoute){batch.enabled.value=false;batch.selected.value=emptySet();stack=stack+shownPage;stackEntities=stackEntities+pageEntity.orEmpty();platform=target.platform;page=target.name;pageEntity=binding.entity(target)?.id}
   LaunchedEffect(platform,page,value.accountRevision){
@@ -164,7 +183,7 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
               if(feature=="我的")open(OnlineRoute(platform,"liked"))
               else onlineFeatures(platform).firstOrNull{it.label==feature}?.let{open(OnlineRoute(platform,it.key))}
             }
-            shownRoute?.key=="liked"->FavoriteLibraryPage(group.songs.value,true,batch,{back()},binding::like,binding::play,::open,scopeKey="platform:$platform:${value.accountRevision}",onlinePlatform=platform,songIds=binding.trackIds(OnlineRoute(platform,"liked")))
+            shownRoute?.key=="liked"->FavoriteLibraryPage(group.songs.value,true,batch,{back()},binding::like,binding::play,::open,scopeKey="platform:$platform:${value.accountRevision}",onlinePlatform=platform,songIds=binding.trackIds(OnlineRoute(platform,"liked")),batchRemovalIds=batchRemovingIds,onBatchConsumed={batchRemovingIds=batchRemovingIds-it})
             shownRoute!=null->OnlineContent(shownRoute,binding.handle(playback.currentId.orEmpty())?:0,playback.playing,group.songs.value,0f,audio::seek,binding::play,
               audio::togglePlayback,{audio.step(-1)},{audio.step(1)},binding::like,::open,{back()},emptyList(),1,0,batch,false)
           }
@@ -175,9 +194,8 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
         playback.playing,track?.id in playback.favorites,onBack,{track?.let{audio.toggleFavorite(it.id)}},audio::togglePlayback,onPlaylist,track!=null,onOpenCover=onFullPlayer)}){ready,position->
         BatchBottomBar(ready,batch.selected.value.size,batch.visible.isNotEmpty()&&batch.selected.value.containsAll(batch.visible),{
           val ids=batch.selected.value
-          if(route?.key=="liked")ids.filter{it in group.songs.value}.forEach(binding::like)
-          else group.hidden.value=group.hidden.value+ids
-          batch.selected.value=emptySet()
+          if(route?.key=="liked")removeVisibleFavorites(ids)
+          else {group.hidden.value=group.hidden.value+ids;batch.selected.value=emptySet()}
         },{backend.download(batch.selected.value.mapNotNull(binding::songId));batch.selected.value=emptySet();batch.enabled.value=false;onImport()},
           {batch.selected.value=if(batch.selected.value.containsAll(batch.visible))emptySet() else batch.visible.toSet()},
           {batch.enabled.value=false;batch.selected.value=emptySet()},extraFavorite=true,extraFavoriteChecked=batch.selected.value.isNotEmpty()&&batch.selected.value.all{it in group.songs.value},
