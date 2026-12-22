@@ -51,11 +51,11 @@ class OnlineMusicRepository(val context: Context) {
           if (ticket.source !== source || ticket.failure != null || !ticket.connected) return@ifCurrent
           resolutionState.ifCurrent(source.revision) {
             if (evidence.part != null) {
-              val saved = routeMemory.get(evidence.key)
+              val saved = routeMemory.get(evidence.key).withPeers(evidence.peers.map(routeMemory::get))
               if (saved.bound != evidence.part && saved.preferred != evidence.part && evidence.part !in saved.denied)
                 MusicFeedback.pending.value = MusicQuestion(ticket.id, evidence)
             } else if (evidence.route.platform != "bili") {
-              routeMemory.change(evidence.key) { it.stable(evidence.route) }
+              for (key in evidence.peers + evidence.key) routeMemory.change(key) { it.stable(evidence.route) }
             }
           }
         }
@@ -98,7 +98,8 @@ class OnlineMusicRepository(val context: Context) {
       if (ticket.id != question.ticket || source.memory !== question.evidence || ticket.failure != null) return@ifCurrent
       resolutionState.ifCurrent(source.revision) decision@{
         if (MusicFeedback.pending.value !== question) return@decision
-        routeMemory.change(question.evidence.key) { it.feedback(part, correct) }
+        for (key in question.evidence.peers + question.evidence.key)
+          routeMemory.change(key) { it.feedback(part, correct) }
         if (!correct) source.resolved?.let { resolver.reject(it, quarantine = false) }
         source.trace.record(MusicPlaybackStage.MATCH,
           if (correct) MusicPlaybackOutcome.OK else MusicPlaybackOutcome.REJECTED, detail = "user-feedback")
@@ -200,7 +201,7 @@ class OnlineMusicRepository(val context: Context) {
   fun stagePlaybackSongs(items: List<OnlineSong>) {
     songs.update { existing ->
       val byKey = existing.associateByTo(LinkedHashMap()) { it.key }
-      items.filter(MusicTrackScope::playable).forEach { byKey[it.key] = AccountSongMetadata.merge(byKey[it.key], it) }
+      items.filter(MusicTrackScope::playable).forEach { byKey[it.key] = AccountSongMetadata.merge(byKey[it.key], KugouSongMetadata.restore(it)) }
       val merged = byKey.values.toList()
       if (merged == existing) existing else merged
     }

@@ -82,6 +82,16 @@ internal class MusicPlaybackResolver(
       val linked = if (playback && ticket != null && probe == null && snapshot.options.autoSwitch &&
           snapshot.options.crossPlatform && ticket.run.audition == null)
         repo.favoriteGroups.linked(song, snapshot.accountRevision) else emptyMap()
+      val family = if (playback && ticket != null && probe == null && snapshot.options.crossPlatform &&
+          snapshot.options.autoSwitch && ticket.run.audition == null)
+        repo.favoriteGroups.family(song, snapshot.accountRevision) else emptyList()
+      val metadata = song.copy(
+        duration = song.duration.takeIf { it > 0 } ?: family.firstOrNull { it.duration > 0 }?.duration ?: 0,
+        album = song.album.ifBlank { family.firstOrNull { it.album.isNotBlank() }?.album.orEmpty() })
+      val videoTarget = family.firstOrNull { MusicFavoriteGroups.titles(it.title).size > 1 }
+        ?.let { metadata.copy(title = it.title) } ?: metadata
+      if (family.isNotEmpty()) trace?.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.OK,
+        count = family.size, detail = if (metadata.duration != song.duration) "family-duration" else "family")
       val sessions = if (snapshot.options.playbackFamilies.official && (probe == null || probe == MusicProvider.ACCOUNT))
         (linked.keys + song.platform).filter { it == "wy" || it == "tx" }.associateWith(repo::cookie)
           .filterValues { it.isNotBlank() } else emptyMap()
@@ -104,13 +114,13 @@ internal class MusicPlaybackResolver(
           ?: SongRoutes()
       val history = when {
         probe != null -> SongRoutes(denied = saved.denied)
-        linked.isEmpty() -> saved
+        family.isEmpty() -> saved
         else -> {
           val epoch = snapshot.audioCacheScope?.accountEpoch
-          val others = if (epoch == null) emptyList() else linked.values.map {
+          val others = if (epoch == null) emptyList() else family.filter { it.key != song.key }.map {
             repo.routeMemory.get(MusicPlaybackMemory.key(epoch, it))
           }
-          saved.copy(recent = (saved.recent + others.flatMap { it.recent }).distinct().take(8))
+          saved.withPeers(others)
         }
       }
       if (ticket != null && routes.isEmpty()) ticket.unavailableReason =
@@ -191,7 +201,7 @@ internal class MusicPlaybackResolver(
               }
               MusicProvider.SCRIPT -> {
                 val script = requireNotNull(route.script)
-                val actual = if (route.platform == song.platform) song else linked[route.platform] ?: catalog.match(song, route.platform, playback, child)
+                val actual = if (route.platform == song.platform) song else linked[route.platform] ?: catalog.match(metadata, route.platform, playback, child)
                 val raw = code(script)
                 val link = child.measure(MusicPlaybackStage.SOURCE, MusicLayer.SCRIPT, MusicFailureKind.SCRIPT) {
                   val response = repo.runtime.runInstalledSource(
@@ -204,7 +214,7 @@ internal class MusicPlaybackResolver(
               MusicProvider.BILIBILI -> {
                 val audition = ticket?.run?.audition
                 if (audition != null) video.direct(audition, child, safe)
-                else video.resolve(song, child, health, safe, history)
+                else video.resolve(videoTarget, child, health, safe, history)
               }
             }
           } catch (e: MusicResolutionException) {

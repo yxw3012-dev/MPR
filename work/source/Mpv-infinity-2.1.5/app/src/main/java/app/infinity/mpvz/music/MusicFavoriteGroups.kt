@@ -8,8 +8,15 @@ import java.util.Locale
 internal class MusicFavoriteGroups private constructor(
   private val revision: Long,
   val rows: Map<String, List<String>>,
+  private val metadata: Map<String,List<OnlineSong>>,
   private val members: Map<String, List<OnlineSong>>,
 ) {
+  // Additional metadata never grants access to a platform account.
+  fun family(song: OnlineSong, accountRevision: Long): List<OnlineSong> {
+    if (revision != accountRevision) return emptyList()
+    return metadata[song.key]?.takeIf { song in it }.orEmpty()
+  }
+
   fun linked(song: OnlineSong, accountRevision: Long): Map<String, OnlineSong> {
     if (revision != accountRevision) return emptyMap()
     val group = members[song.key] ?: return emptyMap()
@@ -18,7 +25,7 @@ internal class MusicFavoriteGroups private constructor(
   }
 
   companion object {
-    val EMPTY = MusicFavoriteGroups(-1, emptyMap(), emptyMap())
+    val EMPTY = MusicFavoriteGroups(-1, emptyMap(), emptyMap(), emptyMap())
     private val platforms = setOf("tx", "wy", "kg")
     private val spaces = Regex("""[\s\p{Z}]+""")
     private val invisible = Regex("""[\u200B\u200E\u200F\u2060\uFEFF]""")
@@ -39,10 +46,18 @@ internal class MusicFavoriteGroups private constructor(
       .lowercase(Locale.ROOT).replace(invisible, "").replace(spaces, " ").trim()
       .replace(parenthesis, "$1")
     private data class Recording(val title: String, val artist: String, val editions: Set<String>)
+    fun titles(title: String): List<String> {
+      val name = clean(title)
+      val (a,b) = bilingual.matchEntire(name)?.destructured ?: return listOf(title.trim())
+      if (editions.containsMatchIn(name) || version.containsMatchIn(name) ||
+          script(a) == null || script(b) == null || script(a) == script(b)) return listOf(title.trim())
+      return listOf(a,b)
+    }
+
     private fun recording(song: OnlineSong): Recording? {
       if (song.platform !in platforms || !MusicTrackScope.playable(song)) return null
       val title = clean(song.title)
-      val artist = clean(song.artist).replace(separator, "、")
+      val artist = clean(song.artist).split(separator).filter(String::isNotBlank).sorted().joinToString("、")
       if (title.isEmpty() || artist in setOf("", "未知", "未知歌手", "未知艺术家", "unknown", "unknown artist", "null")) return null
       // Keep all qualifiers in titles. Album names may differ on compilations.
       val album = clean(song.album)
@@ -77,8 +92,10 @@ internal class MusicFavoriteGroups private constructor(
       for ((target,names) in candidates) {
         val present = names.filter { it in exact }
         if (present.size < 2 || present.none { bilingual.matches(it.title) }) continue
-        val times = present.flatMap { exact.getValue(it) }.map { it.second.duration }
-        if (times.min() <= 0 || times.max() - times.min() > 3) continue
+        val timed = present.map { key -> exact.getValue(key).map { it.second.duration }.filter { it > 0 } }
+        if (timed.any { it.isEmpty() }) continue
+        val times = timed.flatten()
+        if (times.max() - times.min() > 3) continue
         for (key in present) merged[key] = target
       }
       return entries.groupBy({ merged[it.first] ?: it.first }, { it.second }).values
@@ -89,6 +106,8 @@ internal class MusicFavoriteGroups private constructor(
     fun displayRows(favorites: List<Pair<String, OnlineSong>>): Map<String,List<String>> {
       return buildMap {
         for (bucket in groups(favorites)) if (bucket.size > 1) {
+          val times = bucket.map { it.second.duration }.filter { it > 0 }
+          if (times.isNotEmpty() && times.max() - times.min() > 8) continue
           val ids = bucket.map { it.first }
           for (id in ids) put(id, ids)
         }
@@ -97,7 +116,16 @@ internal class MusicFavoriteGroups private constructor(
 
     /** Inputs are newest first, already filtered to the active ownership scopes. */
     fun build(revision: Long, favorites: List<Pair<String, OnlineSong>>): MusicFavoriteGroups {
-      val buckets = groups(favorites).map { group -> group.filter { it.second.duration > 0 } }
+      val metadata = mutableMapOf<String,List<OnlineSong>>()
+      val buckets = groups(favorites).map { group ->
+        val timed = group.filter { it.second.duration > 0 }
+        if (group.size in 2..3 && group.distinctBy { it.second.platform }.size == group.size &&
+            timed.isNotEmpty() && timed.maxOf { it.second.duration } - timed.minOf { it.second.duration } <= 3) {
+          val songs = group.map { it.second }
+          for (song in songs) metadata[song.key] = songs
+        }
+        timed
+      }
       val rows = mutableMapOf<String, List<String>>()
       val members = mutableMapOf<String, List<OnlineSong>>()
       for (bucket in buckets) {
@@ -111,7 +139,7 @@ internal class MusicFavoriteGroups private constructor(
           members[song.key] = songs
         }
       }
-      return MusicFavoriteGroups(revision, rows, members)
+      return MusicFavoriteGroups(revision, rows, metadata, members)
     }
   }
 }

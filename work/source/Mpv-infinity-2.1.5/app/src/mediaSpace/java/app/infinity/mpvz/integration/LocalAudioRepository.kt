@@ -93,8 +93,20 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   private fun LocalAudioTrack.favoriteKey()=LocalAudioPolicy.favoriteKey(id,uri)
   private fun LocalAudioTrack.playbackArtworkUri()=artworkPath?.let{Uri.fromFile(File(it)).toString()}
   fun stageOnlineTracks(tracks:List<LocalAudioTrack>){
-    val merged=(state.value.tracks.associateBy{it.id}+tracks.associateBy{it.id}).values.toList()
-    mutableState.update{it.copy(tracks=merged)};save()
+    if(tracks.isEmpty())return
+    mutableState.update { snapshot ->
+      val merged=snapshot.tracks.associateByTo(LinkedHashMap()){it.id}
+      for(track in tracks) {
+        val old=merged[track.id]
+        merged[track.id]=if(old==null||old.uri!=track.uri)track else track.copy(
+          title=track.title.ifBlank { old.title },artist=track.artist.ifBlank { old.artist },
+          album=track.album?.takeIf { it.isNotBlank() } ?: old.album,
+          durationMs=track.durationMs.takeIf { it>0 } ?: old.durationMs,
+          artworkPath=track.artworkPath ?: old.artworkPath)
+      }
+      snapshot.copy(tracks=merged.values.toList())
+    }
+    save()
     PlaybackSession.updateQueueArtwork(tracks.mapNotNull{track->track.playbackArtworkUri()?.let{track.id to it}}.toMap())
   }
   fun registerDownloaded(id:Long,file:File,title:String,artist:String,duration:Long,artwork:String?,album:String?){
@@ -353,7 +365,9 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   override fun play(id:String,queue:List<String>) = playFrom(id,queue,"LIBRARY")
   override fun playFrom(id:String,queue:List<String>,entry:String){
     if(!availableToCurrentAccount(id)){fail("账号已切换，请重新打开当前列表");return}
-    startPlayback(id,queue.filter(::availableToCurrentAccount),0, trigger=MusicTrigger.MANUAL,entry=entry)
+    val allowed=queue.filter(::availableToCurrentAccount)
+    val items=if(entry=="FAVORITES")state.value.favoriteQueue(allowed,id) else allowed
+    startPlayback(id,items,0, trigger=MusicTrigger.MANUAL,entry=entry)
   }
   private class MusicQueueExhausted: IllegalStateException()
   private fun startPlayback(id:String,queue:List<String>,resumePosition:Long,initiallyPaused:Boolean=false,trigger:MusicTrigger=MusicTrigger.RESUME,entry:String=""){

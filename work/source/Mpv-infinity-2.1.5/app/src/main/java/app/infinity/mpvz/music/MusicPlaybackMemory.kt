@@ -31,6 +31,14 @@ internal data class SongRoutes(
     return copy(bound = part, denied = denied - part)
   }
 
+  fun withPeers(peers: List<SongRoutes>): SongRoutes {
+    if (peers.isEmpty()) return this
+    val blocked = (denied + peers.flatMap { it.denied }) - listOfNotNull(bound, preferred).toSet()
+    val shared = peers.mapNotNull { it.preferred }.distinct().singleOrNull()
+    return copy(preferred = preferred ?: shared?.takeUnless { it in blocked }, denied = blocked,
+      recent = (recent + peers.flatMap { it.recent }).distinct().take(8))
+  }
+
   fun resetChoices() = SongRoutes(denied = denied)
 
   fun stable(route: PlayedRoute) = if (route.platform == "bili") this
@@ -81,6 +89,7 @@ internal data class MusicRouteEvidence(
   val part: VideoPart?,
   val title: String,
   val candidate: String,
+  val peers: List<String> = emptyList(),
 )
 
 internal fun pastedBvid(input: String): String? {

@@ -39,7 +39,11 @@ internal object KugouSongMetadata {
     val title = if (split) full.substringAfter(" - ").trim() else full
     val duration = sequenceOf(row.field("_interval"),row.field("interval"),row.field("duration"),
       audio.field("timelength"),audio.field("duration"),row.field("timelength"),row.field("Duration"),
-      base.field("duration"),base.field("timelength")).firstNotNullOfOrNull(::seconds) ?: 0
+      base.field("duration"),base.field("timelength"),row.field("timeLength"),row.field("TimeLength"),
+      row.field("duration_ms","durationMs").toDoubleOrNull()?.div(1000)?.toString().orEmpty(),
+      audio.field("duration_ms","durationMs").toDoubleOrNull()?.div(1000)?.toString().orEmpty(),
+      (row["audioInfo"] as? JsonObject).field("duration","timelength"),
+      (row["info"] as? JsonObject).field("duration","timelength")).firstNotNullOfOrNull(::seconds) ?: 0
     val cover = row.field("cover","cover_url","sizable_cover","img","album_sizable_cover","imgurl","Image")
       .ifBlank { album.field("sizable_cover","cover","cover_url") }.replace("{size}","400")
       .let { if (it.startsWith("//")) "https:$it" else it }
@@ -52,7 +56,9 @@ internal object KugouSongMetadata {
   fun restore(song: OnlineSong): OnlineSong {
     if (song.platform != "kg" || song.kind != "song" ||
         (song.duration > 0 && song.title.isNotBlank() && song.artist.isNotBlank())) return song
-    val found = normalize(song.raw,false)?.takeIf { it.id == song.id } ?: return song
+    val found = normalize(song.raw,false)?.takeIf {
+      it.id == song.id || hash(song.raw).equals(song.id,true)
+    } ?: return song
     return song.copy(title=song.title.ifBlank { found.title },artist=song.artist.ifBlank { found.artist },
       album=song.album.ifBlank { found.album },duration=song.duration.takeIf { it > 0 } ?: found.duration)
   }
