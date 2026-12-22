@@ -100,6 +100,33 @@ internal data class FavoriteRowsPresentation<T>(val ids:List<T>,val collapsing:S
     if(retainRemovals)collapsing-activeIds.toSet() else emptySet())
 }
 
+/** A batch only animates previously displayed rows that intersect the actual viewport. */
+internal fun <T> batchFavoriteRemovalRows(previous:List<T>,active:List<T>,visible:Set<T>):List<T>{
+  val remaining=active.toHashSet()
+  return previous.filter{it !in remaining && it in visible}.distinct()
+}
+
+@Composable internal fun <T> rememberBatchFavoriteRows(
+  activeIds:List<T>,owner:String,visibleIds:()->Set<T>,
+):FavoriteRowsPresentation<T> = key(owner) {
+  var displayed by remember{mutableStateOf(activeIds)}
+  var collapsing by remember{mutableStateOf(emptySet<T>())}
+  val latestVisible by rememberUpdatedState(visibleIds)
+  LaunchedEffect(activeIds) {
+    val removed=batchFavoriteRemovalRows(displayed,activeIds,latestVisible()).toSet()
+    val keep=activeIds.toHashSet()+removed
+    displayed=(displayed.filter{it in keep}+activeIds).distinct()
+    collapsing=removed
+    if(removed.isNotEmpty()){
+      val scale=coroutineContext[MotionDurationScale]?.scaleFactor?.coerceAtLeast(0f)?:1f
+      delay((FavoriteRowCollapseMillis*scale).roundToLong()+32L)
+    }
+    displayed=activeIds
+    collapsing=emptySet()
+  }
+  FavoriteRowsPresentation((displayed+activeIds).distinct(),collapsing)
+}
+
 private data class FavoritePose(val rotation:Float=0f,val compact:Float=0f,val fill:Float=0f)
 private val FavoritePoseConverter=TwoWayConverter<FavoritePose,AnimationVector3D>(
   convertToVector={AnimationVector3D(it.rotation,it.compact,it.fill)},
