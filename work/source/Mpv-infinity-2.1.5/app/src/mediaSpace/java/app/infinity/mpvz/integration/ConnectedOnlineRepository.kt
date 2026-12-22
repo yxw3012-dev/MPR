@@ -583,6 +583,13 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     if(!visibleSong(id)){fail(IllegalStateException("账号已变化，请重新打开当前列表"));return}
     prepareSearchAction(listOf(id));audio.toggleFavorite(id)
   }
+  override fun removeFavorites(ids:List<String>,onResult:(Boolean)->Unit){
+    val requested=ids.distinct()
+    if(requested.any{!visibleSong(it)||it !in state.value.favorites}){
+      fail(IllegalStateException("账号已变化，请重新打开当前列表"));onResult(false);return
+    }
+    audio.removeExactFavoriteRows(requested,onResult)
+  }
   override fun saveEntity(id:String){perform{
     require(visible(id)){"账号已变化，请重新打开列表"}
     require(id !in cloudEntities){"当前平台接口未提供云端取消收藏，未修改平台数据"}
