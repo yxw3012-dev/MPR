@@ -104,6 +104,8 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   var query by rememberSaveable{mutableStateOf("")}
   var notice by remember{mutableStateOf<String?>(null)}
   var selected by remember{mutableStateOf(emptySet<String>())}
+  var batchRemovingIds by remember{mutableStateOf(emptySet<String>())}
+  var batchDeletionPending by remember{mutableStateOf(false)}
   var editing by remember{mutableStateOf(false)}
   var adding by remember{mutableStateOf(false)}
   var favoriteTab by rememberSaveable{mutableIntStateOf(0)}
@@ -137,10 +139,19 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   val selecting = editing || (page == "import" && importBatch.enabled.value)
   BackHandler(search||selecting||menu){when{selecting->clearSelection();search->search=false;else->menu=false}}
   var removeGroups by remember { mutableStateOf<Map<String,List<String>>>(emptyMap()) }
+  var confirmBatch by remember { mutableStateOf(false) }
+  fun submitRemovals(groups:Map<String,List<String>>,batch:Boolean){
+    if(groups.isEmpty()||batchDeletionPending)return
+    if(batch){batchRemovingIds=batchRemovingIds+groups.keys;batchDeletionPending=true}
+    backend.removeFavoriteRows(groups){ok->
+      if(batch){batchDeletionPending=false;if(ok)selected=selected-groups.keys else batchRemovingIds=batchRemovingIds-groups.keys}
+    }
+  }
   fun removeRows(ids:Collection<String>){
     val choices=ids.filter{it in state.favorites}.associateWith{state.favoriteGroups[it]?:listOf(it)}
-    if(choices.values.any{it.size>1}) removeGroups=choices
-    else if(editing) backend.removeFavoriteRows(choices)
+    if(batchDeletionPending)return
+    if(choices.values.any{it.size>1}) {removeGroups=choices;confirmBatch=editing}
+    else if(editing) submitRemovals(choices,true)
     else choices.keys.forEach(backend::removeFavoriteRow)
   }
   if(removeGroups.isNotEmpty()) AlertDialog(
@@ -150,7 +161,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
     dismissButton={TextButton(onClick={removeGroups=emptyMap()}){Text("取消")}},
     confirmButton={TextButton(onClick={
       if(removeGroups.all{(id,group)->id in state.favorites && (state.favoriteGroups[id]?:listOf(id))==group})
-        backend.removeFavoriteRows(removeGroups)
+        submitRemovals(removeGroups,confirmBatch)
       else notice="收藏已发生变化，请重新选择"
       removeGroups=emptyMap()
     }){Text("取消收藏")}}
@@ -251,6 +262,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             RealTrackList(rows,state,editing,selected,{id->selected=if(id in selected)selected-id else selected+id},
               {track,ids->backend.playFrom(track.id,ids,playbackEntry);navigate("home")},{id->if(shown.name=="liked")removeRows(listOf(id)) else backend.toggleFavorite(id)},Modifier.weight(1f),
               removalOwner=if(shown.name=="liked")"liked:$favoriteTab:$query:$sort"else null,
+               batchRemovalIds=if(shown.name=="liked")batchRemovingIds else emptySet(),onBatchConsumed={batchRemovingIds=batchRemovingIds-it},
               onStartSelection={id->if(shown.name==page){editing=true;selected=setOf(id)}})
             }
           }
@@ -263,7 +275,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
         MusicBottomHandoff(if(importMode)importBatch.enabled.value else editing,mini={MusicMiniPlayer(current?.presentation()?:emptySong,state.playing,current?.id in state.favorites,{navigate("home")},
           {current?.let{backend.toggleFavorite(it.id)}},backend::togglePlayback,onPlaylist,current!=null,onOpenCover=onFullPlayer)}) { ready,position ->
           BatchBottomBar(ready,activeSelection.size,if(importMode)importBatch.visible.isNotEmpty()&&importBatch.selected.value.containsAll(importBatch.visible) else visibleIds.isNotEmpty()&&selected.containsAll(visibleIds),{
-            when(shown.name){"liked"->removeRows(selected);"import"->if(importMode)connected!!.transfers.removeRecords(importBatch.selected.value) else backend.removeImportRecords(selected);"recent"->backend.removeHistory(selected)};selected=emptySet();importBatch.selected.value=emptySet()
+            when(shown.name){"liked"->removeRows(selected);"import"->if(importMode)connected!!.transfers.removeRecords(importBatch.selected.value) else backend.removeImportRecords(selected);"recent"->backend.removeHistory(selected)};if(shown.name!="liked")selected=emptySet();importBatch.selected.value=emptySet()
           },{val liked=activeSelection.all{it in state.favorites};if(shown.name=="liked"&&liked)removeRows(activeSelection) else activeSelection.filter{(it in state.favorites)==liked}.forEach(backend::toggleFavorite)},
             {if(importMode)importBatch.selected.value=if(importBatch.selected.value.containsAll(importBatch.visible))emptySet() else importBatch.visible.toSet() else selected=if(selected.containsAll(visibleIds))emptySet() else visibleIds},
             ::clearSelection,favoriteAction=true,allFavorite=activeSelection.isNotEmpty()&&activeSelection.all{it in state.favorites},visibilityOverride=position,
@@ -394,14 +406,14 @@ private data class LocalMusicSearchGroup(
 
 @Composable private fun RealTrackList(tracks:List<LocalAudioTrack>,state:LocalAudioSnapshot,editing:Boolean,selected:Set<String>,
   onSelect:(String)->Unit,onPlay:(LocalAudioTrack,List<String>)->Unit,onLike:(String)->Unit,modifier:Modifier=Modifier,
-  removalOwner:String?=null,onStartSelection:((String)->Unit)?=null) {
+  removalOwner:String?=null,onStartSelection:((String)->Unit)?=null,
+  batchRemovalIds:Set<String> = emptySet(),onBatchConsumed:(Set<String>)->Unit = {}) {
   val activeIds=tracks.map{it.id}
   val retained=remember(removalOwner){mutableMapOf<String,LocalAudioTrack>()}
   retained.putAll(tracks.associateBy{it.id})
   val listState=rememberLazyListState()
-  val presentation=if(editing&&removalOwner!=null) rememberBatchFavoriteRows(activeIds,removalOwner){
-    listState.layoutInfo.visibleItemsInfo.mapNotNull{it.key as? String}.toSet()
-  }else rememberFavoriteRows(activeIds,removalOwner?:"tracks",retainRemovals=removalOwner!=null&&!editing)
+  val presentation=rememberFavoriteRows(activeIds,removalOwner?:"tracks",retainRemovals=removalOwner!=null,
+    batchIds=batchRemovalIds,visibleIds={listState.layoutInfo.visibleItemsInfo.mapNotNull{it.key as? String}.toSet()},onBatchConsumed=onBatchConsumed)
   val displayed=presentation.ids.mapNotNull(retained::get)
   SideEffect{retained.keys.retainAll(presentation.ids.toSet())}
   LazyColumn(modifier.fillMaxWidth().then(if(displayed.isNotEmpty())Modifier.musicListEntrance()else Modifier),state=listState,contentPadding=PaddingValues(horizontal=24.dp,vertical=8.dp)) {
