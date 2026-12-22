@@ -68,20 +68,46 @@ internal data class FavoriteRowsPresentation<T>(val ids:List<T>,val collapsing:S
 /** Retain rows through the heart choreography and then their upward wipe. */
 @Composable internal fun <T> rememberFavoriteRows(
   activeIds:List<T>,owner:String,retainRemovals:Boolean=true,
+  batchIds:Set<T> = emptySet(), visibleIds:()->Set<T> = { emptySet() },
+  onBatchConsumed:(Set<T>)->Unit = {},
 ):FavoriteRowsPresentation<T> = key(owner) {
   var displayed by remember{mutableStateOf(activeIds)}
   var collapsing by remember{mutableStateOf(emptySet<T>())}
   val latest by rememberUpdatedState(activeIds)
   val removals=remember{mutableMapOf<T,Job>()}
+  val batchRetained=remember{mutableSetOf<T>()}
+  val batchJobs=remember{mutableSetOf<Job>()}
+  val requested by rememberUpdatedState(batchIds)
+  val viewport by rememberUpdatedState(visibleIds)
+  val consumed by rememberUpdatedState(onBatchConsumed)
   val scope=rememberCoroutineScope()
   LaunchedEffect(activeIds,retainRemovals) {
     if(!retainRemovals) {
-      removals.values.forEach{it.cancel()};removals.clear();collapsing=emptySet();displayed=activeIds
+      removals.values.forEach{it.cancel()};removals.clear();batchJobs.toList().forEach{it.cancel()};batchJobs.clear();batchRetained.clear();collapsing=emptySet();displayed=activeIds
     } else {
       activeIds.forEach{id->removals.remove(id)?.cancel()}
       collapsing=collapsing-activeIds.toSet()
-      displayed=(displayed+activeIds).distinct()
-      displayed.filter{it !in activeIds&&it !in removals}.forEach { id ->
+      val active=activeIds.toHashSet()
+      val newlyRemoved=displayed.filter{it !in active&&it !in removals&&it !in batchRetained}
+      val batched=newlyRemoved.filter{it in requested}.toSet()
+      val animated=batchFavoriteRemovalRows(displayed,activeIds,viewport()).filter{it in batched}.toSet()
+      displayed=(displayed.filter{it !in batched||it in animated}+activeIds).distinct()
+      if(animated.isNotEmpty()){
+        batchRetained.addAll(animated)
+        collapsing=collapsing+animated
+        val job=scope.launch {
+          val scale=coroutineContext[MotionDurationScale]?.scaleFactor?.coerceAtLeast(0f)?:1f
+          delay((FavoriteRowCollapseMillis*scale).roundToLong()+32L)
+          val stillRemoved=animated-latest.toSet()
+          displayed=displayed.filterNot{it in stillRemoved}
+          collapsing=collapsing-animated
+          batchRetained.removeAll(animated)
+        }
+        batchJobs.add(job)
+        job.invokeOnCompletion{batchJobs.remove(job)}
+      }
+      if(batched.isNotEmpty())consumed(batched)
+      newlyRemoved.filter{it !in batched}.forEach { id ->
         removals[id]=scope.launch {
           val scale=coroutineContext[MotionDurationScale]?.scaleFactor?.coerceAtLeast(0f)?:1f
           delay((FavoriteMotion.cancelDuration*scale).roundToLong()+32L)
@@ -104,27 +130,6 @@ internal data class FavoriteRowsPresentation<T>(val ids:List<T>,val collapsing:S
 fun <T> batchFavoriteRemovalRows(previous:List<T>,active:List<T>,visible:Set<T>):List<T>{
   val remaining=active.toHashSet()
   return previous.filter{it !in remaining && it in visible}.distinct()
-}
-
-@Composable internal fun <T> rememberBatchFavoriteRows(
-  activeIds:List<T>,owner:String,visibleIds:()->Set<T>,
-):FavoriteRowsPresentation<T> = key(owner) {
-  var displayed by remember{mutableStateOf(activeIds)}
-  var collapsing by remember{mutableStateOf(emptySet<T>())}
-  val latestVisible by rememberUpdatedState(visibleIds)
-  LaunchedEffect(activeIds) {
-    val removed=batchFavoriteRemovalRows(displayed,activeIds,latestVisible()).toSet()
-    val keep=activeIds.toHashSet()+removed
-    displayed=(displayed.filter{it in keep}+activeIds).distinct()
-    collapsing=removed
-    if(removed.isNotEmpty()){
-      val scale=coroutineContext[MotionDurationScale]?.scaleFactor?.coerceAtLeast(0f)?:1f
-      delay((FavoriteRowCollapseMillis*scale).roundToLong()+32L)
-    }
-    displayed=activeIds
-    collapsing=emptySet()
-  }
-  FavoriteRowsPresentation((displayed+activeIds).distinct(),collapsing)
 }
 
 private data class FavoritePose(val rotation:Float=0f,val compact:Float=0f,val fill:Float=0f)
