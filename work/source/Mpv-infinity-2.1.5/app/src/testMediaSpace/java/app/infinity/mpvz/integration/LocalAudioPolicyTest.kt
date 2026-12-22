@@ -7,6 +7,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalAudioPolicyTest {
+  @Test fun batchFavoriteRemovalRetainsOnlyViewportRows(){
+    val previous=(1..892).map{it.toString()}
+    val viewport=(401..410).map{it.toString()}.toSet()
+    val active=listOf("405","850")
+    val removed=com.mediaspace.prototype.batchFavoriteRemovalRows(previous,active,viewport)
+    assertEquals((401..410).filter{it!=405}.map{it.toString()},removed)
+    assertTrue(com.mediaspace.prototype.batchFavoriteRemovalRows(previous,emptyList(),emptySet()).isEmpty())
+    assertEquals(viewport.size,com.mediaspace.prototype.batchFavoriteRemovalRows(previous,emptyList(),viewport).size)
+  }
+
   @Test fun removedCurrentDoesNotDonateProgressOrHideItsNamesakeAndDownload() {
     val owner = OnlineScopePolicy.prefix("tx","account")
     val song = LocalAudioTrack(owner+"song:42","lxmusic://tx/42","A","B",240000)
