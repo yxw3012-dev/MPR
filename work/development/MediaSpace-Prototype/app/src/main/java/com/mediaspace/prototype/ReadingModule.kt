@@ -118,7 +118,7 @@ import kotlin.math.roundToInt
             Spacer(Modifier.height(MprDesign.s16))
             Row(horizontalArrangement = Arrangement.spacedBy(MprDesign.s24)) {
               MediaHomeEntry("我的书架", "按分类找书", MprGlyph.BOOK, Modifier.weight(1f)) { open("books") }
-              MediaHomeEntry("阅读进度", "在读与已读完", MprGlyph.HISTORY, Modifier.weight(1f)) { open("progress") }
+              MediaHomeEntry("阅读进度", "在读与已读完", MprGlyph.MUSIC_HISTORY, Modifier.weight(1f)) { open("progress") }
             }
             MediaHomeFullEntry("添加书籍",MprGlyph.PLUS){chooseLocalBooks()}
           }
