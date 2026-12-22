@@ -115,13 +115,7 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
   }
   private fun song(platform:String,row:JsonObject):OnlineSong? {
     if(platform=="wy" || platform=="tx") return AccountSongMetadata.normalize(platform,row,true)
-    val nested=(row["audio_info"] as? JsonObject)?:row
-    val id=nested.text("hash","audio_hash").ifBlank{row.text("hash","song_hash")};if(id.isBlank())return null
-    val full=row.text("name","songname","song_name","filename").ifBlank{(row["base"] as? JsonObject)?.text("songname").orEmpty()}
-    val artist=row.text("author_name","singername","singer","author").ifBlank{full.substringBefore(" - ","")}
-    val title=if(full.contains(" - "))full.substringAfter(" - ")else full
-    val cover=row.text("cover","cover_url","sizable_cover","img").replace("{size}","400")
-    return OnlineSong("kg",id,title,artist,cover=cover,duration=(row["duration"]?.jsonPrimitive?.longOrNull?:0).let{if(it>10000)it/1000 else it}.toInt(),raw=JsonObject(row+mapOf("hash" to JsonPrimitive(id),"songmid" to JsonPrimitive(id))))
+    return KugouSongMetadata.normalize(row,true)
   }
   suspend fun profile(platform:String):MusicAccount=withContext(Dispatchers.IO){
     when(platform){
@@ -252,7 +246,7 @@ class PlatformMusicApi(private val repo:OnlineMusicRepository, private val readC
       // A raw page may contain only the other category. It must not terminate pagination.
       return@withTimeout PlatformPage(items=items,more=rows.size>=30,advanceWithoutItems=items.isEmpty()&&rows.isNotEmpty())
     }
-    val rows=array(result,{it.text("hash","song_hash").isNotBlank()||(it["audio_info"] as? JsonObject)?.text("hash").isNullOrBlank().not()})
+    val rows=array(result,{KugouSongMetadata.hash(it).isNotBlank()})
     val songs=rows.mapNotNull{song("kg",it)}
     PlatformPage(songs=songs,more=section=="playlist"&&songs.size>=30)
   } } catch(e:TimeoutCancellationException) {

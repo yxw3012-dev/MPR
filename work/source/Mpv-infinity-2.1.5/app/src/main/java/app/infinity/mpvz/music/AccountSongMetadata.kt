@@ -50,8 +50,16 @@ internal object AccountSongMetadata {
 
   // Never transfer account-specific fields or playback URLs between snapshots.
   fun merge(previous: OnlineSong?, incoming: OnlineSong): OnlineSong {
-    if (previous == null || incoming.platform !in setOf("tx","wy") || previous.platform != incoming.platform ||
+    if (previous == null || incoming.platform !in setOf("tx","wy","kg") || previous.platform != incoming.platform ||
         incoming.id.isBlank() || previous.id != incoming.id || previous.kind != incoming.kind) return incoming
+    if (incoming.platform == "kg") {
+      val hashes = listOf(previous.raw,incoming.raw).map(KugouSongMetadata::hash)
+        .filter(String::isNotBlank).map { it.lowercase() }.distinct()
+      if (hashes.size > 1) return incoming
+      return incoming.copy(title=incoming.title.ifBlank { previous.title },
+        artist=incoming.artist.ifBlank { previous.artist },album=incoming.album.ifBlank { previous.album },
+        duration=incoming.duration.takeIf { it > 0 } ?: previous.duration)
+    }
     val raw = incoming.raw.toMutableMap()
     if (incoming.platform == "tx") {
       val rows = listOf(previous.raw, incoming.raw)

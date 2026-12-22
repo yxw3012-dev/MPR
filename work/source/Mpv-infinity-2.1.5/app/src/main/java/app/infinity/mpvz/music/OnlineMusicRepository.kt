@@ -135,7 +135,7 @@ class OnlineMusicRepository(val context: Context) {
   val sourceConfiguration:StateFlow<MusicSourceConfigurationState> = mutableConfiguration.asStateFlow()
   val audioCache=MusicAudioCache(File(context.cacheDir,"music_audio")){options.value.audioCacheMb.coerceIn(0,1024)*1024L*1024}
   val songs=MutableStateFlow((read<List<OnlineSong>>("songs_v2") ?: read<List<OnlineSong>>("songs").orEmpty())
-    .filter(MusicTrackScope::playable))
+    .filter(MusicTrackScope::playable).map(KugouSongMetadata::restore))
   val playbackQualities=MutableStateFlow<Map<String,String>>(emptyMap())
   val status=MutableStateFlow("")
   val history=MutableStateFlow(read<List<String>>("searches") ?: emptyList())
@@ -433,6 +433,7 @@ class OnlineMusicRepository(val context: Context) {
   }
 
   fun normalize(platform:String,raw:JsonObject):OnlineSong?{
+    if(platform=="kg") return KugouSongMetadata.normalize(raw,false)
     if(platform=="tx" || platform=="wy") return AccountSongMetadata.normalize(platform,raw,false)
     fun s(vararg keys:String)=keys.firstNotNullOfOrNull{(raw[it] as? JsonPrimitive)?.contentOrNull?.takeIf{v->v.isNotBlank()&&v!="null"}}.orEmpty()
     val id=s("songmid","songId","id","hash","rid","copyrightId");if(id.isBlank())return null

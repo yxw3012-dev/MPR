@@ -14,6 +14,7 @@ internal class MusicPlaybackResolver(
   private val catalog: MusicCatalogSearch,
   private val health: MusicResolutionHealth,
 ) {
+  private val songHistory = SongRouteHistory()
   private val backoff = MusicRouteBackoff()
   private val upstreams = MusicUpstreams()
   private val badLinks = MusicFailedLinks()
@@ -41,6 +42,7 @@ internal class MusicPlaybackResolver(
   }
 
   fun reset() {
+    songHistory.clear()
     health.clear()
     upstreams.clear()
     badLinks.clear()
@@ -127,6 +129,9 @@ internal class MusicPlaybackResolver(
         trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.REFRESH, detail = "link")
       }
       history.prioritize(routes)
+      val trackHistory = playback && ticket != null && probe == null && ticket.run.audition == null
+      if (trackHistory && snapshot.options.autoSwitch && !force && ticket?.manualRetry != true)
+        songHistory.prioritize(song,linked,snapshot.revision,routes)
       if (routes.firstOrNull()?.remembered == true)
         trace?.record(MusicPlaybackStage.ROUTE, MusicPlaybackOutcome.REUSED, detail = "stable-source")
       if (playback && !snapshot.options.autoSwitch && routes.isNotEmpty()) {
@@ -150,52 +155,65 @@ internal class MusicPlaybackResolver(
         },
         resolve = { route, child, offer ->
           current()
+          val historySong = linked[route.platform] ?: song
+          var granted = false
           val safe = MusicOffer { candidate ->
             currentCoroutineContext().ensureActive()
             current()
+            granted = true
+            if (trackHistory) songHistory.granted(historySong,route,snapshot.revision)
             offer.offer(state.stamp(snapshot, candidate))
           }
-          when (route.provider) {
-            MusicProvider.CACHE -> {
-              route.script?.let { code(it) }
-              safe.offer(requireNotNull(route.cached))
-            }
-            MusicProvider.ACCOUNT -> {
-              val target = if (route.platform == song.platform) song else linked.getValue(route.platform)
-              val session = sessions.getValue(route.platform)
-              if (target.platform == "tx") {
-                val actual = catalog.completeQqMedia(target, playback, child)
-                current()
-                if (target.platform == song.platform) child?.identify(actual)
-                repo.platformApi.playback.accountWithSession(actual, snapshot.options, child, session, safe)
-              } else {
-                if (session.isBlank()) throw MusicResolutionException(MusicFailureKind.AUTH, "请登录网易云音乐")
-                val info = buildJsonObject { put("songmid", target.id) }
-                val resolved = wyAccountPlayback(target, snapshot.options, child) { quality ->
+          try {
+            when (route.provider) {
+              MusicProvider.CACHE -> {
+                route.script?.let { code(it) }
+                safe.offer(requireNotNull(route.cached))
+              }
+              MusicProvider.ACCOUNT -> {
+                val target = if (route.platform == song.platform) song else linked.getValue(route.platform)
+                val session = sessions.getValue(route.platform)
+                if (target.platform == "tx") {
+                  val actual = catalog.completeQqMedia(target, playback, child)
                   current()
-                  repo.runtime.run("", "__lxAccountUrl($info,${JsonPrimitive(quality)})", timeout(snapshot.options, playback),
-                    true, session, playback = playback, trace = child).jsonObject
+                  if (target.platform == song.platform) child?.identify(actual)
+                  repo.platformApi.playback.accountWithSession(actual, snapshot.options, child, session, safe)
+                } else {
+                  if (session.isBlank()) throw MusicResolutionException(MusicFailureKind.AUTH, "请登录网易云音乐")
+                  val info = buildJsonObject { put("songmid", target.id) }
+                  val resolved = wyAccountPlayback(target, snapshot.options, child) { quality ->
+                    current()
+                    repo.runtime.run("", "__lxAccountUrl($info,${JsonPrimitive(quality)})", timeout(snapshot.options, playback),
+                      true, session, playback = playback, trace = child).jsonObject
+                  }
+                  safe.offer(resolved)
                 }
-                safe.offer(resolved)
+              }
+              MusicProvider.SCRIPT -> {
+                val script = requireNotNull(route.script)
+                val actual = if (route.platform == song.platform) song else linked[route.platform] ?: catalog.match(song, route.platform, playback, child)
+                val raw = code(script)
+                val link = child.measure(MusicPlaybackStage.SOURCE, MusicLayer.SCRIPT, MusicFailureKind.SCRIPT) {
+                  val response = repo.runtime.runInstalledSource(
+                    script.id, raw, actual, route.quality, musicInstalledSourcePlaybackTimeoutSeconds(snapshot.options, playback), playback, child,
+                  )
+                  scriptResult(script, actual, route.quality, response)
+                }
+                safe.offer(link)
+              }
+              MusicProvider.BILIBILI -> {
+                val audition = ticket?.run?.audition
+                if (audition != null) video.direct(audition, child, safe)
+                else video.resolve(song, child, health, safe, history)
               }
             }
-            MusicProvider.SCRIPT -> {
-              val script = requireNotNull(route.script)
-              val actual = if (route.platform == song.platform) song else linked[route.platform] ?: catalog.match(song, route.platform, playback, child)
-              val raw = code(script)
-              val link = child.measure(MusicPlaybackStage.SOURCE, MusicLayer.SCRIPT, MusicFailureKind.SCRIPT) {
-                val response = repo.runtime.runInstalledSource(
-                  script.id, raw, actual, route.quality, musicInstalledSourcePlaybackTimeoutSeconds(snapshot.options, playback), playback, child,
-                )
-                scriptResult(script, actual, route.quality, response)
-              }
-              safe.offer(link)
+          } catch (e: MusicResolutionException) {
+            if (trackHistory && !granted) {
+              currentCoroutineContext().ensureActive()
+              current()
+              songHistory.failed(historySong,route,snapshot.revision,e)
             }
-            MusicProvider.BILIBILI -> {
-              val audition = ticket?.run?.audition
-              if (audition != null) video.direct(audition, child, safe)
-              else video.resolve(song, child, health, safe, history)
-            }
+            throw e
           }
         },
         open = open, discard = discard,

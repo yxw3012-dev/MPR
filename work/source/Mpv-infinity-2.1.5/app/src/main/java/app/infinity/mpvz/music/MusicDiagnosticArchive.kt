@@ -103,6 +103,7 @@ internal fun diagnosticEntry(value: String) = value.takeIf {
 
 internal fun diagnosticSongId(platform: String, value: String) = value.takeIf {
   when (platform) {
+    "kg" -> it.matches(Regex("(?:[a-fA-F0-9]{32}|[0-9]{1,24})"))
     "wy" -> it.matches(Regex("[0-9]{1,24}"))
     "tx" -> it != "search" && it.matches(Regex("[a-zA-Z0-9]{1,64}"))
     else -> false
