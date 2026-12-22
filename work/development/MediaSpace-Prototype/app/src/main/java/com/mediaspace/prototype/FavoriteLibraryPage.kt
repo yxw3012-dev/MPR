@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.collect
 
 /** A single favorites page: independent membership and saved list positions for all four tabs. */
 @Composable internal fun FavoriteLibraryPage(likes:Set<Int>,animateRemoval:Boolean,batchSession:BatchSession,
-  onBack:()->Unit,onLike:(Int)->Unit,onPlay:(Int,List<Int>)->Unit,onOpen:(OnlineRoute)->Unit,scopeKey:String="liked",onlinePlatform:Int?=null,songIds:List<Int>?=null) {
+  onBack:()->Unit,onLike:(Int)->Unit,onPlay:(Int,List<Int>)->Unit,onOpen:(OnlineRoute)->Unit,scopeKey:String="liked",onlinePlatform:Int?=null,songIds:List<Int>?=null,scrollStates:List<androidx.compose.foundation.lazy.LazyListState>?=null) {
   val library=LocalFavoriteLibrary.current
   val local=LocalTransfers.current
   var batch by batchSession.enabled
@@ -44,7 +44,8 @@ import kotlinx.coroutines.flow.collect
   val tabScope=rememberCoroutineScope()
   var tabJob by remember{mutableStateOf<Job?>(null)}
   val sorts=listOf(sortSongs,sortPlaylists,sortArtists,sortAlbums)
-  val scrolls=listOf(rememberLazyListState(),rememberLazyListState(),rememberLazyListState(),rememberLazyListState())
+  val ownScrolls=listOf(rememberLazyListState(),rememberLazyListState(),rememberLazyListState(),rememberLazyListState())
+  val scrolls=scrollStates?:ownScrolls
   val connected=LocalConnectedOnline.current
   val remotePage=onlinePlatform?.let{connected?.snapshot?.pages?.get(onlinePageKey(it,"liked"))}
   LaunchedEffect(onlinePlatform,library.tab,remotePage,scopeKey){
@@ -55,26 +56,14 @@ import kotlinx.coroutines.flow.collect
   }
   val catalog=if(library.connected)library.localTracks().toSet() else (onlineTrackIds+local.localIds).toSet()
   val labels=listOf("歌曲","歌单","歌手","专辑")
+  fun leaveCategory(){batch=false;selected=emptySet();sorting=false;tabEntry++;library.tab=0}
+  androidx.activity.compose.BackHandler(library.tab!=0&&!batch){leaveCategory()}
   Column(Modifier.fillMaxSize()) {
-    MusicLibraryBar(onlinePlatform?.let{platformNames.getOrNull(it)}?.let{"$it · 我的"}?:"我的收藏",{
-      if(batch){batch=false;selected=emptySet()} else onBack()
+    MusicLibraryBar(if(library.tab==0)onlinePlatform?.let{platformNames.getOrNull(it)}?.let{"$it · 我的"}?:"我的收藏" else labels[library.tab],{
+      if(batch){batch=false;selected=emptySet()} else if(library.tab!=0)leaveCategory() else onBack()
     })
-    SearchResultTabs(library.tab,labels,modifier=Modifier.padding(horizontal=24.dp),equalWidth=true) { tab ->
-      tabJob?.cancel()
-      if(tab!=library.tab){
-        val wasBatch=batch;batch=false;selected=emptySet();sorting=false
-        tabJob=tabScope.launch{
-          if(wasBatch){val scale=coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor?:1f;delay((240*scale).toLong())}
-          tabEntry++;library.tab=tab
-        }
-      }
-    }
-    AnimatedContent(library.tab to tabEntry,modifier=Modifier.weight(1f).fillMaxWidth(),
-      transitionSpec={
-        val direction=if(targetState.first>initialState.first)AnimatedContentTransitionScope.SlideDirection.Left else AnimatedContentTransitionScope.SlideDirection.Right
-        ((slideIntoContainer(direction,tween(200))+fadeIn(tween(160))) togetherWith
-          (slideOutOfContainer(direction,tween(200))+fadeOut(tween(140)))).using(SizeTransform(clip=true){_,_->tween(200)})
-      },label="favorites categories") { shown ->
+    key(library.tab,tabEntry) {
+      val shown=library.tab to tabEntry
       val category=shown.first
       val active=shown.first==library.tab&&shown.second==tabEntry
       val activeIds=if(category==0)(songIds?:likes.sorted()).filter{it in catalog} else (library.saved+library.owned.map{it.id}).distinct().filter{id->library.entities.any{it.id==id&&it.tab==category}}
@@ -89,18 +78,30 @@ import kotlinx.coroutines.flow.collect
       SideEffect{if(active){batchSession.visible=playable;selected=selected.intersect(playable.toSet())}}
       CompositionLocalProvider(LocalMusicEntranceSeen provides remember{mutableSetOf<String>()}) {
         Column(Modifier.fillMaxSize().pointerInput(active){if(!active)awaitPointerEventScope{while(true){awaitPointerEvent(PointerEventPass.Initial).changes.forEach{it.consume()}}}}) {
-          Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal=24.dp),verticalAlignment=Alignment.CenterVertically) {
+          LazyColumn(Modifier.weight(1f).fillMaxWidth().then(if(rows.isNotEmpty())Modifier.musicListEntrance()else Modifier),state=scrolls[category],contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=16.dp)) {
+            item(key="collection-header"){
+              Column {
+                if(category==0&&!batch) {
+                  FavoriteCollectionShortcuts { tab ->
+                    tabJob?.cancel();selected=emptySet();sorting=false;tabEntry++;library.tab=tab
+                  }
+                  MusicRule()
+                }
+          Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
             if(category==0)Row(Modifier.weight(1f).fillMaxHeight().quietClick{if(active&&!batch&&playable.isNotEmpty())onPlay(playable.first(),playable)},verticalAlignment=Alignment.CenterVertically) {
               Box(Modifier.size(32.dp).background(MusicVisual.ink,RoundedCornerShape(16.dp)),contentAlignment=Alignment.Center){MusicAsset(R.drawable.ms_play_all,Modifier.size(18.dp))}
               Spacer(Modifier.width(16.dp));MusicLabel(if(batch)"已选 ${selected.size} 首" else "全部播放 (${activeIds.size})",size=14,line=24,weight=500)
             } else MusicLabel(if(batch)"已选 ${selected.size} 项" else "${activeIds.size} ${when(category){1->"个歌单";2->"位歌手";else->"张专辑"}}",Modifier.weight(1f),size=13,line=20,color=MusicVisual.secondary)
 
             if(category==1&&!batch)MusicAction(R.drawable.ms_add,"新建歌单",Modifier.graphicsLayer{rotationZ=plusRotation},visual=18.dp){if(active){listName="";creating=true}}
+            if(category==0 && onlinePlatform!=null && !batch) BulkFavoriteAction(OnlineRoute(onlinePlatform,"liked"),sorts[category])
             SortAction(sorts[category],sorting&&active,visual=18.dp){if(active)sorting=true}
             BatchAction(batch,visual=18.dp){if(active){batch=!batch;selected=emptySet()}}
           }
-          MusicRule(Modifier.padding(horizontal=24.dp))
-          LazyColumn(Modifier.weight(1f).fillMaxWidth().then(if(rows.isNotEmpty())Modifier.musicListEntrance()else Modifier),state=scrolls[category],contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=16.dp)) {
+          MusicRule()
+              }
+            }
+            if(rows.isEmpty()) item(key="collection-empty"){Box(Modifier.fillMaxWidth().height(96.dp),contentAlignment=Alignment.Center){MusicLabel(if(category==0)"暂无收藏歌曲" else "暂无"+labels[category],color=MusicVisual.secondary)}}
             itemsIndexed(rows,key={_,id->id}) { index,id ->
               val entity=if(category==0)null else library.entities.first{it.id==id}
               val name=entity?.name?:demo[id].name
