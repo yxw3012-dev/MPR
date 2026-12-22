@@ -90,6 +90,7 @@ import kotlinx.coroutines.launch
               Spacer(Modifier.width(16.dp));MusicLabel(if(batch)"已选 "+selected.size+" 首" else "全部播放 ("+playableRows.size+")",size=14,line=24,weight=500)
             }
             if(route.key=="daily"&&hidden.isNotEmpty())MusicAction(R.drawable.ms_account_refresh,"恢复隐藏的推荐",visual=18.dp,enabled=!batch){onlineGroup.hidden.value=emptySet()}
+            if(!batch&&route.key in setOf("daily","artist","playlist","userlist","album"))BulkFavoriteAction(route,sort,hidden)
             SortAction(sort,sorting,visual=18.dp){sorting=true};BatchAction(batch,visual=18.dp){batch=!batch;selected=emptySet()}
           }
           AnimatedContent(targetState=(if(route.key=="artist")artistTab else 0) to artistTabEntry,modifier=Modifier.fillMaxWidth(),
@@ -131,6 +132,7 @@ import kotlinx.coroutines.launch
               Spacer(Modifier.width(16.dp));MusicLabel(if(batch)"已选 ${selected.size} 首" else "全部播放 (${activeIds.size})",size=14,line=24,weight=500)
             }
             if(route.key=="daily"&&hidden.isNotEmpty())MusicAction(R.drawable.ms_account_refresh,"恢复隐藏的推荐",visual=18.dp,enabled=!batch){onlineGroup.hidden.value=emptySet()}
+            if(!batch&&route.key in setOf("daily","artist","playlist","userlist","album"))BulkFavoriteAction(route,sort,hidden)
             SortAction(sort,sorting,visual=18.dp){sorting=true};BatchAction(batch,visual=18.dp){batch=!batch;selected=emptySet()}
           }
           MusicRule()
