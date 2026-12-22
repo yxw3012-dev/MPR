@@ -66,6 +66,7 @@ interface OnlineBackend {
   fun play(id:String,queue:List<String>)
   fun playFrom(id:String,queue:List<String>,entry:String) = play(id,queue)
   fun favorite(id:String)
+  fun removeFavorites(ids:List<String>,onResult:(Boolean)->Unit)
   fun saveEntity(id:String)
   fun createPlaylist(platform:Int,name:String)
   fun addToPlaylist(entity:String,tracks:List<String>)
