@@ -538,8 +538,15 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       catch(_:Exception){fail("收藏更新失败，请重试")}
     } }
   }
-  override fun removeFavoriteRows(groups:Map<String,List<String>>) {
-    if(groups.isEmpty())return
+  override fun removeFavoriteRows(groups:Map<String,List<String>>,onResult:(Boolean)->Unit) {
+    deleteFavoriteBatch(groups,exact=false,onResult=onResult)
+  }
+  /** Platform page removes only selected concrete source IDs, never their cross-platform group. */
+  internal fun removeExactFavoriteRows(ids:List<String>,onResult:(Boolean)->Unit) {
+    deleteFavoriteBatch(ids.distinct().associateWith{listOf(it)},exact=true,onResult=onResult)
+  }
+  private fun deleteFavoriteBatch(groups:Map<String,List<String>>,exact:Boolean,onResult:(Boolean)->Unit) {
+    if(groups.isEmpty()){onResult(true);return}
     val requested=groups.mapValues { it.value.toList() }
     val scopes=activeFavoriteScopes.value
     scope.launch { mutations.withLock {
@@ -548,16 +555,17 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       val tracks=current.tracks.associateBy{it.id}
       if(scopes!=activeFavoriteScopes.value ||
         requested.any{(id,group)->id !in current.favorites ||
-          group!=(current.favoriteGroups[id]?:listOf(id))} ||
+          (!exact&&group!=(current.favoriteGroups[id]?:listOf(id)))} ||
         members.any{it !in current.favorites || !availableToCurrentAccount(it) || it !in tracks}){
-        fail("收藏或账号已变化，请重新选择");return@withLock
+        fail("收藏或账号已变化，请重新选择");onResult(false);return@withLock
       }
       try {
         val paths=members.map{tracks.getValue(it).favoriteKey()}
         // One transaction and one Room invalidation; the existing observer publishes the result.
         withContext(Dispatchers.IO){playlists.removeMusicFavoriteBatch(paths)}
+        onResult(true)
       }catch(e:CancellationException){throw e}
-      catch(_:Exception){fail("收藏更新失败，请重试")}
+      catch(_:Exception){fail("收藏更新失败，请重试");onResult(false)}
     } }
   }
   override fun toggleFavorite(id:String){changeFavorite(id,null,null)}
