@@ -39,10 +39,14 @@ interface PlaylistDao {
     WHERE p.isAudio=1 AND p.name='Favorites' COLLATE NOCASE AND i.filePath=:path""")
   suspend fun musicFavoriteEntriesByPath(path:String):List<PlaylistItemEntity>
 
+  @Query("""DELETE FROM PlaylistItemEntity WHERE filePath IN (:paths)
+    AND playlistId IN (SELECT id FROM PlaylistEntity WHERE isAudio=1 AND name='Favorites' COLLATE NOCASE)""")
+  suspend fun deleteMusicFavoritePaths(paths:List<String>)
+
   @Transaction
   suspend fun removeMusicFavoriteGroup(paths:List<String>) {
-    val entries=paths.distinct().flatMap { musicFavoriteEntriesByPath(it) }
-    if(entries.isNotEmpty()) deletePlaylistItems(entries)
+    // Keep below SQLite's bind-variable limit; all chunks commit together.
+    paths.distinct().chunked(400).forEach { deleteMusicFavoritePaths(it) }
   }
 
   @Transaction
