@@ -364,6 +364,10 @@ class BilibiliMusicApi(
       } catch (e: Exception) {
         if (e is CancellationException) throw e
         health?.record("bili", "bilibili", MusicMetric.SEARCH, false)
+        // A redirect or access decision ends this attempt, including visitor initialization.
+        // Only a transient server failure warrants a second request after an exception.
+        val status = (e as? MusicResolutionException)?.httpStatus
+        if (status == null || status !in 500..599 || musicFailure(e) != MusicFailureKind.SERVER) throw e
         failed(e, MusicPlaybackStage.SEARCH)
         if (index == 0) continue
         break
