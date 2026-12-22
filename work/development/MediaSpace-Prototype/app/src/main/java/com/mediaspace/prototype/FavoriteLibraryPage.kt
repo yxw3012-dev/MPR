@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.collect
 
 /** A single favorites page: independent membership and saved list positions for all four tabs. */
 @Composable internal fun FavoriteLibraryPage(likes:Set<Int>,animateRemoval:Boolean,batchSession:BatchSession,
-  onBack:()->Unit,onLike:(Int)->Unit,onPlay:(Int,List<Int>)->Unit,onOpen:(OnlineRoute)->Unit,scopeKey:String="liked",onlinePlatform:Int?=null,songIds:List<Int>?=null) {
+  onBack:()->Unit,onLike:(Int)->Unit,onPlay:(Int,List<Int>)->Unit,onOpen:(OnlineRoute)->Unit,scopeKey:String="liked",onlinePlatform:Int?=null,songIds:List<Int>?=null,batchRemovalIds:Set<Int> = emptySet(),onBatchConsumed:(Set<Int>)->Unit = {}) {
   val library=LocalFavoriteLibrary.current
   val local=LocalTransfers.current
   var batch by batchSession.enabled
@@ -79,7 +79,8 @@ import kotlinx.coroutines.flow.collect
       val active=shown.first==library.tab&&shown.second==tabEntry
       val activeIds=if(category==0)(songIds?:likes.sorted()).filter{it in catalog} else (library.saved+library.owned.map{it.id}).distinct().filter{id->library.entities.any{it.id==id&&it.tab==category}}
       val pending=batchSession.collapsing[scopeKey]?:emptySet()
-      val presentation=rememberFavoriteRows(activeIds,"liked:$category:${shown.second}",retainRemovals=(category!=0||animateRemoval)&&!batch)
+      val presentation=rememberFavoriteRows(activeIds,"liked:$category:${shown.second}",retainRemovals=(category!=0||animateRemoval),
+        batchIds=if(category==0)batchRemovalIds else emptySet(),visibleIds={scrolls[category].layoutInfo.visibleItemsInfo.mapNotNull{it.key as? Int}.toSet()},onBatchConsumed=onBatchConsumed)
       val rows=when(sorts[category]) {
         1->presentation.ids.sortedBy{id->if(category==0)demo[id].name else library.entities.first{it.id==id}.name}
         2->if(category==0)presentation.ids.sortedBy{demo[it].artist} else presentation.ids.reversed()
