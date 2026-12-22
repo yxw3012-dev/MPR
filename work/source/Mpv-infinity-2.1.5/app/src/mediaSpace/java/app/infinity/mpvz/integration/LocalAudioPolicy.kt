@@ -43,6 +43,19 @@ internal object LocalAudioPolicy {
     })
   }
 
+  /** Every newly linked provider in an existing visible group shares the original group anchor. */
+  fun favoriteGroupAnchors(tracks:List<LocalAudioTrack>,incoming:List<String>,existingOrder:List<String>):Map<String,String> {
+    val groups=favoriteRows(tracks,(incoming+existingOrder).distinct())
+    val pending=incoming.toSet()
+    val rank=existingOrder.withIndex().associate{it.value to it.index}
+    return buildMap {
+      groups.values.forEach { members ->
+        val anchor=members.filter{it in rank}.minByOrNull{rank.getValue(it)} ?: return@forEach
+        members.filter{it in pending && it!=anchor}.forEach{put(it,anchor)}
+      }
+    }
+  }
+
   fun publicMusicUri(path:String):String? {
     if(path.startsWith("/storage/emulated/")||path.startsWith("/sdcard/")||path.startsWith("/storage/")&&
       path.substringAfter("/storage/").substringBefore("/").matches(Regex("[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}"))){

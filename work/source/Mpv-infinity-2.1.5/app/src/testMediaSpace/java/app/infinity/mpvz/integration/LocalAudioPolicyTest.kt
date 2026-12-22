@@ -7,6 +7,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalAudioPolicyTest {
+  @Test fun everyIncomingProviderKeepsAnExistingFavoriteGroupAnchor(){
+    val old=LocalAudioTrack(OnlineScopePolicy.prefix("tx","a")+"song:1","lxmusic://tx/1","Same song","Same artist",220000L)
+    val wy=old.copy(id=OnlineScopePolicy.prefix("wy","b")+"song:2",uri="lxmusic://wy/2")
+    val kg=old.copy(id=OnlineScopePolicy.prefix("kg","c")+"song:3",uri="lxmusic://kg/3")
+    val other=old.copy(id=OnlineScopePolicy.prefix("tx","a")+"song:4",title="Different song")
+    assertEquals(mapOf(wy.id to old.id,kg.id to old.id),
+      LocalAudioPolicy.favoriteGroupAnchors(listOf(old,wy,kg,other),listOf(wy.id,kg.id),listOf(other.id,old.id)))
+  }
+
   @Test fun batchFavoriteRemovalRetainsOnlyViewportRows(){
     val previous=(1..892).map{it.toString()}
     val viewport=(401..410).map{it.toString()}.toSet()

@@ -577,12 +577,13 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     val byId=snapshot.tracks.associateBy{it.id}
     val tracks=unique.map{requireNotNull(byId[it]){"歌曲信息未就绪，请重试"}}
     val order=snapshot.favoriteOrder.filter{it in snapshot.favorites}
-    val groups=withContext(Dispatchers.Default){LocalAudioPolicy.favoriteRows(snapshot.tracks,(tracks.map{it.id}+order).distinct())}
-    val anchors=tracks.mapNotNull{track->
-      val group=groups[track.id].orEmpty().toSet()
-      val oldestKnown=order.firstOrNull{it in group && it!=track.id}?.let(byId::get)
-      oldestKnown?.let{track.favoriteKey() to it.favoriteKey()}
-    }.toMap()
+    val anchors=withContext(Dispatchers.Default){
+      LocalAudioPolicy.favoriteGroupAnchors(snapshot.tracks,unique,order).mapNotNull{(id,anchor)->
+        val track=byId[id] ?: return@mapNotNull null
+        val linked=byId[anchor] ?: return@mapNotNull null
+        track.favoriteKey() to linked.favoriteKey()
+      }.toMap()
+    }
     val count=withContext(Dispatchers.IO){playlists.addMusicFavorites(tracks.map{it.favoriteKey() to it.title},anchors,::valid)}
     BulkFavoriteResult(count,unique.size-count)
   }

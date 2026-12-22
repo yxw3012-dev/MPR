@@ -72,7 +72,7 @@ interface PlaylistDao {
     val rows=pending.mapIndexed{index,(key,title)->
       val anchor=anchors[key]?.let(byPath::get)
       PlaylistItemEntity(playlistId=playlistId,filePath=key,fileName=title,
-        position=firstPosition+index,addedAt=anchor?.addedAt?:now+pending.lastIndex-index)
+        position=firstPosition+index,addedAt=anchor?.addedAt?.let{if(it==Long.MIN_VALUE)it else it-1}?:now+pending.lastIndex-index)
     }
     rows.asReversed().chunked(400).forEach{ check(valid()){"账号已变化，请重新打开列表"};insertPlaylistItems(it) }
     check(valid()){"账号已变化，请重新打开列表"}
