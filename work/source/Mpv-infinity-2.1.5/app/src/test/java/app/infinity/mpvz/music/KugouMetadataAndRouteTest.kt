@@ -23,6 +23,14 @@ class KugouMetadataAndRouteTest {
     assertEquals(0,KugouSongMetadata.restore(song.copy(id="other",duration=0)).duration)
   }
 
+  @Test fun legacyHashWithIndependentIdAndDurationUnits() {
+    val raw=row("""{"hash":"$hash","id":"backend-3","duration_ms":9800}""")
+    val basic=OnlineSong("kg",hash,"Song","Artist",raw=raw)
+    assertEquals(9,KugouSongMetadata.restore(basic).duration)
+    assertEquals(0,KugouSongMetadata.restore(basic.copy(id="other")).duration)
+    assertEquals(193,KugouSongMetadata.restore(basic.copy(raw=row("""{"hash":"$hash","TimeLength":"03:13"}"""))).duration)
+  }
+
   @Test fun sdkKeepsAudioIdAndHash() {
     val song=requireNotNull(KugouSongMetadata.normalize(row("""{"songmid":123,"hash":"$hash","interval":"03:35","singer":"乙","name":"原名 - Live"}"""),false))
     assertEquals("123",song.id)

@@ -114,6 +114,12 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   var favoriteTab by rememberSaveable{mutableIntStateOf(0)}
   var favoriteEntityKey by rememberSaveable{mutableStateOf<String?>(null)}
   val favoriteSongScroll=rememberLazyListState()
+  var favoriteQuery by rememberSaveable { mutableStateOf("") }
+  val filteredScroll=rememberLazyListState()
+  LaunchedEffect(favoriteQuery){if(favoriteQuery.isNotBlank())filteredScroll.scrollToItem(0)}
+  val favoriteResults=remember(state.tracks,state.favorites,state.favoriteGroups,state.favoriteOrder,favoriteQuery,page) {
+    if(page=="liked") state.filteredFavorites(favoriteQuery) else emptyList()
+  }
   val favoriteArtistScroll=rememberLazyListState()
   val favoriteAlbumScroll=rememberLazyListState()
   val favoritePlaylistScroll=rememberLazyListState()
@@ -131,11 +137,12 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
     importBatch.enabled.value = false
     importBatch.selected.value = emptySet()
   }
-  fun navigate(target:String){clearSelection();menu=false;page=target;search=false;query="";adding=false}
+  fun navigate(target:String){clearSelection();menu=false;page=target;search=false;query="";adding=false;if(target!="liked")favoriteQuery=""}
   fun backFromLibrary(){
     when {
       page=="liked"&&favoriteEntityKey!=null -> favoriteEntityKey=null
       page=="liked"&&favoriteTab!=0 -> favoriteTab=0
+      page=="liked"&&favoriteQuery.isNotEmpty() -> favoriteQuery=""
       page=="songlist" -> navigate("liked")
       else -> navigate("home")
     }
@@ -184,7 +191,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   )
   fun rowsFor(route:String):List<LocalAudioTrack> {
     if(route=="liked"&&favoriteTab!=0)return emptyList()
-    val tracks=if(route=="liked")state.favoriteTracks() else {
+    val tracks=if(route=="liked")favoriteResults else {
       val ids=when(route){"recent"->state.history;"songlist"->musicPlaylists.firstOrNull{it.id==selectedPlaylist}?.trackIds.orEmpty();else->state.imports}
       ids.filter{!it.startsWith("online:")||connected?.snapshot?.tracks?.containsKey(it)==true}.mapNotNull(tracksById::get)
     }
@@ -220,9 +227,11 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             menu,{menu=!menu},{menu=false},{when(it){"设置"->{menu=false;onSettings()};"导入"->navigate("import");else->{menu=false;if(connected!=null)sourceSheet=true else notice="音源将在在线音乐阶段接入"}}}) {
             Row(Modifier.fillMaxWidth().padding(horizontal=24.dp).padding(top=8.dp).height(48.dp),verticalAlignment=Alignment.CenterVertically) {
               SearchScopeSwitch(onlineSearch){onlineSearch=it};Spacer(Modifier.weight(1f))
+              if(searchType!=0)MusicLabel(if(searchType==1)"歌手" else "专辑",size=13,line=18)
+              MusicMoreMenu(listOf("搜索歌曲","搜索歌手","搜索专辑"),searchType){searchType=it}
               if(onlineSearch)Row(Modifier.height(48.dp).quietClick{platformPicker=true},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){MusicLabel(searchPlatform,size=13,line=20,color=MusicVisual.secondary);MusicAsset(R.drawable.ms_down,Modifier.size(16.dp))}
             }
-            SearchResultTabs(searchType,labels=listOf("歌曲","歌手","专辑")){searchType=it};MusicRule(Modifier.padding(horizontal=24.dp))
+            MusicRule(Modifier.padding(horizontal=24.dp))
             if(onlineSearch&&connected!=null)SearchResultsBody(query,searchType,true,searchPlatform,Modifier.weight(1f),emptySet(),{},{query=it},emptyList(),{},{_,_->})
             else LocalMusicSearchResults(query,searchType.coerceAtMost(2),state,backend,Modifier.weight(1f)){track,ids->
               backend.playFrom(track.id,ids,"SEARCH");search=false;query=""
@@ -242,6 +251,12 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
               else -> "导入音乐"
             }
             MusicLibraryBar(pageLabel,{if(editing)clearSelection() else backFromLibrary()}) {
+              if(shown.name=="liked"&&favoriteTab==0&&!editing) {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                  FavoriteSearch(favoriteQuery){favoriteQuery=it}
+                  FavoriteMenu{tab->favoriteTab=tab;favoriteEntityKey=null;clearSelection()}
+                }
+              }
               if(shown.name=="import")MusicAction(R.drawable.ms_add,if(adding)"关闭本地添加" else "本地添加",Modifier.size(48.dp).graphicsLayer{rotationZ=plusRotation},visual=20.dp){adding=!adding}
             }
             if(shown.name=="import") {
@@ -283,11 +298,12 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             }
             RealTrackList(rows,state,editing,selected,{id->selected=if(id in selected)selected-id else selected+id},
               {track,ids->backend.playFrom(track.id,ids,playbackEntry);navigate("home")},{id->if(shown.name=="liked")removeRows(listOf(id)) else backend.toggleFavorite(id)},Modifier.weight(1f),
-              removalOwner=if(shown.name=="liked")"liked:$favoriteTab:$query:$sort"else null,
+              removalOwner=if(shown.name=="liked")"liked:$favoriteTab:$favoriteQuery:$sort"else null,
                batchRemovalIds=if(shown.name=="liked")batchRemovingIds else emptySet(),onBatchConsumed={batchRemovingIds=batchRemovingIds-it},
               onStartSelection={id->if(shown.name==page){editing=true;selected=setOf(id)}},
-              listState=if(favoriteSongs)favoriteSongScroll else null,
-              header=if(favoriteSongs)({Column{if(!editing){FavoriteCollectionShortcuts{tab->favoriteTab=tab;favoriteEntityKey=null;clearSelection()};MusicRule()};controls()}})else null)
+              listState=if(!favoriteSongs)null else if(favoriteQuery.isBlank())favoriteSongScroll else filteredScroll,
+              header=if(favoriteSongs)({Column{controls()
+                if(rows.isEmpty()&&favoriteQuery.isNotBlank())MusicLabel("没有匹配的收藏",Modifier.padding(vertical=24.dp),color=MusicVisual.secondary)}})else null)
             }
           }
           Box(Modifier.align(Alignment.TopEnd).padding(top=48.dp,end=16.dp)){MusicMenu(menu,{menu=false},{when(it){"设置"->{menu=false;onSettings()};"导入"->navigate("import");else->{menu=false;notice="音源将在后续阶段接入"}}})}
@@ -332,13 +348,13 @@ private data class LocalMusicSearchGroup(
   val keyword=query.trim()
   val target=when(type){1->"歌手";2->"专辑";else->"歌曲"}
   if(keyword.isEmpty()){
-    LocalMusicSearchMessage(if(type==0)"输入歌名或歌手名" else "输入${target}名称",modifier)
+    LocalMusicSearchMessage(if(type==0)"输入歌名、歌手或专辑名" else "输入${target}名称",modifier)
     return
   }
   val tracks=remember(state.tracks){state.tracks.filter{it.id.startsWith("local:")}}
   if(type==0){
     val matches=remember(tracks,keyword){
-      tracks.filter{it.title.contains(keyword,true)||it.artist.contains(keyword,true)}
+      tracks.filter{it.title.contains(keyword,true)||it.artist.contains(keyword,true)||it.album.orEmpty().contains(keyword,true)}
     }
     if(matches.isEmpty())LocalMusicSearchMessage("没有匹配的歌曲，试试其他关键词",modifier)
     else RealTrackList(matches,state,false,emptySet(),{},onPlay,backend::toggleFavorite,modifier)

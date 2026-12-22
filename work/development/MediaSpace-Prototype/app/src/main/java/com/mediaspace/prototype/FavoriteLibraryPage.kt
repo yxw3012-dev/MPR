@@ -61,7 +61,11 @@ import kotlinx.coroutines.flow.collect
   Column(Modifier.fillMaxSize()) {
     MusicLibraryBar(if(library.tab==0)onlinePlatform?.let{platformNames.getOrNull(it)}?.let{"$it · 我的"}?:"我的收藏" else labels[library.tab],{
       if(batch){batch=false;selected=emptySet()} else if(library.tab!=0)leaveCategory() else onBack()
-    })
+    }) {
+      if(library.tab==0&&!batch) FavoriteMenu { tab ->
+        tabJob?.cancel();selected=emptySet();sorting=false;tabEntry++;library.tab=tab
+      }
+    }
     key(library.tab,tabEntry) {
       val shown=library.tab to tabEntry
       val category=shown.first
@@ -82,12 +86,7 @@ import kotlinx.coroutines.flow.collect
           LazyColumn(Modifier.weight(1f).fillMaxWidth().then(if(rows.isNotEmpty())Modifier.musicListEntrance()else Modifier),state=scrolls[category],contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=16.dp)) {
             item(key="collection-header"){
               Column {
-                if(category==0&&!batch) {
-                  FavoriteCollectionShortcuts { tab ->
-                    tabJob?.cancel();selected=emptySet();sorting=false;tabEntry++;library.tab=tab
-                  }
-                  MusicRule()
-                }
+
           Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
             if(category==0)Row(Modifier.weight(1f).fillMaxHeight().quietClick{if(active&&!batch&&playable.isNotEmpty())onPlay(playable.first(),playable)},verticalAlignment=Alignment.CenterVertically) {
               Box(Modifier.size(32.dp).background(MusicVisual.ink,RoundedCornerShape(16.dp)),contentAlignment=Alignment.Center){MusicAsset(R.drawable.ms_play_all,Modifier.size(18.dp))}

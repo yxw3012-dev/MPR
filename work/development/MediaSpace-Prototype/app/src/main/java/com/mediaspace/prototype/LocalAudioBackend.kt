@@ -19,6 +19,29 @@ data class LocalAudioSnapshot(
   val favoriteOrder:List<String> = emptyList(),
   val favoriteGroups:Map<String,List<String>> = emptyMap(),
 ){
+  fun favoriteQueue(ids:List<String>,chosen:String):List<String> {
+    val selectedGroup=favoriteGroups[chosen]
+    return ids.distinctBy { favoriteGroups[it]?.lastOrNull() ?: it }.map {
+      if(selectedGroup!=null && it in selectedGroup && chosen in ids) chosen else it
+    }
+  }
+
+  fun filteredFavorites(query:String):List<LocalAudioTrack> {
+    val rows=favoriteTracks()
+    val terms=searchText(query).split(' ').filter { it.isNotBlank() }
+    if(terms.isEmpty())return rows
+    val byId=tracks.associateBy { it.id }
+    return rows.filter { row ->
+      val names=(favoriteGroups[row.id]?:listOf(row.id)).asSequence()
+        .filter { it in favorites }.mapNotNull(byId::get)
+        .joinToString(" ") { "${it.title} ${it.artist} ${it.album.orEmpty()} ${it.albumArtist}" }
+      val index=searchText(names)
+      terms.all { index.contains(it) }
+    }
+  }
+  private fun searchText(text:String)=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC)
+    .lowercase(java.util.Locale.ROOT).trim()
+
   fun favoriteTracks():List<LocalAudioTrack> {
     val byId=tracks.associateBy{it.id}
     val seen=hashSetOf<String>()
@@ -28,7 +51,12 @@ data class LocalAudioSnapshot(
         if(group==null) row else {
           // The oldest member keeps playback memory, the latest addition sets list position.
           val primary=group.lastOrNull { it in favorites && it in byId } ?: row.id
-          if(seen.add(primary)) byId[primary] else null
+          if(!seen.add(primary))null else {
+            val main=byId.getValue(primary)
+            val peers=group.filter{it in favorites}.mapNotNull(byId::get)
+            main.copy(artworkPath=main.artworkPath ?: peers.firstNotNullOfOrNull { it.artworkPath },
+              durationMs=main.durationMs.takeIf { it>0 } ?: peers.firstOrNull { it.durationMs>0 }?.durationMs ?: 0L)
+          }
         }
       }.distinctBy{if(it.id.startsWith("online:"))it.id else it.uri}.toList()
   }

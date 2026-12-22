@@ -338,37 +338,58 @@ class BilibiliMusicApi(
       matches.remove(key, cached)
       trace?.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EXPIRED, detail = "video-match")
     }
-    val queries = listOf("${song.title} ${song.artist}", song.title, "${song.artist} 歌曲合集").distinct()
-    for ((index, query) in queries.withIndex()) {
-      if (streams >= 3 || inspected >= 5 || (index == 2 && (song.duration <= 0 || matched))) break
+    val names = MusicFavoriteGroups.titles(song.title)
+    val queries = names.flatMap { listOf("$it ${song.artist}", it) }.distinct()
+    val rounds = queries.map { it to 1 }.toMutableList()
+    if (song.duration > 0) rounds.add("${song.artist} 歌曲合集" to 1)
+    var more = false
+    val previews = linkedMapOf<String, OnlineSong>()
+    for ((index, round) in (rounds + (queries.first() to 2)).withIndex()) {
+      val (query, page) = round
+      if (streams >= 3 || inspected >= 10) break
+      if (page == 2 && !more) continue
+      if (index >= queries.size && (matched || previews.isNotEmpty())) break
+      val limit = minOf(10, inspected + if (index < 2) 3 else 2)
+      val mode = when {
+        page == 2 -> "next-page"
+        index >= queries.size -> "collection"
+        index == 0 -> "title-artist"
+        index == 1 -> "title-only"
+        else -> "alias"
+      }
       val rows = try {
         trace.measure(MusicPlaybackStage.SEARCH, kind = MusicFailureKind.SEARCH_FAILED, detail = query) {
-          search(query, 1, trace).songs
+          search(query, page, trace).also { if (index == 0) more = it.hasMore }.songs
         }
       } catch (e: Exception) {
         if (e is CancellationException) throw e
         health?.record("bili", "bilibili", MusicMetric.SEARCH, false)
-        throw e
+        failed(e, MusicPlaybackStage.SEARCH)
+        if (index == 0) continue
+        break
       }
       health?.record("bili", "bilibili", MusicMetric.SEARCH, rows.isNotEmpty())
       trace?.record(MusicPlaybackStage.SEARCH, if (rows.isEmpty()) MusicPlaybackOutcome.EMPTY else MusicPlaybackOutcome.OK,
-        count = rows.size, detail = query)
+        count = rows.size, detail = mode)
       if (rows.isNotEmpty()) found = true
       val matchStart = System.nanoTime()
-      val ranked = rows.asSequence().filter { visited.add(it.id) }.take(12).map { row ->
-        val match = MusicRecordingMatch.video(song, row.title, row.title, row.duration.toDouble())
+      val ranked = rows.asSequence().distinctBy { it.id }.filter { it.id !in visited }.take(30).map { row ->
+        val match = MusicRecordingMatch.candidate(song, row.title, row.title, row.duration.toDouble())
         trace?.match(row, match)
         row to match
       }.sortedByDescending { it.second.score + if (it.second.accepted) 100 else 0 }.toList()
       if (rows.isNotEmpty()) trace?.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.OK,
         System.nanoTime() - matchStart, detail = "shortlist", count = ranked.size)
       for ((candidate, score) in ranked) {
-        if (streams >= 3 || inspected >= 5) break
+        if (streams >= 3 || inspected >= limit) break
         val long = song.duration > 0 && candidate.duration >= song.duration * 1.5
         if (score.reason == "version" || (!long && score.reason in setOf("title", "title-boundary", "duration"))) continue
+        if (!visited.add(candidate.id)) continue
         inspected++
         val part = try {
-          matchingPart(song, candidate, trace, history.denied)
+          matchingPart(song, candidate, trace, history.denied) { preview ->
+            previews[preview.id] = preview
+          }
         } catch (e: Exception) { failed(e, MusicPlaybackStage.DETAIL); null } ?: continue
         try {
           if (tryPart(part)) {
@@ -377,6 +398,15 @@ class BilibiliMusicApi(
           }
         } catch (e: Exception) { failed(e, MusicPlaybackStage.AUDIO) }
       }
+    }
+    for (preview in previews.values) {
+      if (streams >= 3) break
+      try {
+        if (tryPart(preview)) {
+          health?.record("bili", "bilibili", MusicMetric.MATCH, true)
+          return@withContext
+        }
+      } catch (e: Exception) { failed(e, MusicPlaybackStage.AUDIO) }
     }
     if (found || matched) health?.record("bili", "bilibili", MusicMetric.MATCH, matched)
     // An actual media failure has more information than a subsequent unsuccessful metadata probe.
@@ -387,16 +417,19 @@ class BilibiliMusicApi(
   }
 
   private suspend fun matchingPart(song: OnlineSong, candidate: OnlineSong, trace: MusicPlaybackTrace?,
-    denied: Set<VideoPart> = emptySet()): OnlineSong? {
+    denied: Set<VideoPart> = emptySet(), preview: ((OnlineSong) -> Unit)? = null): OnlineSong? {
     val data = detail(candidate.id, trace)
     val parts = parts(candidate, data)
     val context = candidate.title + " " + data.biliText("title")
     val ranked = parts.take(200).mapNotNull { part ->
       if (VideoPart(part.id) in denied) return@mapNotNull null
       val label = if (parts.size == 1) data.biliText("title").ifBlank { candidate.title } else part.raw.biliText("partTitle")
-      val score = MusicRecordingMatch.video(song, label, "$context $label", part.duration.toDouble())
+      val score = MusicRecordingMatch.candidate(song, label, "$context $label", part.duration.toDouble())
       if (score.accepted || parts.size < 8) trace?.match(part, score)
-      if (score.accepted) part to score.score else null
+      if (score.reason.startsWith("preview-")) {
+        if (parts.size == 1) preview?.invoke(part)
+        null
+      } else if (score.accepted) part to score.score else null
     }
     ranked.maxByOrNull { it.second }?.let { return it.first }
     val first = parts.singleOrNull() ?: return null

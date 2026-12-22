@@ -98,6 +98,26 @@ object MusicRecordingMatch {
 
   private fun isLatin(text: String) = text.all { it in 'a'..'z' || it in '0'..'9' }
 
+  // Only interactive fallback may audition incomplete evidence. Strict matching stays unchanged.
+  internal fun candidate(song: OnlineSong, label: String, context: String, seconds: Double): MusicMatch {
+    val names = (listOf(song.title) + MusicFavoriteGroups.titles(song.title)).distinct()
+    return names.map { name ->
+      val target = song.copy(title = name)
+      val strict = video(target, label, context, seconds)
+      when {
+        strict.accepted -> strict
+        song.duration <= 0 && seconds in 45.0..540.0 &&
+          video(target.copy(duration = seconds.toInt()), label, context, seconds).accepted ->
+          MusicMatch(68, "preview-duration", true)
+        strict.reason == "artist" && song.duration > 0 && seconds in 30.0..899.0 &&
+          abs(song.duration - seconds) <= 4 && title(label) == title(name) &&
+          title(context) == title(label).repeat(3) ->
+          MusicMatch(64, "preview-artist", true)
+        else -> strict
+      }
+    }.maxBy { it.score }
+  }
+
   internal fun video(song: OnlineSong, label: String, context: String, seconds: Double): MusicMatch {
     if (song.duration <= 0 || context.length + label.length >= 512) return MusicMatch(0, "insufficient-evidence")
     val name = title(song.title)

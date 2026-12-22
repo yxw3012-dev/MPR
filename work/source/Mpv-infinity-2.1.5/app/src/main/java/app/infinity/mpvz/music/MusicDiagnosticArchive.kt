@@ -136,7 +136,14 @@ internal fun MusicDiagnosticReport.safeForDiagnosticExport(ids: ExportIds = Expo
       quality = quality(event.quality),
       code = event.code?.takeIf(diagnosticCode::matches),
       // The proxy writes this local response separately from the upstream event.status.
-      detail = event.detail.takeIf { event.stage == MusicPlaybackStage.PROXY && it in proxyResponses }.orEmpty(),
+      detail = when (event.stage) {
+        MusicPlaybackStage.PROXY -> event.detail.takeIf { it in proxyResponses }
+        MusicPlaybackStage.MATCH -> event.detail.substringBefore(' ').takeIf { it in setOf(
+          "family", "family-duration", "preview-duration", "preview-artist", "version", "title", "title-boundary",
+          "artist", "duration", "duration-missing", "insufficient-evidence", "title+artists+version", "shortlist") }
+        MusicPlaybackStage.SEARCH -> event.detail.takeIf { it in setOf("title-artist","title-only","alias","collection","next-page") }
+        else -> null
+      }.orEmpty(),
       relatedTraceId = event.relatedTraceId?.let(ids::trace),
       error = event.error?.safeDiagnosticSummary(),
     )

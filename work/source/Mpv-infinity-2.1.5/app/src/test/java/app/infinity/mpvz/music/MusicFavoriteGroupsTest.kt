@@ -147,6 +147,43 @@ class MusicFavoriteGroupsTest {
     assertTrue(build(a,b.copy(title=a.title)).rows.isEmpty())
   }
 
+  @Test fun incompleteThirdSourceDoesNotSplitVerifiedPair() {
+    val a=tx.copy(title="Azure (天蓝)",artist="A、B",duration=202)
+    val b=wy.copy(title="azure",artist="B / A",duration=201)
+    val c=kg.copy(title="Azure",artist="A、B",duration=0)
+    val group=build(a,b,c)
+    assertEquals(3,group.family(c,5).size)
+    assertTrue(group.family(c,6).isEmpty())
+    assertTrue(group.linked(c,5).isEmpty())
+    val snapshot=restored(listOf(row("tx","a",a.title,a.artist,202),row("wy","1",b.title,b.artist,201),
+      row("kg","hash",c.title,c.artist)))
+    assertEquals(1,snapshot.favoriteTracks().size)
+    assertEquals(202000L,snapshot.favoriteTracks().single().durationMs)
+    val ids=snapshot.favoriteOrder
+    assertEquals(listOf(ids[1]),snapshot.favoriteQueue(ids,ids[1]))
+    assertEquals(1,snapshot.filteredFavorites("天蓝 b").size)
+    assertTrue(snapshot.filteredFavorites("not-found").isEmpty())
+    assertEquals(2,restored(listOf(row("tx","a","Azure","A",200),row("wy","1","Azure","A",260))).favoriteTracks().size)
+  }
+
+  @Test fun partialEvidenceOnlyQualifiesForInteraction() {
+    val source=kg.copy(duration=0)
+    assertFalse(MusicRecordingMatch.video(source,"周杰伦《晴天》","周杰伦《晴天》",269.0).accepted)
+    assertEquals("preview-duration",MusicRecordingMatch.candidate(source,"周杰伦《晴天》","周杰伦《晴天》",269.0).reason)
+    assertFalse(MusicRecordingMatch.candidate(source,"其他人《晴天》","其他人《晴天》",269.0).accepted)
+    assertFalse(MusicRecordingMatch.candidate(source,"周杰伦《晴天》翻唱","周杰伦《晴天》翻唱",269.0).accepted)
+    assertEquals("preview-artist",MusicRecordingMatch.candidate(tx,"晴天","晴天 晴天 晴天",269.0).reason)
+    assertTrue(MusicRecordingMatch.candidate(tx.copy(title="Azure (天蓝)"),"周杰伦《天蓝》","周杰伦《天蓝》",269.0).accepted)
+  }
+
+  @Test fun sharedFeedbackRespectsRejectionsAndConflicts() {
+    val part=VideoPart("BV123:4")
+    val peer=SongRoutes(preferred=part)
+    assertEquals(part,SongRoutes().withPeers(listOf(peer)).preferred)
+    assertNull(SongRoutes(denied=setOf(part)).withPeers(listOf(peer)).preferred)
+    assertNull(SongRoutes().withPeers(listOf(peer,SongRoutes(preferred=VideoPart("BV321:5")))).preferred)
+  }
+
   private fun routes(options:MusicOptions=MusicOptions(),playback:Boolean=true,
       accounts:Set<String> = setOf("tx","wy"),exclude:Set<String> = emptySet()) =
     MusicSourcePlan(MusicResolutionHealth(),MusicUpstreams()).routes(kg,

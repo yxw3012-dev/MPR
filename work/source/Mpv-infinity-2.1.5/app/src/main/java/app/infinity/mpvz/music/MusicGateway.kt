@@ -120,7 +120,10 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
                     PlayedRoute(selection.route.platform, selection.route.source, selection.route.script?.digest.orEmpty()),
                     if (value.source == "bilibili" && request.song.platform != "bili")
                       VideoPart(value.song.id, value.clipStartSeconds, value.clipEndSeconds).takeIf { it.valid() }
-                    else null, request.song.title, value.song.title)
+                    else null, request.song.title, value.song.title,
+                    peers = if (snapshot.options.crossPlatform && snapshot.options.autoSwitch && ticket.run.probe == null &&
+                      ticket.run.audition == null) repo.favoriteGroups.family(request.song, snapshot.accountRevision)
+                        .filter { it.key != request.song.key }.map { MusicPlaybackMemory.key(scopeKey.accountEpoch, it) } else emptyList())
                 },
               cacheKey = cache, admission = if (cache != null && ticket != null) repo.cacheAdmission(snapshot, ticket) else null,
             )
