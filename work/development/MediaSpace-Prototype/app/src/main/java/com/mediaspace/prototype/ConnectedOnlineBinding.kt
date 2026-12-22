@@ -46,6 +46,10 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
   fun recommendations(platform:Int)=snapshot.pages[onlinePageKey(platform,"recommend")]?.entities.orEmpty().mapNotNull{snapshot.entities[it]}
   fun play(handle:Int,queue:List<Int>){songId(handle)?.let{backend.play(it,queue.mapNotNull(::songId))}}
   fun like(handle:Int){songId(handle)?.let(backend::favorite)}
+  suspend fun addSelected(handles:List<Int>):BulkFavoriteResult {
+    val ids=handles.map{requireNotNull(songId(it)){"歌曲信息未就绪，请重试"}}
+    return backend.addFavoritesOrdered(ids)
+  }
   private fun register(track:LocalAudioTrack):Int {
     val presentation=Song(track.title,track.artist,musicTime(track.durationMs/1000),R.drawable.ms_cover_empty,track.artworkPath,track.id)
     val index=songs.getOrPut(track.id){demo.size.also{demo.add(presentation);identities[it]=track.id}}
@@ -125,12 +129,14 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
   val playback by audio.state.collectAsStateWithLifecycle()
   val binding=LocalConnectedOnline.current?:remember(backend){ConnectedOnlineBinding.get(backend)}
   val scope=rememberCoroutineScope()
+  val bindingContext=androidx.compose.ui.platform.LocalContext.current
   var platform by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
   var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(initialRoute?:"online")}
   var stack by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(emptyList<String>())}
   var pageEntity by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<String?>(null)}
   var stackEntities by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(emptyList<String>())}
   var showSources by remember{mutableStateOf(false)}
+  var addingFavoriteBatch by remember{mutableStateOf(false)}
   val batch=remember{BatchSession()}
   val route=pageEntity?.let{value.entities[it]}?.let(binding::route)?:OnlineRoute.parse(page)
   val shownPage=route?.name?:page
@@ -181,7 +187,20 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
         },{backend.download(batch.selected.value.mapNotNull(binding::songId));batch.selected.value=emptySet();batch.enabled.value=false;onImport()},
           {batch.selected.value=if(batch.selected.value.containsAll(batch.visible))emptySet() else batch.visible.toSet()},
           {batch.enabled.value=false;batch.selected.value=emptySet()},extraFavorite=true,extraFavoriteChecked=batch.selected.value.isNotEmpty()&&batch.selected.value.all{it in group.songs.value},
-          onExtraFavorite={batch.selected.value.forEach(binding::like)},visibilityOverride=position,
+          onExtraFavorite={
+            val ordered=batch.visible.filter{it in batch.selected.value}
+            if(ordered.isNotEmpty()&&!addingFavoriteBatch){addingFavoriteBatch=true;scope.launch {
+              try {
+                if(ordered.all{it in group.songs.value})ordered.forEach(binding::like)
+                else {
+                  val result=binding.addSelected(ordered)
+                  android.widget.Toast.makeText(bindingContext,"已收藏 ${result.added} 首，跳过 ${result.skipped} 首",android.widget.Toast.LENGTH_SHORT).show()
+                }
+              }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){
+                android.widget.Toast.makeText(bindingContext,"收藏失败，请重试",android.widget.Toast.LENGTH_SHORT).show()
+              }finally{addingFavoriteBatch=false}
+            }}
+          },visibilityOverride=position,
           deleteLabel=if(route?.key=="liked")"取消收藏" else "隐藏所选推荐",
           showDeleteAction=route?.key=="liked"||route?.key=="daily")
       }
