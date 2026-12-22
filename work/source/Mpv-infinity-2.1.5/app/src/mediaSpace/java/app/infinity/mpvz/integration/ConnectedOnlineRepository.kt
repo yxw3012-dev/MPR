@@ -211,8 +211,14 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         mutable.update{s->s.copy(favorites=s.tracks.keys.filter{it in keys}.toSet())}
         // A favorite made in the native music screen can predate this screen's catalog.
         // Rebuild only exact, currently scoped keys; never give a legacy bare URI to a signed-in account.
-        val known=audio.state.value.tracks.mapTo(HashSet()){it.id}
-        val missing=songs.filter{it.platform in platforms}.filter{song->val id=trackId(song);id in keys&&id !in known}
+        val known=audio.state.value.tracks.associateBy{it.id}
+        val missing=songs.filter{it.platform in platforms}.filter{song->
+          val id=trackId(song)
+          val old=known[id]
+          id in keys && (old==null || song.platform=="kg" && (
+            old.durationMs<=0 && song.duration>0 || old.title.isBlank() && song.title.isNotBlank() ||
+            old.artist.isBlank() && song.artist.isNotBlank()))
+        }
         if(missing.isNotEmpty()) stage(missing,fetchArtwork=false)
       }
     }
