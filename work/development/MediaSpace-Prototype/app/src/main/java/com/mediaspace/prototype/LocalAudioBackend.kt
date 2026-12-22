@@ -48,6 +48,8 @@ interface LocalAudioBackend {
   fun step(delta: Int)
   fun toggleFavorite(id: String)
   fun removeFavoriteRow(id:String) = setFavorite(id,false){}
+  /** Frozen visible groups, validated again by the backend before one transaction. */
+  fun removeFavoriteRows(groups:Map<String,List<String>>)
   fun setFavorite(id:String,liked:Boolean,onResult:(Boolean)->Unit)
   fun setMode(mode: LocalAudioMode)
   fun moveQueueItem(from: Int, to: Int)
