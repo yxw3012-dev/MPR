@@ -9,6 +9,7 @@
 
 package app.infinity.mpvz.ui.preferences
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -27,6 +28,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import app.infinity.mpvz.BuildConfig
@@ -43,10 +46,11 @@ fun PreferenceCard(
   content: @Composable ColumnScope.() -> Unit,
  ) {
   if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
-    Column(modifier.fillMaxWidth().padding(horizontal=MprDesign.s24)) {
-      HorizontalDivider(thickness=MprDesign.ruleWidth, color=MprDesign.divider)
-      content()
-      HorizontalDivider(thickness=MprDesign.ruleWidth, color=MprDesign.divider)
+    Surface(modifier.fillMaxWidth().padding(horizontal=MprDesign.s24),
+      shape=RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.surface,
+      border=BorderStroke(MprDesign.ruleWidth,MaterialTheme.colorScheme.outlineVariant),
+      tonalElevation=0.dp) {
+      Column(Modifier.fillMaxWidth(),content=content)
     }
     return
   }
@@ -80,7 +84,8 @@ fun PreferenceCard(
 @Composable
 fun PreferenceDivider(modifier: Modifier = Modifier) {
   if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
-    HorizontalDivider(modifier=modifier, thickness=MprDesign.ruleWidth, color=MprDesign.divider)
+    HorizontalDivider(modifier=modifier.padding(horizontal=MprDesign.s12),
+      thickness=MprDesign.ruleWidth,color=MaterialTheme.colorScheme.outlineVariant)
   } else HorizontalDivider(
     modifier = modifier.padding(horizontal = 16.dp),
     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
@@ -102,7 +107,8 @@ fun PreferenceSectionHeader(
     // Older pages supplied 2 for the first header. Keep their existing business code untouched.
     val actualIndex = if (englishTitle == null && index > 1) index - 1 else index
     MprSectionLabel("%02d / %s".format(actualIndex,englishTitle ?: mprSectionName(title)),
-      modifier.fillMaxWidth().padding(start=MprDesign.s24,end=MprDesign.s24,top=MprDesign.s32,bottom=MprDesign.s16))
+      modifier.fillMaxWidth().padding(start=MprDesign.s24,end=MprDesign.s24,top=MprDesign.s24,bottom=MprDesign.s12)
+        .semantics{heading()})
     return
   }
 

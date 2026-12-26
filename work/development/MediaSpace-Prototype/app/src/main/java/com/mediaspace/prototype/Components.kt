@@ -28,6 +28,7 @@ import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -93,14 +94,14 @@ internal object MusicVisual {
   }
   Text(label, textModifier, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
     style = TextStyle(fontFamily = if(useInter)MusicVisual.latin else MusicVisual.body,
-      fontWeight = if(useInter)FontWeight(weight) else FontWeight.Normal,fontSynthesis=FontSynthesis.None,fontSize = size.sp, lineHeight = line.sp,
+      fontWeight = FontWeight(weight),fontSynthesis=FontSynthesis.None,fontSize = size.sp, lineHeight = line.sp,
       letterSpacing = spacing, platformStyle = PlatformTextStyle(includeFontPadding = false)))
 }
 
 @Composable internal fun MusicLibraryBar(title:String,onBack:()->Unit,actions:@Composable RowScope.()->Unit={}) {
-  Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).height(56.dp),verticalAlignment=Alignment.CenterVertically) {
+  Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
     MusicAction(R.drawable.ms_back,"返回",Modifier.size(48.dp),visual=20.dp,onClick=onBack)
-    MusicLabel(title,Modifier.weight(1f).padding(end=8.dp),size=17,line=24,weight=500)
+    MusicLabel(title,Modifier.weight(1f).padding(end=8.dp),size=17,line=24,weight=700,maxLines=2)
     actions()
   }
 }
@@ -153,9 +154,10 @@ internal object MusicVisual {
     if(split>0&&text.take(split).all(Char::isDigit)){withStyle(SpanStyle(color=accent)){append(text.take(split))};append(text.substring(split))}
     else append(text)
   }
-  Text(label,modifier,color=MusicVisual.secondary,maxLines=1,overflow=TextOverflow.Ellipsis,
-    style=TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight.Bold,fontSynthesis=FontSynthesis.Weight,
-      fontSize=10.sp,lineHeight=16.sp,letterSpacing=1.6.sp,
+  val isChinese = text.any { it.code >= 0x2E80 }
+  Text(label,modifier,color=MusicVisual.secondary,maxLines=2,overflow=TextOverflow.Ellipsis,
+    style=TextStyle(fontFamily=if(isChinese)MusicVisual.body else MusicVisual.latin,fontWeight=FontWeight.Bold,fontSynthesis=FontSynthesis.Weight,
+      fontSize=11.sp,lineHeight=17.sp,letterSpacing=if(isChinese)0.4.sp else 1.4.sp,
       platformStyle=PlatformTextStyle(includeFontPadding=false)))
 }
 
@@ -168,17 +170,23 @@ internal object MusicVisual {
 }
 
 @Composable internal fun MusicPageHeading(word: String, subtitle: String,headingSize:Int=64,homeEyebrow:Boolean=false,eyebrow:String="01 / SOUND SPACE") {
-  Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 8.dp, bottom = 8.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  Column(Modifier.fillMaxWidth().padding(horizontal=MprDesign.s24).padding(top=MprDesign.s8,bottom=MprDesign.s12),
+    verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
     MusicEyebrow(eyebrow)
-    Row(Modifier.height(64.dp).musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f), verticalAlignment = Alignment.Bottom) {
-      MusicLabel(word, size = headingSize, line = 64, weight = 850, color = MusicVisual.heading, spacing = (-0.06).em)
-      Spacer(Modifier.width(4.dp))
-      Box(Modifier.width(12.dp).height(64.dp)) {
-        Box(Modifier.offset(y=48.dp).size(10.dp).background(mprVisibleAccent(), androidx.compose.foundation.shape.CircleShape))
+    val measurer=androidx.compose.ui.text.rememberTextMeasurer()
+    val title=if(word.endsWith("."))word else "$word."
+    BoxWithConstraints(Modifier.fillMaxWidth().musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
+      val size=MprLayoutPolicy.fittedHeadingSize(headingSize,constraints.maxWidth) { candidate ->
+        measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(850),
+          fontSize=candidate.sp,letterSpacing=(-.06).em),softWrap=false).size.width
       }
+      MusicLabel(title,Modifier.semantics{heading()},size=size,line=size+6,weight=850,
+        color=MusicVisual.heading,spacing=(-.06).em,opticalStart=true,accentPeriod=true,editorial=true)
     }
-    Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){MusicLabel(subtitle, size = 9, weight = 500, spacing = 1.sp, color = MusicVisual.subtitle,editorial=true)}
+    Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){
+      MusicLabel(subtitle,size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,
+        spacing=if(subtitle.any{it.code>=0x2E80})0.sp else 1.sp,color=MusicVisual.subtitle,editorial=true,maxLines=2)
+    }
   }
 }
 

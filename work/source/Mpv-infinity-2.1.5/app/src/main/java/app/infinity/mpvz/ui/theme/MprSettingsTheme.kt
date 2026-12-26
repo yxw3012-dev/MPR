@@ -38,9 +38,9 @@ fun MprSettingsTheme(content: @Composable () -> Unit) {
   }
   fun body(size:Int,line:Int,weight:FontWeight=FontWeight.Normal)=TextStyle(fontFamily=FontFamily.SansSerif,fontSize=size.sp,lineHeight=line.sp,fontWeight=weight)
   val unified = type.copy(
-    titleLarge=body(28,36,FontWeight.ExtraBold), titleMedium=body(16,24), titleSmall=body(14,20),
-    bodyLarge=body(16,24), bodyMedium=body(13,20), bodySmall=body(13,20),
-    labelLarge=body(13,20), labelMedium=body(11,16,FontWeight.Medium), labelSmall=body(11,16),
+    titleLarge=body(28,36,FontWeight.ExtraBold), titleMedium=body(16,24,FontWeight.Medium), titleSmall=body(14,21,FontWeight.Medium),
+    bodyLarge=body(16,24), bodyMedium=body(14,21), bodySmall=body(13,20),
+    labelLarge=body(14,20,FontWeight.Medium), labelMedium=body(12,18,FontWeight.Medium), labelSmall=body(11,16),
     headlineSmall=body(18,26), headlineMedium=body(24,32),
   )
   val emphasized = EmphasizedTypography(

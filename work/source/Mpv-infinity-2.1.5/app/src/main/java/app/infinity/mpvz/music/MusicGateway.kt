@@ -158,6 +158,6 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
   override val audioCache get() = repo.audioCache
 
   override fun failed(error: Throwable) {
-    repo.status.value = "播放失败，" + OnlineMusicRepository.safeMessage(error)
+    repo.status.value = musicTerminalMessage(musicFailure(error), httpStatus = musicFailureHttpStatus(error))
   }
 }

@@ -170,25 +170,16 @@ internal val demo = mutableStateListOf(
     Box(Modifier.widthIn(max = 440.dp).fillMaxWidth().weight(1f)) {
       if (shownPage == "home") {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(top = 24.dp, bottom = 32.dp)) {
-          MusicEyebrow("01 / SOUND SPACE"); Spacer(Modifier.height(16.dp))
-          Box(Modifier.fillMaxWidth().height(80.dp).musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
-            MusicLabel("MUSIC.", size = 80, line = 80, weight = 850, color = MusicVisual.heading, spacing = (-0.095).em,opticalStart=true)
-          }
-          Spacer(Modifier.height(8.dp)); Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){MusicHomeTagline()}
+          MediaHomeTitle("MUSIC.","YOUR SOUND, YOUR SPACE.","01 / SOUND SPACE")
           Spacer(Modifier.height(32.dp)); MusicEyebrow("02 / NOW PLAYING"); Spacer(Modifier.height(16.dp))
           Player(song, playing, current in playerLikes.value, progress,
             { seekProgress(it) }, { togglePlayback() }, { stepSong(-1) }, { stepSong(1) }, { togglePlayerLike() },playback.preview(),coverDirection,coverSession,rewinding,hasQueue=queue.isNotEmpty())
           Spacer(Modifier.height(32.dp)); MusicEyebrow("03 / YOUR LIBRARY"); Spacer(Modifier.height(16.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Entry("音乐收藏", "你喜欢的所有声音", R.drawable.ms_library_heart, Modifier.weight(1f)) { returnTo="home";page = "liked" }
-            Entry("最近聆听", "拾起暂停的旋律", R.drawable.ms_history, Modifier.weight(1f)) { page = "recent" }
-          }
-          MusicRule(color = MusicVisual.entryDivider)
-          Row(Modifier.fillMaxWidth().height(64.dp).quietClick { page = "online" }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            MusicAsset(R.drawable.ms_online, Modifier.size(20.dp)); Spacer(Modifier.width(12.dp))
-            MusicLabel("在线音乐", Modifier.weight(1f), size = 13, line = 20, weight = 700, color = MusicVisual.heading)
-
-          }; MusicRule(color = MusicVisual.entryDivider)
+          MediaHomeEntryPair(
+            first={modifier->MediaHomeEntry("音乐收藏","你喜欢的所有声音",MprGlyph.HEART,modifier){returnTo="home";page="liked"}},
+            second={modifier->MediaHomeEntry("最近聆听","拾起暂停的旋律",MprGlyph.MUSIC_HISTORY,modifier){page="recent"}},
+          )
+          MediaHomeFullEntry("在线音乐",MprGlyph.CLOUD){page="online"}
         }
         if(menu)Box(Modifier.fillMaxSize().quietClick {menu=false})
         MusicSearchMotion(search||returnToSearch,query,{query=it},onOpen={menu=false;search=true},onClose={search=false;returnToSearch=false},onConfirm={recordSearch(query)},

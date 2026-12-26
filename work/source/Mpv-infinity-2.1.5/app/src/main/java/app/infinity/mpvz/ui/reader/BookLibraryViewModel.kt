@@ -41,9 +41,21 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
   val fontSize = MutableStateFlow(prefs.getInt("fontSize", 20).coerceIn(14, 34))
   val dark = MutableStateFlow(prefs.getBoolean("dark", false))
   val presentationRevision = MutableStateFlow(0)
+  // Conflated per-book versions preserve the identities of ALL changed books even if
+  // several preference writes arrive before a shelf observer can collect them.
+  private val mutableShelfRevisions = MutableStateFlow<Map<String, Long>>(emptyMap())
+  internal val shelfProgressRevisions = mutableShelfRevisions.asStateFlow()
   private val progressListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
     if (key == "fontSize") fontSize.value = prefs.getInt("fontSize", 20).coerceIn(14, 34)
     if (key == "dark") dark.value = prefs.getBoolean("dark", false)
+    if (key == null) {
+      // SharedPreferences.clear() may notify with a null key on newer Android.
+      mutableShelfRevisions.update { old ->
+        old + books.value.associate { it.id to ((old[it.id] ?: 0L) + 1L) }
+      }
+    } else shelfProgressBookId(key)?.let { id ->
+      mutableShelfRevisions.update { old -> old + (id to ((old[id] ?: 0L) + 1L)) }
+    }
     presentationRevision.value++
   }
   private var operation: Job? = null

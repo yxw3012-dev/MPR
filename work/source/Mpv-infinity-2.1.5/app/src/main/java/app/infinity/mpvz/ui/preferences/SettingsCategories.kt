@@ -3,6 +3,7 @@ package app.infinity.mpvz.ui.preferences
 
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,7 +63,9 @@ internal fun OriginalSettingsPage(
   ) { padding ->
     ProvidePreferenceLocals {
       LazyColumn(Modifier.fillMaxSize().padding(padding),
-        contentPadding = PaddingValues(bottom = if(BuildConfig.MEDIA_SPACE_INTEGRATION) MprDesign.s32 else 28.dp), content = content)
+        contentPadding = PaddingValues(bottom = if(BuildConfig.MEDIA_SPACE_INTEGRATION) MprDesign.s32 else 28.dp),
+        verticalArrangement=Arrangement.spacedBy(if(BuildConfig.MEDIA_SPACE_INTEGRATION)MprDesign.s8 else 0.dp),
+        content = content)
     }
   }
 }
@@ -139,7 +142,7 @@ data class SettingsCategoryScreen(val category: SettingsCategory) : Screen {
         if (BuildConfig.MEDIA_SPACE_INTEGRATION) privateAlbumProtectionDestination() else null,
         SettingsDestination("视频播放", "常规、定位跳转、显示控制与截图", Icons.RoundedFilled.Slideshow, PlayerPreferencesScreen),
         if(!BuildConfig.MEDIA_SPACE_INTEGRATION) SettingsDestination("解码器", "硬件解码与画面处理", Icons.RoundedFilled.DeveloperBoard, DecoderPreferencesScreen) else null,
-        SettingsDestination("字幕", "加载、样式、同步与在线字幕", Icons.RoundedFilled.Subtitles, SubtitlesPreferencesScreen),
+        SettingsDestination("字幕", if(BuildConfig.MEDIA_SPACE_INTEGRATION) "字幕加载、字体与在线字幕（样式与同步在播放器中调整）" else "加载、样式、同步与在线字幕", Icons.RoundedFilled.Subtitles, SubtitlesPreferencesScreen),
         SettingsDestination("播放器手势", "亮度、音量、定位与媒体控制", Icons.RoundedFilled.Gesture, GesturePreferencesScreen),
         SettingsDestination("播放器控制布局", "控制位置与样式", Icons.RoundedFilled.GridView, PlayerControlsPreferencesScreen),
         if(!BuildConfig.MEDIA_SPACE_INTEGRATION) SettingsDestination("播放器高级配置与脚本", "mpv.conf、input.conf、Lua / JS 与自定义按钮", Icons.Alternatives.AdvancedSettings, AdvancedSettingsScreen(AdvancedSettingsSection.MPV)) else null)
@@ -148,7 +151,7 @@ data class SettingsCategoryScreen(val category: SettingsCategory) : Screen {
         SettingsDestination("播放器资源目录", "配置、字幕、字体与脚本位置，不影响相册导入目录", Icons.RoundedFilled.Folder, AdvancedSettingsScreen(AdvancedSettingsSection.STORAGE)),
         privateAlbumProtectionDestination())
       SettingsCategory.DATA -> listOfNotNull(
-        SettingsDestination("视频记录与播放器缓存", "视频播放记录、配置与字幕字体缓存", Icons.RoundedFilled.Memory, AdvancedSettingsScreen(AdvancedSettingsSection.DATA)),
+        SettingsDestination("视频记录与播放器缓存", "视频播放记录、配置重置与字幕字体缓存", Icons.RoundedFilled.Memory, AdvancedSettingsScreen(AdvancedSettingsSection.DATA)),
         if(!BuildConfig.MEDIA_SPACE_INTEGRATION) SettingsDestination("音乐缓存", "容量、平台歌单缓存与清理", Icons.RoundedFilled.Audiotrack, MusicSettingsDetailScreen(4)) else null)
       SettingsCategory.EXTENSIONS -> listOf(
         SettingsDestination("视频统计与播放诊断", "视频观看统计和播放器诊断", Icons.RoundedFilled.Tune, ExtraFeaturesScreen),
@@ -181,7 +184,7 @@ internal fun advancedMprSettingsSections(tint: androidx.compose.ui.graphics.Colo
       SettingsDestination("AI 字幕功能","字幕处理、翻译与语音转文字",Icons.RoundedFilled.AutoAwesome,AiIntegrationScreen)),
     section("SYSTEM",
       SettingsDestination("应用语言","应用显示语言",Icons.RoundedFilled.Tune,AdvancedSettingsScreen(AdvancedSettingsSection.LANGUAGE)),
-      SettingsDestination("备份与恢复","导出或导入现有应用设置",Icons.RoundedFilled.Folder,AdvancedSettingsScreen(AdvancedSettingsSection.BACKUP)),
+      SettingsDestination("备份与恢复","导出或恢复可迁移设置",Icons.RoundedFilled.Folder,AdvancedSettingsScreen(AdvancedSettingsSection.BACKUP)),
       SettingsDestination("存储根目录","播放器资源与存储位置",Icons.RoundedFilled.Folder,AdvancedSettingsScreen(AdvancedSettingsSection.STORAGE))),
   )
 }

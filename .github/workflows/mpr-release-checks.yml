@@ -1,0 +1,143 @@
+name: MPR release checks
+
+on:
+  push:
+    branches:
+      - 'feat/mpr-playback-source-switches'
+      - 'fix/mpr-audit-repair-ui-20261226'
+  pull_request:
+    branches:
+      - 'feat/mpr-playback-source-switches'
+  workflow_dispatch:
+
+# No signing keys, user accounts, remote media or release publishing.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-checks:
+    # The active repair branch gets a push check on the exact commit. Avoid a second
+    # expensive run for that branch's PR event. Other same-repository PRs check the
+    # prospective merge. The release branch always re-tests the actual merge SHA.
+    if: >-
+      ${{ github.repository == 'yxw3012-dev/MPR' && github.event.repository.private &&
+          ((github.event_name != 'pull_request' &&
+            (github.ref == 'refs/heads/feat/mpr-playback-source-switches' ||
+             github.ref == 'refs/heads/fix/mpr-audit-repair-ui-20261226')) ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.head_ref != 'fix/mpr-audit-repair-ui-20261226')) }}
+    name: Offline JS and standardMediaSpace JVM
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Record and verify tested source SHA
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          {
+            echo "Event: $EVENT_NAME"
+            echo "Ref: $EVENT_REF"
+            echo "Checked-out commit: $(git rev-parse HEAD)"
+            echo "Source tree: $(git rev-parse 'HEAD^{tree}')"
+            if [[ -n "$PR_HEAD" ]]; then echo "PR head: $PR_HEAD (checkout is prospective merge)"; fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Run offline JS suites
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap 'work/source/Mpv-infinity-2.1.5/app/src/test/js'/*.test.* | tee "$RUNNER_TEMP/mpr-offline-js-tests.tap"
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          tap = (Path(os.environ["RUNNER_TEMP"]) / "mpr-offline-js-tests.tap").read_text()
+          totals = {k: int(v) for k, v in re.findall(r"(?m)^# (tests|pass|fail|cancelled|skipped) (\d+)\s*$", tap)}
+          assert totals.get("tests", 0) > 0, "No offline JS tests ran"
+          assert totals.get("fail", -1) == 0 and totals.get("cancelled", -1) == 0, totals
+          assert totals.get("pass", 0) > 0, totals
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f: f.write(f"JS: {totals}\n")
+          PY
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.6.0'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0'
+
+      - name: Fetch and verify pinned compilation dependencies
+        working-directory: work/source/Mpv-infinity-2.1.5/app
+        run: |
+          set -euo pipefail
+          mkdir -p libs
+          upstream=https://raw.githubusercontent.com/ZHINFINITY/Mpv-infinity/v2.1.5/app/libs
+          curl --fail --location --retry 3 "$upstream/mpvlib.aar" --output libs/mpvlib.aar
+          curl --fail --location --retry 3 "$upstream/quickjs-kt-android-1.0.5-nuvio.aar" --output libs/quickjs-kt-android-1.0.5-nuvio.aar
+          sha256sum --check <<'CHECKSUMS'
+          ec92e628586ebdc854bee571600ee43e8b41a89801dd539a6064bd4e74fbaa85  libs/mpvlib.aar
+          7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab  libs/quickjs-kt-android-1.0.5-nuvio.aar
+          CHECKSUMS
+
+      - name: Run standardMediaSpace JVM tests
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mpr-jvm-only/app" "$RUNNER_TEMP/mpr-jvm-only/subtitle"
+          gradle -p work/source/Mpv-infinity-2.1.5 :app:testStandardMediaSpaceUnitTest \
+            "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-jvm-only" -PtargetAbi=arm64-v8a \
+            -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false \
+            -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
+
+      - name: Verify nonempty JVM test results
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          import os
+          reports = Path("work/source/Mpv-infinity-2.1.5/app/build/test-results/testStandardMediaSpaceUnitTest")
+          suites = [ET.parse(p).getroot().attrib for p in sorted(reports.glob("TEST-*.xml"))]
+          def total(key): return sum(int(suite.get(key, 0)) for suite in suites)
+          tests, failures, errors, skipped = map(total, ("tests", "failures", "errors", "skipped"))
+          summary = f"JVM: {tests} tests, {failures} failures, {errors} errors, {skipped} skipped ({len(suites)} suites)"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output: output.write(summary + "\n")
+          assert tests > skipped and failures == 0 and errors == 0, summary
+          PY
+
+      - name: Save test evidence (no APK)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mpr-release-test-report
+          path: |
+            ${{ runner.temp }}/mpr-offline-js-tests.tap
+            work/source/Mpv-infinity-2.1.5/app/build/reports/tests/testStandardMediaSpaceUnitTest/
+          if-no-files-found: warn
+          retention-days: 3

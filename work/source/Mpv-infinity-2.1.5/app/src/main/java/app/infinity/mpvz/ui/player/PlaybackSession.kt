@@ -22,6 +22,7 @@ import app.infinity.mpvz.domain.network.NetworkPlaybackUri
 import app.infinity.mpvz.preferences.MpvConfigOverridePolicy
 import app.infinity.mpvz.preferences.PlayerPreferences
 import app.infinity.mpvz.music.MusicFailureKind
+import app.infinity.mpvz.music.musicTerminalMessage
 import app.infinity.mpvz.music.MusicGateway
 import app.infinity.mpvz.music.MusicLayer
 import app.infinity.mpvz.music.MusicPlaybackOutcome
@@ -1109,11 +1110,7 @@ object PlaybackSession : MPVLib.EventObserver {
     cancelMusicLocked()
     desiredPaused = true
     runCatching { MPVLib.setPropertyBoolean("pause", true) }
-    val message = ticket.unavailableReason ?: when (kind) {
-      MusicFailureKind.AUDIO_OUTPUT -> "播放失败，请检查音频输出设备"
-      MusicFailureKind.TIMEOUT, MusicFailureKind.BUFFER_TIMEOUT -> "播放失败，音源连接或缓冲超时"
-      else -> "播放失败，请查看音源诊断（${trace.id.take(8)}）"
-    }
+    val message = ticket.unavailableReason ?: musicTerminalMessage(kind, trace.id, ticket.failureHttpStatus(kind))
     repo.status.value = message
     updateState { it.copy(phase = PlaybackPhase.ERROR, activeGeneration = 0L, paused = true, error = message) }
     propBoolean.emit("pause", true)

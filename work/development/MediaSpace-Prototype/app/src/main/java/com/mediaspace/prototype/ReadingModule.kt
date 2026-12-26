@@ -107,19 +107,18 @@ import kotlin.math.roundToInt
             MediaHomeTitle("READ.","YOUR WORDS, YOUR SPACE.","01 / READING SPACE")
             Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / CURRENT READ");Spacer(Modifier.height(MprDesign.s16))
             if (state.books.isEmpty()) {
-              SheetActionButton("导入第一本书", Modifier.fillMaxWidth(), primary = true, onClick = ::chooseLocalBooks)
-              Spacer(Modifier.height(8.dp))
-              MusicLabel("支持 PDF、EPUB 和 TXT", size = 12, line = 18, color = MusicVisual.secondary)
+              MediaEmptyState(MprGlyph.BOOK,"开始你的阅读","支持 PDF、EPUB 和 TXT，添加书籍后可继续上次阅读。",
+                actionLabel="导入第一本书",onAction=::chooseLocalBooks)
             } else {
               ReadingBookStack(state, shownSelection, ::selectBook, ::startSelection)
             }
             Spacer(Modifier.height(MprDesign.s32))
             MusicEyebrow("03 / YOUR LIBRARY")
             Spacer(Modifier.height(MprDesign.s16))
-            Row(horizontalArrangement = Arrangement.spacedBy(MprDesign.s24)) {
-              MediaHomeEntry("我的书架", "按分类找书", MprGlyph.BOOK, Modifier.weight(1f)) { open("books") }
-              MediaHomeEntry("阅读进度", "在读与已读完", MprGlyph.MUSIC_HISTORY, Modifier.weight(1f)) { open("progress") }
-            }
+            MediaHomeEntryPair(
+              first={modifier->MediaHomeEntry("我的书架","按分类找书",MprGlyph.BOOK,modifier){open("books")}},
+              second={modifier->MediaHomeEntry("阅读进度","在读与已读完",MprGlyph.MUSIC_HISTORY,modifier){open("progress")}},
+            )
             MediaHomeFullEntry("添加书籍",MprGlyph.PLUS){chooseLocalBooks()}
           }
           shown.name.startsWith("reader:")->if(backend==null)BookReader(shown.name.substringAfter(':').toIntOrNull()?:state.current,state){back()}else Spacer(Modifier.fillMaxSize())

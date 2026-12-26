@@ -156,9 +156,8 @@ object AudioPreferencesScreen : Screen {
                 },
                 summary = {
                   Text(
-                    androidx.compose.ui.res.stringResource(
-                      app.infinity.mpvz.R.string.ui_show_audio_files_in_the_browser,
-                    ),
+                    stringResource(if(app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION)
+                      R.string.mpr_legacy_audio_browser_scope else R.string.ui_show_audio_files_in_the_browser),
                     color = MaterialTheme.colorScheme.outline,
                   )
                 },
@@ -214,7 +213,8 @@ object AudioPreferencesScreen : Screen {
                   steps = 23,
                 )
                 Text(
-                  text = stringResource(R.string.ui_audio_duration_scope),
+                  text = stringResource(if(app.infinity.mpvz.BuildConfig.MEDIA_SPACE_INTEGRATION)
+                    R.string.mpr_legacy_audio_duration_scope else R.string.ui_audio_duration_scope),
                   color = MaterialTheme.colorScheme.outline,
                   style = MaterialTheme.typography.bodySmall,
                 )

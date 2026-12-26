@@ -101,7 +101,10 @@ import kotlinx.coroutines.flow.collect
           MusicRule()
               }
             }
-            if(rows.isEmpty()) item(key="collection-empty"){Box(Modifier.fillMaxWidth().height(96.dp),contentAlignment=Alignment.Center){MusicLabel(if(category==0)"暂无收藏歌曲" else "暂无"+labels[category],color=MusicVisual.secondary)}}
+            if(rows.isEmpty()) item(key="collection-empty"){MediaEmptyState(MprGlyph.HEART,
+              if(category==0)"暂无收藏歌曲" else "暂无"+labels[category],
+              if(category==0)"将喜欢的歌曲加入收藏，即可在这里找到。" else "收藏内容将在这里整理展示。",
+              Modifier.padding(vertical=MprDesign.s16))}
             itemsIndexed(rows,key={_,id->id}) { index,id ->
               val entity=if(category==0)null else library.entities.first{it.id==id}
               val name=entity?.name?:demo[id].name

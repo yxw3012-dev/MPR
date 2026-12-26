@@ -138,6 +138,7 @@ object AdvancedPreferencesScreen : Screen {
     val subtitlesPreferences = koinInject<SubtitlesPreferences>()
     val scope = rememberCoroutineScope()
     var showImportDialog by remember { mutableStateOf(false) }
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
     var importStats by remember { mutableStateOf<SettingsManager.ImportStats?>(null) }
     var exportStats by remember { mutableStateOf<SettingsManager.ExportStats?>(null) }
@@ -187,35 +188,59 @@ object AdvancedPreferencesScreen : Screen {
         }
       }
 
-    // Import settings launcher
+    // Selecting a backup is not authorization to overwrite current settings.
     val importLauncher =
       rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-      ) { uri ->
-        uri?.let {
-          scope.launch {
-            settingsManager.importSettings(it).fold(
-              onSuccess = { stats ->
-                importStats = stats
-                showImportDialog = true
-              },
-              onFailure = { error ->
-                Toast
-                  .makeText(
-                    context,
-                    context.getString(
-                      R.string.pref_import_failed,
-                      error.message ?: context.getString(R.string.generic_unknown_error),
-                    ),
-                    Toast.LENGTH_LONG,
-                  ).show()
-              },
-            )
-          }
-        }
-      }
+      ) { uri -> pendingImportUri = uri }
+
+    pendingImportUri?.let { uri ->
+      AlertDialog(
+        onDismissRequest = { pendingImportUri = null },
+        title = { Text(stringResource(R.string.mpr_confirm_restore_settings_title)) },
+        text = { Text(stringResource(R.string.mpr_confirm_restore_settings_message)) },
+        dismissButton = {
+          TextButton(onClick = { pendingImportUri = null }) { Text(stringResource(R.string.generic_cancel)) }
+        },
+        confirmButton = {
+          TextButton(onClick = {
+            pendingImportUri = null
+            scope.launch {
+              settingsManager.importSettings(uri).fold(
+                onSuccess = { stats ->
+                  importStats = stats
+                  showImportDialog = true
+                },
+                onFailure = { error ->
+                  Toast.makeText(context,context.getString(R.string.pref_import_failed,
+                    error.message ?: context.getString(R.string.generic_unknown_error)),Toast.LENGTH_LONG).show()
+                },
+              )
+            }
+          }) { Text(stringResource(R.string.mpr_confirm_restore_settings_title)) }
+        },
+      )
+    }
 
     val baseStorageFolder by foldersPreferences.baseStorageFolder.collectAsState()
+    var confirmClearStorageRoot by remember { mutableStateOf<String?>(null) }
+    confirmClearStorageRoot?.let { selectedRoot ->
+      ConfirmDialog(
+        title = stringResource(R.string.pref_clear_storage_root_title),
+        subtitle = stringResource(R.string.mpr_unlink_storage_root_confirm),
+        onCancel = { confirmClearStorageRoot = null },
+        onConfirm = {
+          confirmClearStorageRoot = null
+          // Do not clear a newly selected root while the old confirmation was open.
+          if(foldersPreferences.baseStorageFolder.get() == selectedRoot) {
+            if(subtitlesPreferences.fontsFolder.get() == selectedRoot) subtitlesPreferences.fontsFolder.set("")
+            foldersPreferences.baseStorageFolder.set("")
+            preferences.mpvConfStorageUri.set("")
+            subtitlesPreferences.subtitleSaveFolder.set("")
+          }
+        },
+      )
+    }
 
     val storageRootPicker =
       rememberLauncherForActivityResult(
@@ -271,14 +296,12 @@ object AdvancedPreferencesScreen : Screen {
         onDismissRequest = { showImportDialog = false },
         title = { Text(stringResource(R.string.pref_import_complete_title)) },
         text = {
-          Text(
-            stringResource(
-              R.string.pref_import_complete_text,
-              importStats?.imported ?: 0,
-              importStats?.failed ?: 0,
-              importStats?.version ?: "unknown",
-            ),
-          )
+          Column {
+            Text(stringResource(R.string.pref_import_complete_text,
+              importStats?.imported ?: 0,importStats?.failed ?: 0,importStats?.version ?: "unknown"))
+            val skipped = importStats?.skipped ?: 0
+            if(skipped > 0)Text(stringResource(R.string.mpr_import_skipped_count,skipped))
+          }
         },
         confirmButton = {
           TextButton(onClick = { showImportDialog = false }) {
@@ -399,7 +422,7 @@ object AdvancedPreferencesScreen : Screen {
                   title = { Text(text = stringResource(R.string.pref_export_settings_title)) },
                   summary = {
                     Text(
-                      text = stringResource(R.string.pref_export_settings_summary),
+                      text = stringResource(R.string.mpr_export_portable_settings_summary),
                       color = MaterialTheme.colorScheme.outline,
                     )
                   },
@@ -422,7 +445,7 @@ object AdvancedPreferencesScreen : Screen {
                   title = { Text(text = stringResource(R.string.pref_import_settings_title)) },
                   summary = {
                     Text(
-                      text = stringResource(R.string.pref_import_settings_summary),
+                      text = stringResource(R.string.mpr_import_portable_settings_summary),
                       color = MaterialTheme.colorScheme.outline,
                     )
                   },
@@ -486,14 +509,7 @@ object AdvancedPreferencesScreen : Screen {
                         tint = MaterialTheme.colorScheme.error,
                       )
                     },
-                    onClick = {
-                      if (subtitlesPreferences.fontsFolder.get() == baseStorageFolder) {
-                        subtitlesPreferences.fontsFolder.set("")
-                      }
-                      foldersPreferences.baseStorageFolder.set("")
-                      preferences.mpvConfStorageUri.set("")
-                      subtitlesPreferences.subtitleSaveFolder.set("")
-                    },
+                    onClick = { confirmClearStorageRoot = baseStorageFolder },
                   )
                 }
               }
@@ -856,6 +872,8 @@ object AdvancedPreferencesScreen : Screen {
 
                 var mpvConf by remember { mutableStateOf(preferences.mpvConf.get()) }
                 var isClearThumbsConfirmShown by remember { mutableStateOf(false) }
+                var isClearConfigConfirmShown by remember { mutableStateOf(false) }
+                var isClearFontsConfirmShown by remember { mutableStateOf(false) }
                 val thumbnailRepository = koinInject<ThumbnailRepository>()
                 var configCacheSize by remember { mutableStateOf(0L) }
                 var thumbnailCacheSize by remember { mutableStateOf(0L) }
@@ -909,12 +927,12 @@ object AdvancedPreferencesScreen : Screen {
 
                 Preference(
                   modifier = Modifier.settingsSearchTarget(R.string.pref_clear_config_cache_title),
-                  title = { Text(text = stringResource(R.string.pref_clear_config_cache_title)) },
+                  title = { Text(text = stringResource(R.string.mpr_reset_player_config_title)) },
                   summary = {
                     val sizeStr = formatFileSize(configCacheSize)
                     Column {
                       Text(
-                        text = stringResource(R.string.pref_config_cache_summary),
+                        text = stringResource(R.string.mpr_reset_player_config_summary),
                         color = MaterialTheme.colorScheme.outline,
                       )
                       Text(
@@ -924,46 +942,56 @@ object AdvancedPreferencesScreen : Screen {
                       )
                     }
                   },
-                  onClick = {
-                    scope.launch(Dispatchers.IO) {
-                      runCatching {
-                        listOf(
-                          File(context.filesDir, "mpv.conf"),
-                          File(context.filesDir, "input.conf"),
-                        ).forEach { file ->
-                          check(!file.exists() || file.delete()) {
-                            "Unable to clear config cache file: ${file.absolutePath}"
+                  onClick = { isClearConfigConfirmShown = true },
+                )
+
+                if (isClearConfigConfirmShown) {
+                  ConfirmDialog(
+                    title = stringResource(R.string.mpr_reset_player_config_title),
+                    subtitle = stringResource(R.string.mpr_reset_player_config_confirm),
+                    onCancel = { isClearConfigConfirmShown = false },
+                    onConfirm = {
+                      isClearConfigConfirmShown = false
+                      scope.launch(Dispatchers.IO) {
+                        runCatching {
+                          listOf(
+                            File(context.filesDir, "mpv.conf"),
+                            File(context.filesDir, "input.conf"),
+                          ).forEach { file ->
+                            check(!file.exists() || file.delete()) {
+                              "Unable to clear config cache file: ${file.absolutePath}"
+                            }
+                          }
+                          preferences.mpvConf.delete()
+                          preferences.inputConf.delete()
+                        }.onSuccess {
+                          withContext(Dispatchers.Main) {
+                            mpvConf = ""
+                            configCacheSize = 0L
+                            Toast
+                              .makeText(
+                                context,
+                                context.getString(R.string.mpr_reset_player_config_complete),
+                                Toast.LENGTH_SHORT,
+                              ).show()
+                          }
+                        }.onFailure { error ->
+                          withContext(Dispatchers.Main) {
+                            Toast
+                              .makeText(
+                                context,
+                                context.getString(
+                                  R.string.pref_failed_to_clear,
+                                  error.message ?: context.getString(R.string.generic_unknown_error),
+                                ),
+                                Toast.LENGTH_LONG,
+                              ).show()
                           }
                         }
-                        preferences.mpvConf.delete()
-                        preferences.inputConf.delete()
-                      }.onSuccess {
-                        withContext(Dispatchers.Main) {
-                          mpvConf = ""
-                          configCacheSize = 0L
-                          Toast
-                            .makeText(
-                              context,
-                              context.getString(R.string.pref_config_cache_cleared_toast),
-                              Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                      }.onFailure { error ->
-                        withContext(Dispatchers.Main) {
-                          Toast
-                            .makeText(
-                              context,
-                              context.getString(
-                                R.string.pref_failed_to_clear,
-                                error.message ?: context.getString(R.string.generic_unknown_error),
-                              ),
-                              Toast.LENGTH_LONG,
-                            ).show()
-                        }
                       }
-                    }
-                  },
-                )
+                    },
+                  )
+                }
 
                 PreferenceDivider()
 
@@ -1038,40 +1066,49 @@ object AdvancedPreferencesScreen : Screen {
                       color = MaterialTheme.colorScheme.outline,
                     )
                   },
-                  onClick = {
-                    scope.launch(Dispatchers.IO) {
-                      val fontsDir = File(context.filesDir, "fonts")
-                      runCatching {
-                        check(!fontsDir.exists() || fontsDir.deleteRecursively()) {
-                          "Unable to clear fonts cache directory: ${fontsDir.absolutePath}"
-                        }
-                      }.onSuccess {
-                        withContext(Dispatchers.Main) {
-                          fontsCacheSize = 0L
-                          fontsFileCount = 0
-                          Toast
-                            .makeText(
-                              context,
-                              fontsCacheClearedMessage,
-                              Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                      }.onFailure { error ->
-                        withContext(Dispatchers.Main) {
-                          Toast
-                            .makeText(
-                              context,
-                              context.getString(
-                                R.string.pref_failed_to_clear,
-                                error.message ?: context.getString(R.string.generic_unknown_error),
-                              ),
-                              Toast.LENGTH_LONG,
-                            ).show()
+                  onClick = { isClearFontsConfirmShown = true },
+                )
+                if (isClearFontsConfirmShown) {
+                  ConfirmDialog(
+                    title = stringResource(R.string.mpr_clear_fonts_confirm_title),
+                    subtitle = stringResource(R.string.mpr_clear_fonts_confirm_message),
+                    onCancel = { isClearFontsConfirmShown = false },
+                    onConfirm = {
+                      isClearFontsConfirmShown = false
+                      scope.launch(Dispatchers.IO) {
+                        val fontsDir = File(context.filesDir, "fonts")
+                        runCatching {
+                          check(!fontsDir.exists() || fontsDir.deleteRecursively()) {
+                            "Unable to clear fonts cache directory: ${fontsDir.absolutePath}"
+                          }
+                        }.onSuccess {
+                          withContext(Dispatchers.Main) {
+                            fontsCacheSize = 0L
+                            fontsFileCount = 0
+                            Toast
+                              .makeText(
+                                context,
+                                fontsCacheClearedMessage,
+                                Toast.LENGTH_SHORT,
+                              ).show()
+                          }
+                        }.onFailure { error ->
+                          withContext(Dispatchers.Main) {
+                            Toast
+                              .makeText(
+                                context,
+                                context.getString(
+                                  R.string.pref_failed_to_clear,
+                                  error.message ?: context.getString(R.string.generic_unknown_error),
+                                ),
+                                Toast.LENGTH_LONG,
+                              ).show()
+                          }
                         }
                       }
-                    }
-                  },
-                )
+                    },
+                  )
+                }
               }
             }
           }

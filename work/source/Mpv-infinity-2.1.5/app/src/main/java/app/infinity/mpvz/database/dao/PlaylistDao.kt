@@ -41,12 +41,21 @@ interface PlaylistDao {
 
   @Query("""DELETE FROM PlaylistItemEntity WHERE filePath IN (:paths)
     AND playlistId IN (SELECT id FROM PlaylistEntity WHERE isAudio=1 AND name='Favorites' COLLATE NOCASE)""")
-  suspend fun deleteMusicFavoritePaths(paths:List<String>)
+  suspend fun deleteMusicFavoritePaths(paths:List<String>):Int
 
   @Transaction
-  suspend fun removeMusicFavoriteGroup(paths:List<String>) {
-    // Keep below SQLite's bind-variable limit; all chunks commit together.
-    paths.distinct().chunked(400).forEach { deleteMusicFavoritePaths(it) }
+  suspend fun removeMusicFavoriteGroup(paths:List<String>,valid:()->Boolean = {true}) {
+    check(valid()){"账号已变化，请重新打开列表"}
+    val keys=paths.distinct()
+    val current=musicFavoriteEntries().mapTo(hashSetOf()){it.filePath}
+    // The caller selected actual rows; stale selection is not a successful deletion.
+    check(keys.all(current::contains)){"收藏已变化，请重新选择"}
+    // Keep below SQLite's bind-variable limit; a changed scope rolls back every chunk.
+    keys.chunked(400).forEach {
+      check(valid()){"账号已变化，请重新打开列表"}
+      check(deleteMusicFavoritePaths(it)>=it.size){"收藏已变化，请重新选择"}
+    }
+    check(valid()){"账号已变化，请重新打开列表"}
   }
 
   @Query("""SELECT i.* FROM PlaylistItemEntity i INNER JOIN PlaylistEntity p ON p.id=i.playlistId
@@ -64,6 +73,7 @@ interface PlaylistDao {
     val existing=musicFavoriteEntries()
     val byPath=existing.associateBy{it.filePath}
     val pending=items.distinctBy{it.first}.filter{it.first !in byPath}
+    check(valid()){"账号已变化，请重新打开列表"}
     if(pending.isEmpty())return 0
     val now=maxOf(System.currentTimeMillis(),(existing.maxOfOrNull{it.addedAt}?:0L)+1)
     val playlistId=getAllPlaylists().firstOrNull{it.isAudio&&it.name.equals("Favorites",ignoreCase=true)}?.id
@@ -80,11 +90,14 @@ interface PlaylistDao {
   }
 
   @Transaction
-  suspend fun changeMusicFavorite(path:String,title:String,desired:Boolean?):Boolean {
+  suspend fun changeMusicFavorite(path:String,title:String,desired:Boolean?,valid:()->Boolean = {true}):Boolean {
+    check(valid()){"账号已变化，请重新打开列表"}
     val existing=musicFavoriteEntriesByPath(path)
     val liked=desired?:existing.isEmpty()
+    check(valid()){"账号已变化，请重新打开列表"}
     if(!liked){
       if(existing.isNotEmpty()) deletePlaylistItems(existing)
+      check(valid()){"账号已变化，请重新打开列表"}
       return false
     }
     if(existing.isNotEmpty()) return true
@@ -96,6 +109,7 @@ interface PlaylistDao {
       playlistId=playlistId,filePath=path,fileName=title,
       position=(getMaxPosition(playlistId)?:-1)+1,addedAt=now,
     ))
+    check(valid()){"账号已变化，请重新打开列表"}
     return true
   }
 
@@ -365,3 +379,4 @@ interface PlaylistDao {
     private const val PLAYLIST_WRITE_CHUNK_SIZE = 500
   }
 }
+

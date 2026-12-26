@@ -31,8 +31,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
-import org.json.JSONObject
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.io.File
@@ -46,29 +44,30 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   }
   private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
   private val prefs=app.getSharedPreferences("mediaspace_local_audio_v1",Context.MODE_PRIVATE)
+  // Keep progress ticks out of the large catalog XML. Old versions can still read state_v2.
+  private val progressPrefs=app.getSharedPreferences("mediaspace_local_audio_progress_v1",Context.MODE_PRIVATE)
   private val playlists:PlaylistRepository by inject()
   private val audioPreferences:AudioPreferences by inject()
   private val mutations=Mutex()
   private val playbackMutations=Mutex()
   private data class PendingSave(val state:LocalAudioSnapshot,val timeline:LocalAudioTimeline)
   private val writes=Channel<PendingSave>(Channel.CONFLATED)
-  private val restored=runCatching{JSONObject(prefs.getString("state_v2",null) ?: prefs.getString("state","{}")!!)}.getOrDefault(JSONObject())
-  private fun JSONObject.strings(key:String)=optJSONArray(key)?.let{a->List(a.length()){a.getString(it)}}?:emptyList()
-  private fun readTracks()=restored.optJSONArray("tracks")?.let{a->(0 until a.length()).mapNotNull { index ->
-    val j = a.optJSONObject(index) ?: return@mapNotNull null
-    if (listOf("id", "uri", "title").any { j.opt(it) !is String }) return@mapNotNull null
-    LocalAudioTrack(j.getString("id"),j.getString("uri"),j.getString("title"),j.optString("artist"),
-      j.optLong("duration"),j.optString("artwork").takeIf{it.isNotBlank()},
-      album=j.optString("album").takeIf{j.has("album")},albumArtist=j.optString("albumArtist"))
-  }}?:emptyList()
-  private val initial = restoreAudioQueue(
-    LocalAudioSnapshot(
-      tracks=readTracks(), imports=restored.strings("imports"), history=restored.strings("history"),
-      queue=restored.strings("queue"), currentId=restored.optString("current").takeIf { it.isNotBlank() },
-      mode=runCatching{LocalAudioMode.valueOf(restored.optString("mode","SEQUENCE"))}.getOrDefault(LocalAudioMode.SEQUENCE),
-    ), LocalAudioTimeline(restored.optLong("position"),restored.optLong("duration")),
+  private val restored=MusicSnapshotRestore.read(
+    readRaw={prefs.getString("state_v2",null) ?: prefs.getString("state",null)},
+    empty={LocalAudioSnapshot() to LocalAudioTimeline()},decode=::decodeLocalAudioSnapshot,
   )
-  private val mutableState=MutableStateFlow(initial.first)
+  private val initial=if(!restored.canWrite)restored.value else runCatching {
+    val generation=prefs.getString("progress_revision",null)
+    val revision=prefs.getString("state_v2",null)?.let{encoded->generation?.let{audioSnapshotRevision(it,encoded)}}
+    val savedRevision=progressPrefs.getString("revision",null)
+    val current=progressPrefs.getString("current",null)
+    val checkpoint=if(savedRevision!=null&&current!=null)LocalAudioProgressCheckpoint(savedRevision,current,
+      LocalAudioTimeline(progressPrefs.getLong("position",-1L),progressPrefs.getLong("duration",-1L)))else null
+    restoreAudioProgress(restored.value,revision,checkpoint)
+  }.getOrDefault(restored.value)
+  private val mutableState=MutableStateFlow(
+    if(restored.canWrite) initial.first else initial.first.copy(error=LOCAL_SNAPSHOT_UNREADABLE),
+  )
   override val state=mutableState.asStateFlow()
   private val mutableTimeline=MutableStateFlow(initial.second)
   override val timeline=mutableTimeline.asStateFlow()
@@ -171,12 +170,29 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     }
     scope.launch(Dispatchers.IO){
       val codec=LocalAudioSnapshotCodec()
-      var previous:String?=null
+      var previous:PendingSave?=null
+      var revision:String?=null
       for(snapshot in writes){
-        val encoded=codec.encode(snapshot.state,snapshot.timeline)
-        if(encoded==previous)continue
-        if(prefs.edit().putString("state_v2",encoded).commit())previous=encoded
-        else withContext(Dispatchers.Main){fail("无法保存本地音乐状态，请检查设备存储空间")}
+        if(!restored.canWrite)continue
+        try {
+          val last=previous
+          if(last==null||!samePersistentAudioState(last.state,snapshot.state)){
+            val encoded=codec.encode(snapshot.state,snapshot.timeline)
+            val nextGeneration=UUID.randomUUID().toString()
+            val nextRevision=audioSnapshotRevision(nextGeneration,encoded)
+            // A separate generation key and the exact state_v2 digest prevent reuse even
+            // when a new catalog serializes to the same bytes or an older version rewrites it.
+            check(prefs.edit().putString("state_v2",encoded).putString("progress_revision",nextGeneration).commit())
+            revision=nextRevision
+            previous=snapshot
+          } else if(last.timeline!=snapshot.timeline&&snapshot.state.currentId!=null){
+            check(progressPrefs.edit().putString("revision",checkNotNull(revision))
+              .putString("current",snapshot.state.currentId).putLong("position",snapshot.timeline.positionMs)
+              .putLong("duration",snapshot.timeline.durationMs).commit())
+            previous=snapshot
+          }
+        } catch(e:CancellationException){throw e}
+        catch(_:Exception){withContext(Dispatchers.Main){fail("无法保存本地音乐状态，请检查设备存储空间")}}
       }
     }
     scope.launch {
@@ -215,8 +231,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
           history=if(current!=null&&session.phase in setOf(PlaybackPhase.READY,PlaybackPhase.BACKGROUND)) (listOf(current)+old.history.filterNot{it==current}).take(100) else old.history)}
         session.error?.takeIf{session.phase==PlaybackPhase.ERROR}?.let{
           val online=current?.startsWith("online:")==true
-          val detail=if(online)OnlineMusic.get(app).status.value.takeIf{message->message.startsWith("播放失败")||message.startsWith("本次点歌")||message.startsWith("音源尝试")} else null
-          fail(if(detail!=null)detail else if(online)"在线播放加载失败，请重试；可能是音源解析或音频连接失败" else "音频加载失败，请确认文件仍可读取")
+          fail(if(online)it.takeIf{message->message.isNotBlank()}?:"在线播放加载失败，请重试" else "音频加载失败，请确认文件仍可读取")
         }
         if(session.phase==PlaybackPhase.READY&&!MediaPlaybackService.activityForeground)PlaybackSession.markBackground()
         save()
@@ -230,6 +245,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   private fun fail(message:String){mutableState.update{it.copy(error=message)}}
   override fun clearError(){mutableState.update{it.copy(error=null)}}
   private fun save(){
+    if(!restored.canWrite)return // Never overwrite an unreadable/partial snapshot.
     // Immutable state references only: JSON work and storage belong to the IO consumer.
     writes.trySend(PendingSave(state.value,timeline.value))
   }
@@ -268,6 +284,7 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     }
   }
   override fun importDocuments(uris:List<String>){
+    if(!restored.canWrite){fail(LOCAL_SNAPSHOT_UNREADABLE);return}
     if(uris.isEmpty()||importJob?.isActive==true)return
     mutableState.update{it.copy(importing=true,error=null)}
     importJob=scope.launch{
@@ -540,12 +557,15 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     val initial=state.value
     val ids=initial.favoriteGroups[id]?.filter { it in initial.favorites }.orEmpty()
     if(ids.size<2){changeFavorite(id,false,null);return}
+    val captured=activeFavoriteScopes.value
+    val revision=OnlineMusic.get(app).platformAccountRevision.value
+    fun valid()=captured==activeFavoriteScopes.value&&revision==OnlineMusic.get(app).platformAccountRevision.value&&ids.all(::availableToCurrentAccount)
     scope.launch { mutations.withLock {
-      if(ids.any { !availableToCurrentAccount(it) } || state.value.favoriteGroups[id]!=initial.favoriteGroups[id]){
+      if(!valid()||ids.any { !availableToCurrentAccount(it) } || state.value.favoriteGroups[id]!=initial.favoriteGroups[id]){
         fail("收藏或账号已变化，请重新选择");return@withLock
       }
       try {
-        withContext(Dispatchers.IO){playlists.removeMusicFavoriteGroup(ids)}
+        withContext(Dispatchers.IO){playlists.removeMusicFavoriteGroup(ids,::valid)}
         mutableState.update { old -> old.copy(favorites=old.favorites-ids.toSet(),
           favoriteOrder=old.favoriteOrder.filterNot { it in ids }) }
       } catch(e:CancellationException){ throw e }
@@ -563,11 +583,13 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     if(groups.isEmpty()){onResult(true);return}
     val requested=groups.mapValues { it.value.toList() }
     val scopes=activeFavoriteScopes.value
+    val revision=OnlineMusic.get(app).platformAccountRevision.value
+    fun valid()=scopes==activeFavoriteScopes.value&&revision==OnlineMusic.get(app).platformAccountRevision.value
     scope.launch { mutations.withLock {
       val current=state.value
       val members=requested.values.flatten().distinct()
       val tracks=current.tracks.associateBy{it.id}
-      if(scopes!=activeFavoriteScopes.value ||
+      if(!valid() ||
         requested.any{(id,group)->id !in current.favorites ||
           (!exact&&group!=(current.favoriteGroups[id]?:listOf(id)))} ||
         members.any{it !in current.favorites || !availableToCurrentAccount(it) || it !in tracks}){
@@ -576,8 +598,8 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       try {
         val paths=members.map{tracks.getValue(it).favoriteKey()}
         // One transaction and one Room invalidation; the existing observer publishes the result.
-        withContext(Dispatchers.IO){playlists.removeMusicFavoriteBatch(paths)}
-        onResult(true)
+        withContext(Dispatchers.IO){playlists.removeMusicFavoriteBatch(paths,::valid)}
+        onResult(valid())
       }catch(e:CancellationException){throw e}
       catch(_:Exception){fail("收藏更新失败，请重试");onResult(false)}
     } }
@@ -585,7 +607,8 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   override suspend fun addFavoritesOrdered(ids:List<String>):BulkFavoriteResult=mutations.withLock {
     val captured=activeFavoriteScopes.value
     val unique=ids.distinct()
-    fun valid()=activeFavoriteScopes.value==captured && unique.all(::availableToCurrentAccount)
+    val revision=OnlineMusic.get(app).platformAccountRevision.value
+    fun valid()=activeFavoriteScopes.value==captured && revision==OnlineMusic.get(app).platformAccountRevision.value && unique.all(::availableToCurrentAccount)
     check(valid()){"账号已变化，请重新打开列表"}
     val snapshot=state.value
     val byId=snapshot.tracks.associateBy{it.id}
@@ -607,13 +630,16 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     if(!availableToCurrentAccount(id)){fail("账号已切换，请重新打开当前列表");onResult?.invoke(false);return@withLock}
     val track=state.value.tracks.firstOrNull{it.id==id}
     if(track==null){fail("歌曲信息暂未加载，请重新打开后再收藏");onResult?.invoke(false);return@withLock}
+    val captured=activeFavoriteScopes.value
+    val revision=OnlineMusic.get(app).platformAccountRevision.value
+    fun valid()=captured==activeFavoriteScopes.value&&revision==OnlineMusic.get(app).platformAccountRevision.value&&availableToCurrentAccount(id)
     try{
-      val liked=withContext(Dispatchers.IO){playlists.changeMusicFavorite(track.favoriteKey(),track.title,desired)}
-      if(availableToCurrentAccount(id))mutableState.update{old->
+      val liked=withContext(Dispatchers.IO){playlists.changeMusicFavorite(track.favoriteKey(),track.title,desired,::valid)}
+      if(valid())mutableState.update{old->
         val order=if(liked)listOf(id)+old.favoriteOrder.filterNot{it==id}else old.favoriteOrder.filterNot{it==id}
         old.copy(favorites=if(liked)old.favorites+id else old.favorites-id,favoriteOrder=order)
       }
-      onResult?.invoke(true)
+      onResult?.invoke(valid())
     }catch(e:CancellationException){throw e}
     catch(_:Exception){fail("收藏更新失败，请重试");onResult?.invoke(false)}
   }}}
@@ -630,8 +656,8 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
       val items=remaining.mapNotNull{id->old.tracks.firstOrNull{it.id==id}?.playbackItem()};PlaybackSession.replaceQueue(items,items.indexOfFirst{it.stableId==next},isExplicitQueue=true)
     }else{mutableState.update{it.copy(queue=remaining,currentId=next,playing=false)};save()}
   }
-  override fun removeImportRecords(ids:Set<String>){mutableState.update{it.copy(imports=it.imports.filterNot{value->value in ids})};save()}
-  override fun removeHistory(ids:Set<String>){mutableState.update{it.copy(history=it.history.filterNot{value->value in ids})};save()}
+  override fun removeImportRecords(ids:Set<String>){if(!restored.canWrite){fail(LOCAL_SNAPSHOT_UNREADABLE);return};mutableState.update{it.copy(imports=it.imports.filterNot{value->value in ids})};save()}
+  override fun removeHistory(ids:Set<String>){if(!restored.canWrite){fail(LOCAL_SNAPSHOT_UNREADABLE);return};mutableState.update{it.copy(history=it.history.filterNot{value->value in ids})};save()}
   fun onFrontendResumed(){if(PlaybackSession.isInitialized&&connectedToSession&&!MediaPlaybackService.activityForeground){PlaybackSession.markBackground()}}
   private var openPlayerRequest=0L
   private fun attachableFullPlayerTrack():LocalAudioTrack? {
@@ -665,3 +691,4 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
     save()
   }
 }
+

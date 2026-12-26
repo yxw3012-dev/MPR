@@ -22,6 +22,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -66,20 +69,27 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
   }
 }
 @Composable internal fun MediaHeading(word:String,subtitle:String,reading:Boolean) {
-  val measurer=rememberTextMeasurer()
-  val width=measurer.measure(word,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(850),fontSize=64.sp,letterSpacing=(-.06).em),softWrap=false).size.width
-  val density=androidx.compose.ui.platform.LocalDensity.current
-  BoxWithConstraints(Modifier.fillMaxWidth()) {val available=with(density){(maxWidth-64.dp).toPx()};MusicPageHeading(word,subtitle,(64f*(available/width.coerceAtLeast(1)).coerceAtMost(1f)).toInt().coerceAtLeast(34),eyebrow=if(reading)"01 / READING SPACE" else "01 / VISUAL SPACE")}
+  MusicPageHeading(word,subtitle,eyebrow=if(reading)"01 / READING SPACE" else "01 / VISUAL SPACE")
 }
 @Composable internal fun MediaHomeTitle(word:String,tagline:String,eyebrow:String) {
   MusicEyebrow(eyebrow);Spacer(Modifier.height(MprDesign.s16))
-  BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=MprDesign.headingLine.dp).musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
-    val measurer=rememberTextMeasurer();val density=androidx.compose.ui.platform.LocalDensity.current
-    val measured=listOf("MUSIC.","FRAMES.","READ.").maxOf { title -> measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(MprDesign.headingWeight),fontSize=MprDesign.headingSize.sp,letterSpacing=(-.095).em),softWrap=false).size.width }
-    val size=(MprDesign.headingSize.toFloat()*(with(density){maxWidth.toPx()}/measured.coerceAtLeast(1)).coerceAtMost(1f)).toInt()
-    MusicLabel(word,size=size,line=MprDesign.headingLine,weight=MprDesign.headingWeight,color=MusicVisual.heading,spacing=(-.095).em,opticalStart=true,accentPeriod=true)
+  BoxWithConstraints(Modifier.fillMaxWidth().musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
+    val measurer=rememberTextMeasurer()
+    val widestAt: (Int)->Int = { candidate ->
+      listOf("MUSIC.","FRAMES.","READ.").maxOf { title ->
+        measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(MprDesign.headingWeight),
+          fontSize=candidate.sp,letterSpacing=(-.095).em),softWrap=false).size.width
+      }
+    }
+    val size=MprLayoutPolicy.fittedHeadingSize(MprDesign.headingSize,constraints.maxWidth,widestAt)
+    MusicLabel(word,Modifier.semantics{heading()},size=size,line=size+4,weight=MprDesign.headingWeight,
+      color=MusicVisual.heading,spacing=(-.095).em,opticalStart=true,accentPeriod=true,editorial=true)
   }
-  Spacer(Modifier.height(MprDesign.s8));Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){MusicLabel(tagline,size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,color=MusicVisual.subtitle,spacing=1.2.sp,editorial=true)}
+  Spacer(Modifier.height(MprDesign.s8))
+  Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){
+    MusicLabel(tagline,size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,color=MusicVisual.subtitle,
+      spacing=1.2.sp,editorial=true,maxLines=2)
+  }
 }
 @Composable internal fun MediaTopBar(onBack:()->Unit,onSearch:()->Unit,onMenu:()->Unit,showMenu:Boolean=true) {
   Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp,end=8.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -88,26 +98,67 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
     if(showMenu)MusicAction(R.drawable.ms_menu,"菜单",Modifier.height(40.dp),visual=48.dp,onClick=onMenu)
   }
 }
-@Composable internal fun MediaHomeEntry(title:String,caption:String,glyph:MprGlyph,modifier:Modifier=Modifier,onClick:()->Unit) {
-  Column(modifier) {
-    MusicRule()
-    Row(Modifier.fillMaxWidth().quietClick(onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.Top,
-      horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)){
-      MprLineIcon(glyph,Modifier.size(20.dp))
-      Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)){
-        MusicLabel(title,size=13,line=20,weight=700,color=MusicVisual.heading,maxLines=2)
-        MusicLabel(caption,size=11,line=16,color=MusicVisual.caption,maxLines=2)
+/** Editorial shortcuts, with an adaptive one-column fallback for narrow layouts and large fonts. */
+@Composable internal fun MediaHomeEntryPair(
+  first:@Composable (Modifier)->Unit,
+  second:@Composable (Modifier)->Unit,
+) {
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    if(MprLayoutPolicy.useColumns(maxWidth.value,2,128f,12f,LocalDensity.current.fontScale)) {
+      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
+        first(Modifier.weight(1f).fillMaxHeight());second(Modifier.weight(1f).fillMaxHeight())
       }
+    } else {
+      Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
+        first(Modifier.fillMaxWidth());second(Modifier.fillMaxWidth())
+      }
+    }
+  }
+  Spacer(Modifier.height(MprDesign.s8))
+}
+@Composable internal fun MediaHomeEntry(title:String,caption:String,glyph:MprGlyph,modifier:Modifier=Modifier,onClick:()->Unit) {
+  val shape=RoundedCornerShape(12.dp)
+  Column(modifier.heightIn(min=112.dp).clip(shape).background(MusicVisual.surface)
+    .border(MprDesign.ruleWidth,MprDesign.divider,shape)
+    .clickable(role=Role.Button,onClick=onClick).padding(MprDesign.s12),
+    verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+      MprLineIcon(glyph,Modifier.size(24.dp),mprReadableAccent())
+      Spacer(Modifier.weight(1f))
+      MusicAsset(R.drawable.ms_chevron_black,Modifier.size(16.dp),tint=MusicVisual.secondary)
+    }
+    Column(verticalArrangement=Arrangement.spacedBy(MprDesign.s4)) {
+      MusicLabel(title,size=15,line=22,weight=700,color=MusicVisual.heading,maxLines=2)
+      MusicLabel(caption,size=12,line=18,color=MusicVisual.caption,maxLines=3)
     }
   }
 }
 @Composable internal fun MediaHomeFullEntry(title:String,glyph:MprGlyph,onClick:()->Unit) {
-  MusicRule()
-  Row(Modifier.fillMaxWidth().quietClick(onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.CenterVertically,
-    horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)){
-    MprLineIcon(glyph,Modifier.size(20.dp));MusicLabel(title,size=13,line=20,weight=700,color=MusicVisual.heading)
+  val shape=RoundedCornerShape(12.dp)
+  Row(Modifier.fillMaxWidth().heightIn(min=56.dp).clip(shape).border(MprDesign.ruleWidth,MprDesign.divider,shape)
+    .clickable(role=Role.Button,onClick=onClick).padding(MprDesign.s12),verticalAlignment=Alignment.CenterVertically,
+    horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
+    MprLineIcon(glyph,Modifier.size(24.dp),mprReadableAccent())
+    MusicLabel(title,Modifier.weight(1f),size=15,line=22,weight=700,color=MusicVisual.heading,maxLines=2)
+    MusicAsset(R.drawable.ms_chevron_black,Modifier.size(16.dp),tint=MusicVisual.secondary)
   }
-  MusicRule()
+}
+
+/** Use a quiet empty state instead of unexplained whitespace. Existing callbacks own every action. */
+@Composable internal fun MediaEmptyState(
+  glyph:MprGlyph,title:String,description:String,modifier:Modifier=Modifier,
+  actionLabel:String?=null,onAction:(()->Unit)?=null,
+) {
+  val shape=RoundedCornerShape(12.dp)
+  Column(modifier.fillMaxWidth().background(MusicVisual.surface,shape).border(MprDesign.ruleWidth,MprDesign.divider,shape)
+    .padding(MprDesign.s16),verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
+    MprLineIcon(glyph,Modifier.size(28.dp),mprReadableAccent())
+    MusicLabel(title,size=16,line=24,weight=700,maxLines=2)
+    MusicLabel(description,size=13,line=20,color=MusicVisual.secondary,maxLines=5)
+    if(actionLabel!=null&&onAction!=null)QuietTextButton(onAction){
+      MusicLabel(actionLabel,size=14,line=20,weight=700,color=mprReadableAccent(),maxLines=2)
+    }
+  }
 }
 @Composable internal fun MediaImage(asset:Int,modifier:Modifier,label:String?=null,fit:Boolean=false) {
   if(asset>=0)Image(painterResource(asset),label,modifier,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)
@@ -126,10 +177,21 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
           Spacer(Modifier.height(16.dp));content()
         }
         Spacer(Modifier.height(24.dp))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-          if(showCancel)SheetActionButton("取消",Modifier.weight(1f),onClick=onClose)
-          if(secondary!=null)SheetActionButton(secondary,Modifier.weight(1f),onClick=onSecondary)
-          SheetActionButton(primary,Modifier.weight(1f),primary=true,enabled=enabled,onClick=onConfirm)
+        val actionCount=1+(if(showCancel)1 else 0)+(if(secondary!=null)1 else 0)
+        BoxWithConstraints(Modifier.fillMaxWidth()){
+          if(MprLayoutPolicy.useColumns(maxWidth.value,actionCount,80f,8f,LocalDensity.current.fontScale)){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+              if(showCancel)SheetActionButton("取消",Modifier.weight(1f),onClick=onClose)
+              if(secondary!=null)SheetActionButton(secondary,Modifier.weight(1f),onClick=onSecondary)
+              SheetActionButton(primary,Modifier.weight(1f),primary=true,enabled=enabled,onClick=onConfirm)
+            }
+          }else{
+            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+              SheetActionButton(primary,Modifier.fillMaxWidth(),primary=true,enabled=enabled,onClick=onConfirm)
+              if(secondary!=null)SheetActionButton(secondary,Modifier.fillMaxWidth(),onClick=onSecondary)
+              if(showCancel)SheetActionButton("取消",Modifier.fillMaxWidth(),onClick=onClose)
+            }
+          }
         }
       }
     }
@@ -137,10 +199,10 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
 }
 
 @Composable internal fun MediaNameField(value:String,onValue:(String)->Unit,hint:String) {
-  BasicTextField(value,{onValue(it.take(40))},Modifier.fillMaxWidth().height(40.dp).background(MusicVisual.surface,RoundedCornerShape(8.dp)).padding(horizontal=16.dp,vertical=10.dp),singleLine=true,textStyle=TextStyle(fontFamily=MusicVisual.body,fontSize=12.sp,lineHeight=20.sp,color=MusicVisual.ink),cursorBrush=SolidColor(MusicVisual.ink),decorationBox={inner->Box{if(value.isEmpty())MusicLabel(hint,size=12,line=20,color=MusicVisual.secondary);inner()}})
+  BasicTextField(value,{onValue(it.take(40))},Modifier.fillMaxWidth().heightIn(min=40.dp).background(MusicVisual.surface,RoundedCornerShape(8.dp)).padding(horizontal=16.dp,vertical=10.dp),singleLine=true,textStyle=TextStyle(fontFamily=MusicVisual.body,fontSize=12.sp,lineHeight=20.sp,color=MusicVisual.ink),cursorBrush=SolidColor(MusicVisual.ink),decorationBox={inner->Box{if(value.isEmpty())MusicLabel(hint,size=12,line=20,color=MusicVisual.secondary);inner()}})
 }
 @Composable internal fun MediaPickerRow(name:String,caption:String,image:Int,checked:Boolean,onClick:()->Unit) {
-  Row(Modifier.fillMaxWidth().height(56.dp).quietClick(onClick),verticalAlignment=Alignment.CenterVertically) {
+  Row(Modifier.fillMaxWidth().heightIn(min=56.dp).quietClick(onClick).padding(vertical=MprDesign.s4),verticalAlignment=Alignment.CenterVertically) {
     MediaImage(image,Modifier.size(36.dp).clip(RoundedCornerShape(4.dp)))
     Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){MusicLabel(name,size=13,line=20);MusicLabel(caption,size=11,line=16,color=MusicVisual.secondary)}
     BatchCheckboxGlyph(checked,Modifier.size(22.dp))

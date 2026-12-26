@@ -83,7 +83,8 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   private data class Node(val id:Int,val key:String,var uri:String,var name:String,var video:Boolean,var time:Long,var seconds:Int,
     var present:Boolean=true,var removed:Boolean=false,var album:Int?=null,var recent:Boolean=false,var owned:Boolean=false,
     var original:String="",var originalRelative:String="",var originalName:String="",var mime:String="",var digest:String="",
-    var restoreHint:String="",var nextUri:String="",var sourcePending:Boolean=false,var deletePending:Boolean=false,var legacyKind:Int=0,var legacyId:Long=0)
+    var restoreHint:String="",var nextUri:String="",var sourcePending:Boolean=false,var deletePending:Boolean=false,var legacyKind:Int=0,var legacyId:Long=0,
+    var pendingDeleteMode:String="",var pendingRestoreUri:String="")
   private data class Source(val key:String,val media:GalleryMedia,val folderKey:String?,val folderName:String?,val owned:Boolean=false,val original:String="",val legacyKind:Int=0,val legacyId:Long=0,val videoFolder:Long?=null,val imageFolder:Long?=null)
   private class OperationCancelled:IOException()
   init {scope.launch{try{
@@ -167,7 +168,7 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     if(!registry.baseFile.exists())return
     try{val json=registry.openRead().bufferedReader().use{JSONObject(it.readText())}
       json.optJSONArray("albums")?.let{a->repeat(a.length()){val r=a.getJSONObject(it);val id=r.getInt("id");albums[id]=Album(id,r.getString("name"),r.getString("key"),r.optLong("vf").takeIf{it>0},r.optLong("if").takeIf{it>0},r.optInt("parent",Int.MIN_VALUE).takeIf{it!=Int.MIN_VALUE})}}
-      json.optJSONArray("nodes")?.let{a->repeat(a.length()){val r=a.getJSONObject(it);nodes+=Node(it,r.getString("key"),r.getString("uri"),r.getString("name"),r.getBoolean("video"),r.getLong("time"),r.optInt("seconds"),false,r.optBoolean("removed"),r.optInt("album",Int.MIN_VALUE).takeIf{v->v!=Int.MIN_VALUE},r.optBoolean("recent"),r.optBoolean("owned"),r.optString("original"),r.optString("relative"),r.optString("originalName"),r.optString("mime"),r.optString("digest"),r.optString("hint"),r.optString("next"),r.optBoolean("sourcePending"),r.optBoolean("deletePending"),r.optInt("legacyKind"),r.optLong("legacyId"))}}
+      json.optJSONArray("nodes")?.let{a->repeat(a.length()){val r=a.getJSONObject(it);nodes+=Node(it,r.getString("key"),r.getString("uri"),r.getString("name"),r.getBoolean("video"),r.getLong("time"),r.optInt("seconds"),false,r.optBoolean("removed"),r.optInt("album",Int.MIN_VALUE).takeIf{v->v!=Int.MIN_VALUE},r.optBoolean("recent"),r.optBoolean("owned"),r.optString("original"),r.optString("relative"),r.optString("originalName"),r.optString("mime"),r.optString("digest"),r.optString("hint"),r.optString("next"),r.optBoolean("sourcePending"),r.optBoolean("deletePending"),r.optInt("legacyKind"),r.optLong("legacyId"),r.optString("pendingDeleteMode"),r.optString("pendingRestoreUri"))}}
       json.optJSONArray("ignored")?.let{a->repeat(a.length()){ignored+=a.getString(it)}}
       json.optJSONObject("restoredNames")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);restoredNames[k]=MutableList(a.length()){a.getString(it)}.toMutableSet()}}
       initialSources=false
@@ -175,7 +176,7 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   }
   private fun save(){
     check(!readOnly){"相册记录只读，未修改原文件"}
-    val rows=nodes.map{n->JSONObject().put("key",n.key).put("uri",n.uri).put("name",n.name).put("video",n.video).put("time",n.time).put("seconds",n.seconds).put("removed",n.removed).put("album",n.album?:Int.MIN_VALUE).put("recent",n.recent).put("owned",n.owned).put("original",n.original).put("relative",n.originalRelative).put("originalName",n.originalName).put("mime",n.mime).put("digest",n.digest).put("hint",n.restoreHint).put("next",n.nextUri).put("sourcePending",n.sourcePending).put("deletePending",n.deletePending).put("legacyKind",n.legacyKind).put("legacyId",n.legacyId)}
+    val rows=nodes.map{n->JSONObject().put("key",n.key).put("uri",n.uri).put("name",n.name).put("video",n.video).put("time",n.time).put("seconds",n.seconds).put("removed",n.removed).put("album",n.album?:Int.MIN_VALUE).put("recent",n.recent).put("owned",n.owned).put("original",n.original).put("relative",n.originalRelative).put("originalName",n.originalName).put("mime",n.mime).put("digest",n.digest).put("hint",n.restoreHint).put("next",n.nextUri).put("sourcePending",n.sourcePending).put("deletePending",n.deletePending).put("legacyKind",n.legacyKind).put("legacyId",n.legacyId).put("pendingDeleteMode",n.pendingDeleteMode).put("pendingRestoreUri",n.pendingRestoreUri)}
     val json=JSONObject().put("nodes",JSONArray(rows)).put("albums",JSONArray(albums.values.map{a->JSONObject().put("id",a.id).put("name",a.name).put("key",a.key).put("vf",a.videoFolder?:0).put("if",a.imageFolder?:0).put("parent",a.parentId?:Int.MIN_VALUE)})).put("ignored",JSONArray(ignored.toList())).put("restoredNames",JSONObject().apply{restoredNames.forEach{(k,v)->put(k,JSONArray(v.toList()))}})
     val stream=registry.startWrite();try{stream.write(json.toString().toByteArray());registry.finishWrite(stream)}catch(e:Exception){registry.failWrite(stream);throw e}
   }
@@ -184,7 +185,18 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     if(next.isFile&&!old.exists()){node.uri=node.nextUri;node.album=next.parentFile?.name?.toIntOrNull();node.recent=false;updateLegacyPath(node,next.path);updateLegacyFolder(node,albums[node.album])}
     node.nextUri=""
   }
-    if(node.deletePending){val file=File(Uri.parse(node.uri).path!!);if(node.owned&&owns(file)&&(!file.exists()||file.delete())){deleteLegacy(node);node.removed=true;node.deletePending=false}else{node.removed=false;node.deletePending=false}}
+    if(node.deletePending){
+      val file=File(Uri.parse(node.uri).path!!)
+      val restoreIntegrity=if(node.pendingDeleteMode==GalleryImportPolicy.Operation.RESTORE.name&&file.exists()){
+        val target=node.pendingRestoreUri.takeIf{it.isNotBlank()}?.let(Uri::parse)
+        target!=null&&verifiedRestoreTarget(node,target)&&managedDigestOrNull(node)==node.digest
+      }else false
+      val allowed=GalleryImportPolicy.mayCompletePendingDeletion(node.pendingDeleteMode,file.exists(),restoreIntegrity)
+      if(node.owned&&owns(file)&&allowed&&(!file.exists()||file.delete())){
+        deleteLegacy(node);node.removed=true
+      }else node.removed=false
+      clearDeleteJournal(node)
+    }
   }}
   private fun publish(busy:Boolean=operation?.isActive==true,error:String?=mutable.value.error){
     val media=nodes.map{n->val present=!n.removed&&n.owned&&runCatching{File(Uri.parse(n.uri).path!!).let{owns(it)&&it.isFile}}.getOrDefault(false);GalleryMedia(n.id,n.uri,n.name,n.video,n.time,n.seconds,if(n.recent)"最近"else albums[n.album]?.name.orEmpty(),present)}
@@ -285,11 +297,20 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
       mutableImportProgress.value=com.mediaspace.prototype.GalleryImportProgress(index+1,documents.size)
       val uri=Uri.parse(raw);try{app.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)}catch(_:Exception){runCatching{app.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}}
       val name=name(uri);val mime=app.contentResolver.getType(uri).orEmpty();require(mime.startsWith("image/")||mime.startsWith("video/")){"请选择照片或视频"}
-      val same=nodes.firstOrNull{!it.removed&&(it.original==raw||it.uri==raw||canonical(it.uri)==canonical(raw)||it.original.isNotBlank()&&canonical(it.original)==canonical(raw))}
-      if(same?.owned==true&&same.digest==digest(uri))continue
+      val matches=nodes.filter{!it.removed&&(it.original==raw||it.uri==raw||canonical(it.uri)==canonical(raw)||it.original.isNotBlank()&&canonical(it.original)==canonical(raw))}
+      val ownedMatches=matches.filter{it.owned}
+      if(ownedMatches.isNotEmpty()){
+        val currentDigest=digest(uri)
+        // Skip only a verified duplicate; it does not qualify for original deletion this time.
+        if(ownedMatches.any{GalleryImportPolicy.hasVerifiedCopy(it.digest,managedDigestOrNull(it),currentDigest)})continue
+      }
+      // A changed URI must never pass through adopt's owned-node fast path. Preserve the
+      // old managed copy and create an independent, verified copy of the newly selected bytes.
+      val same=matches.firstOrNull{!it.owned&&it.uri==raw}
       val node=same?:Node(nodes.size,"import:${UUID.randomUUID()}",raw,name,mime.startsWith("video/"),System.currentTimeMillis(),0,true,recent=true)
       if(same==null)nodes+=node
-      imported+=adopt(node);ignored.remove(canonical(raw));node.removed=false;node.recent=true;node.album=null;save()
+      adopt(node);ignored.remove(canonical(raw));node.removed=false;node.recent=true;node.album=null;save()
+      imported+=node
     }catch(e:CancellationException){throw e}catch(_:Exception){failed++}
     } finally {
       mutableImportProgress.value=null
@@ -299,7 +320,7 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     if(failed>0||!deleted)throw IOException("已安全导入 ${imported.size} 项；${if(failed>0)"部分文件未导入。"else""}${if(!deleted)"部分原文件未删除，已保留安全副本"else""}")
   }}
   private suspend fun adopt(node:Node):Node{
-    if(node.owned)return node
+    require(!node.owned){"已导入的文件不可作为新文件复用"}
     val uri=Uri.parse(node.uri);val extension=node.name.substringAfterLast('.',"media").lowercase().takeIf{it.matches(Regex("[a-z0-9]{1,8}"))}?:"media"
     val staging=File(root,"incoming").apply{mkdirs()};val file=File(staging,"${UUID.randomUUID()}.$extension")
     try{val expected=copyVerified(uri,file);val declared=runCatching{app.contentResolver.query(uri,arrayOf(OpenableColumns.SIZE),null,null,null)?.use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}}.getOrNull();require(declared==null||declared<0||file.length()==declared){"原文件读取不完整，未删除原文件"};val original=uri.toString()
@@ -313,19 +334,53 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   }
   private suspend fun deleteOriginalsAfterConfirmedImport(selected:List<Node>,confirmed:Boolean):Boolean{
     require(GalleryImportPolicy.mayDeleteOriginal(GalleryImportPolicy.Operation.IMPORT,confirmed)){"未确认删除原文件"}
-    val remaining=selected.filter{node->if(node.original.isBlank())false else try{app.contentResolver.openAssetFileDescriptor(Uri.parse(node.original),"r")?.close();true}catch(_:java.io.FileNotFoundException){node.sourcePending=false;false}catch(_:Exception){true}}
-    save()
     var all=true
-    val media=remaining.mapNotNull{node->node.original.takeIf{it.isNotBlank()}?.let{raw->mediaUri(Uri.parse(raw))?.let{node to it}}}
+    val remaining=selected.filter{node->if(node.original.isBlank()){node.sourcePending=false;all=false;false}else true}
+    val media=remaining.mapNotNull{node->mediaUri(Uri.parse(node.original))?.let{node to it}}
     val mediaNodes=media.map{it.first.id}.toSet()
+    suspend fun safeToDelete(node:Node,target:Uri):Boolean{
+      val managed=managedDigestOrNull(node)
+      val original=digestOrNull(Uri.parse(node.original))
+      // SAF and MediaStore URIs can be different locators. Validate the actual delete target too.
+      val safe=GalleryImportPolicy.hasVerifiedCopy(node.digest,managed,original)&&
+        (target.toString()==node.original||digestOrNull(target)==node.digest)
+      if(!safe){node.sourcePending=false;all=false}
+      return safe
+    }
     if(media.isNotEmpty()&&Build.VERSION.SDK_INT>=30){
-      for(batch in media.chunked(500))try{val intent=MediaStore.createDeleteRequest(app.contentResolver,batch.map{it.second}).intentSender
-        if(!ask(GallerySystemRequest(UUID.randomUUID().toString(),intent)).first)all=false else batch.forEach{it.first.sourcePending=false};save()
-      }catch(_:Exception){all=false}
-    }else for((node,uri) in media)try{if(app.contentResolver.delete(uri,null,null)>0)node.sourcePending=false else all=false;save()}catch(_:Exception){all=false}
+      for(batch in media.chunked(500)){
+        val verified=batch.filter{(node,uri)->safeToDelete(node,uri)}
+        save()
+        if(verified.isEmpty())continue
+        try{
+          // A delete request would remove the media inside the OS confirmation dialog, too
+          // late for this process to revalidate content after the user responds. Request write
+          // authorization instead, then check fresh bytes immediately before each direct delete.
+          val intent=MediaStore.createWriteRequest(app.contentResolver,verified.map{it.second}).intentSender
+          val allowed=ask(GallerySystemRequest(UUID.randomUUID().toString(),intent)).first
+          if(!allowed)all=false else for((node,uri) in verified){
+            try{
+              if(!GalleryFileOperations.deleteVerifiedAfterPermission(
+                granted=true,verify={safeToDelete(node,uri)},
+                delete={app.contentResolver.delete(uri,null,null)>0}
+              ))all=false
+            }catch(e:CancellationException){throw e}catch(_:Exception){all=false}
+          }
+        }catch(e:CancellationException){throw e}catch(_:Exception){all=false}
+        finally{verified.forEach{it.first.sourcePending=false};save()}
+      }
+    }else for((node,uri) in media){
+      if(!safeToDelete(node,uri)){save();continue}
+      try{if(app.contentResolver.delete(uri,null,null)<=0)all=false}
+      catch(e:CancellationException){throw e}catch(_:Exception){all=false}
+      finally{node.sourcePending=false;save()}
+    }
     for(node in remaining.filter{it.id !in mediaNodes}){
-      val raw=node.original;if(raw.isBlank())continue
-      try{val uri=Uri.parse(raw);if(DocumentsContract.isDocumentUri(app,uri)){if(!DocumentsContract.deleteDocument(app.contentResolver,uri))all=false else node.sourcePending=false;save()}else all=false}catch(_:Exception){all=false}
+      val uri=Uri.parse(node.original)
+      if(!safeToDelete(node,uri)){save();continue}
+      try{if(!DocumentsContract.isDocumentUri(app,uri)||!DocumentsContract.deleteDocument(app.contentResolver,uri))all=false}
+      catch(e:CancellationException){throw e}catch(_:Exception){all=false}
+      finally{node.sourcePending=false;save()}
     }
     return all
   }
@@ -333,31 +388,87 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
     var failed=0;var chosenTree:Uri?=null
     for(node in ids.mapNotNull{nodes.getOrNull(it)}.filter{!it.removed})try{
       require(node.owned){"请先导入文件"}
-      if(restore){if(node.owned){if(node.digest.isBlank()){node.digest=digest(Uri.parse(node.uri));save()};val existing=node.original.takeIf{it.isNotBlank()}?.let{runCatching{digest(Uri.parse(it))==node.digest.takeIf{hash->hash.isNotBlank()}}.getOrDefault(false)}==true
-          if(!existing){val destination=if(Build.VERSION.SDK_INT>=29&&node.originalRelative.isNotBlank())restoreMedia(node)else{
+      var restoredTarget:Uri?=null
+      if(restore){
+        val current=managedDigest(node)
+        if(node.digest.isBlank()){node.digest=current;save()}
+        require(current==node.digest){"相册内文件内容与记录不符，未删除"}
+        val original=node.original.takeIf{it.isNotBlank()}?.let(Uri::parse)
+        val destination=if(original!=null&&verifiedRestoreTarget(node,original))original else {
+          if(Build.VERSION.SDK_INT>=29&&node.originalRelative.isNotBlank())restoreMedia(node)else{
             val tree=chosenTree?:ask(GallerySystemRequest(UUID.randomUUID().toString(),restoreFolder=true,initialFolder=node.restoreHint.takeIf{it.isNotBlank()})).let{(ok,folder)->if(!ok||folder==null)throw OperationCancelled();Uri.parse(folder).also{chosenTree=it;runCatching{app.contentResolver.takePersistableUriPermission(it,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)}}}
             restoreTree(node,tree)
-          };ignored+=canonical(destination.toString());restoredNames.getOrPut(name(destination)){mutableSetOf()}.add(node.digest.ifBlank{digest(Uri.parse(node.uri))})}
+          }
+        }
+        // Do not journal deletion until the final destination is both readable and published
+        // and the managed bytes still match. A failed verification retains both copies.
+        require(verifiedRestoreTarget(node,destination)&&managedDigest(node)==node.digest){"恢复结果未确认，相册内文件仍保留"}
+        restoredTarget=destination
+        ignored+=canonical(destination.toString());restoredNames.getOrPut(name(destination)){mutableSetOf()}.add(node.digest)
+      }
+      if(node.owned){
+        val file=File(Uri.parse(node.uri).path!!);require(owns(file)){"无法确认文件归属，未删除"}
+        node.pendingDeleteMode=if(restore)GalleryImportPolicy.Operation.RESTORE.name else GalleryImportPolicy.Operation.DELETE.name
+        node.pendingRestoreUri=restoredTarget?.toString().orEmpty()
+        node.deletePending=true;node.removed=true;save()
+        if(restore&&(restoredTarget==null||!verifiedRestoreTarget(node,restoredTarget)||managedDigestOrNull(node)!=node.digest)){
+          clearDeleteJournal(node);node.removed=false;save();throw IOException("恢复目标未确认，文件仍保留")
+        }
+        if(file.exists()&&!file.delete()){
+          clearDeleteJournal(node);node.removed=false;save();throw IOException("删除未完成，文件仍保留")
         }
       }
-      if(node.owned){val file=File(Uri.parse(node.uri).path!!);require(owns(file)){"无法确认文件归属，未删除"};node.deletePending=true;node.removed=true;save();if(file.exists()&&!file.delete()){node.deletePending=false;node.removed=false;save();throw IOException("删除未完成，文件仍保留")}}
       ignored+=canonical(node.original.ifBlank{node.uri});node.removed=true;node.recent=false;node.album=null
-      deleteLegacy(node);node.deletePending=false
+      deleteLegacy(node);clearDeleteJournal(node)
       save()
     }catch(e:OperationCancelled){throw e}catch(e:CancellationException){throw e}catch(_:Exception){failed++}
     if(failed>0)throw IOException("$failed 项未处理，相关文件仍保留，请检查权限后重试")
   }}
+  private fun clearDeleteJournal(node:Node){
+    node.deletePending=false;node.pendingDeleteMode="";node.pendingRestoreUri=""
+  }
   private suspend fun restoreMedia(node:Node):Uri{
     val values=ContentValues().apply{put(MediaStore.MediaColumns.DISPLAY_NAME,node.originalName.ifBlank{node.name});put(MediaStore.MediaColumns.MIME_TYPE,node.mime.ifBlank{if(node.video)"video/mp4"else"image/jpeg"});put(MediaStore.MediaColumns.RELATIVE_PATH,node.originalRelative);put(MediaStore.MediaColumns.IS_PENDING,1)}
     val collection=if(node.originalRelative.startsWith("Download"))MediaStore.Downloads.EXTERNAL_CONTENT_URI else if(node.video)MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
     val uri=app.contentResolver.insert(collection,values)?:throw IOException("无法恢复到原位置")
-    try{copyTo(node,uri);app.contentResolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null);return uri}catch(e:Exception){runCatching{app.contentResolver.delete(uri,null,null)};throw e}
+    GalleryFileOperations.publishRestoredCopy(
+      copy={copyTo(node,uri)},
+      publish={app.contentResolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)},
+      pending={isPending(uri)},
+      verifyPublished={digestOrNull(uri)==node.digest},
+      cleanupPending={app.contentResolver.delete(uri,null,null)}
+    )
+    return uri
   }
   private suspend fun restoreTree(node:Node,tree:Uri):Uri{
     val directory=DocumentFile.fromTreeUri(app,tree)?:throw IOException("无法访问恢复文件夹")
     val target=directory.createFile(node.mime.ifBlank{if(node.video)"video/mp4"else"image/jpeg"},node.originalName.ifBlank{node.name})?:throw IOException("文件夹无法写入")
-    try{copyTo(node,target.uri);return target.uri}catch(e:Exception){target.delete();throw e}
+    try{copyTo(node,target.uri);return target.uri}catch(e:Exception){runCatching{target.delete()};throw e}
   }
+  private fun isPending(media:Uri):Boolean?=try{
+    app.contentResolver.query(media,arrayOf(MediaStore.MediaColumns.IS_PENDING),null,null,null)?.use{
+      if(it.moveToFirst()&&!it.isNull(0))when(it.getInt(0)){0->false;1->true;else->null}else null
+    }
+  }catch(_:Exception){null}
+  private suspend fun verifiedRestoreTarget(node:Node,target:Uri):Boolean{
+    if(node.digest.isBlank())return false
+    if(Build.VERSION.SDK_INT>=29){
+      val media=mediaUri(target)
+      if(media!=null&&isPending(media)!=false)return false
+    }
+    return digestOrNull(target)==node.digest
+  }
+  private suspend fun managedDigest(node:Node):String{
+    val uri=Uri.parse(node.uri)
+    require(node.owned&&uri.scheme=="file"&&uri.path!=null){"无法确认文件归属，未删除"}
+    val file=File(requireNotNull(uri.path))
+    require(owns(file)&&file.isFile){"无法读取相册内文件"}
+    return digest(uri)
+  }
+  private suspend fun managedDigestOrNull(node:Node):String?=
+    try{managedDigest(node)}catch(e:CancellationException){throw e}catch(_:Exception){null}
+  private suspend fun digestOrNull(uri:Uri):String?=
+    try{digest(uri)}catch(e:CancellationException){throw e}catch(_:Exception){null}
   private suspend fun copyTo(node:Node,target:Uri){
     app.contentResolver.openOutputStream(target,"w")?.use{output->File(Uri.parse(node.uri).path!!).inputStream().use{input->val buffer=ByteArray(64*1024);while(true){currentCoroutineContext().ensureActive();val n=input.read(buffer);if(n<0)break;output.write(buffer,0,n)}}}?:throw IOException("恢复位置不可写")
     require(digest(target)==node.digest.ifBlank{digest(Uri.parse(node.uri))}){"恢复校验未通过，相册内原文件仍保留"}

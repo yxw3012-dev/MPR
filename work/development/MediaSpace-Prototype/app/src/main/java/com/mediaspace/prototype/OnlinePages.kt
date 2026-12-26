@@ -2,6 +2,8 @@ package com.mediaspace.prototype
 
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -21,6 +23,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -140,18 +143,28 @@ private data class Feature(val label:String,val icon:Int)
       MusicPageHeading("ONLINE","YOUR MUSIC, CONNECTED.")
       Spacer(Modifier.height(12.dp))
       Column(Modifier.padding(horizontal=24.dp)) {
-        Row(Modifier.fillMaxWidth().height(56.dp).quietClick{picker=true},verticalAlignment=Alignment.CenterVertically) {
-          MusicCover(logos[platform],Modifier.size(28.dp),artwork=accounts.avatars[platform].takeIf{accounts.loggedIn[platform]});Spacer(Modifier.width(12.dp))
-          Column(Modifier.weight(1f)){MusicLabel(platformNames[platform],size=16,line=24);MusicLabel(accounts.summary(platform),size=12,line=16,color=MusicVisual.secondary)}
-          MusicAsset(R.drawable.ms_down,Modifier.size(16.dp))
-        }
-        MusicRule()
-        Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment=Alignment.CenterVertically) {
-          Row(Modifier.weight(1f).fillMaxHeight().quietClick{onFeature("我的")},verticalAlignment=Alignment.CenterVertically) {
-            MusicAsset(R.drawable.ms_my_profile,Modifier.size(18.dp));Spacer(Modifier.width(12.dp));MusicLabel("我的",size=14,line=20)
-
+        val platformShape=RoundedCornerShape(12.dp)
+        Column(Modifier.fillMaxWidth().border(MprDesign.ruleWidth,MprDesign.divider,platformShape).clip(platformShape)) {
+          Row(Modifier.fillMaxWidth().heightIn(min=64.dp).background(MusicVisual.surface).clickable(role=Role.Button){picker=true}
+            .padding(MprDesign.s12),verticalAlignment=Alignment.CenterVertically) {
+            MusicCover(logos[platform],Modifier.size(36.dp),artwork=accounts.avatars[platform].takeIf{accounts.loggedIn[platform]})
+            Spacer(Modifier.width(MprDesign.s12))
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)) {
+              MusicLabel(platformNames[platform],size=16,line=24,weight=700,maxLines=2)
+              MusicLabel(accounts.summary(platform),size=12,line=18,color=MusicVisual.secondary,maxLines=2)
+            }
+            MusicAsset(R.drawable.ms_down,Modifier.size(16.dp),tint=MusicVisual.secondary)
           }
-          if(platform==0){val mode=LocalOnlineCollections.current.get(0).heartbeat;HeartbeatModeButton(mode.value){if(connected!=null)connected.backend.heartbeat(platform,it) else mode.value=it}}
+          MusicRule()
+          Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(horizontal=MprDesign.s12),verticalAlignment=Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).heightIn(min=52.dp).clickable(role=Role.Button){onFeature("我的")},verticalAlignment=Alignment.CenterVertically) {
+              MusicAsset(R.drawable.ms_my_profile,Modifier.size(20.dp));Spacer(Modifier.width(MprDesign.s12))
+              MusicLabel("我的",Modifier.weight(1f),size=15,line=22,weight=700,maxLines=2)
+              MusicAsset(R.drawable.ms_chevron_black,Modifier.size(16.dp),tint=MusicVisual.secondary)
+            }
+            if(platform==0){Spacer(Modifier.width(MprDesign.s8));val mode=LocalOnlineCollections.current.get(0).heartbeat
+              HeartbeatModeButton(mode.value){if(connected!=null)connected.backend.heartbeat(platform,it) else mode.value=it}}
+          }
         }
         Spacer(Modifier.height(8.dp))
         key(platform) {
@@ -159,12 +172,14 @@ private data class Feature(val label:String,val icon:Int)
             recommendations.forEachIndexed { block,feature ->
               Column(Modifier.fillMaxWidth().musicEntrance(block)) {
                 Spacer(Modifier.height(20.dp));MusicEyebrow("${(block+2).toString().padStart(2,'0')} / ${feature.word}")
-                Row(Modifier.fillMaxWidth().height(40.dp),verticalAlignment=Alignment.CenterVertically) {
-                  MusicLabel(feature.label,Modifier.weight(1f),size=18,line=24)
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+                  MusicLabel(feature.label,Modifier.weight(1f),size=18,line=26,weight=700,maxLines=2)
                   QuietTextButton(onClick={onFeature(feature.label)}){MusicLabel("查看全部",size=12,line=18,color=MusicVisual.secondary)}
                 }
                 MusicRule();Spacer(Modifier.height(12.dp))
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val empty=if(feature.key=="recommended")connected?.recommendations(platform)?.isEmpty()==true else dailyTracks.isEmpty()
+                if(empty)MediaEmptyState(MprGlyph.MUSIC,"暂无"+feature.label,"暂未取得内容，可以稍后再试。")
+                else BoxWithConstraints(Modifier.fillMaxWidth()) {
                   val cardWidth=(maxWidth*.32f).coerceIn(84.dp,144.dp)
                   androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp),contentPadding=PaddingValues(end=8.dp)) {
                     if(feature.key=="recommended") {

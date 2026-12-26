@@ -306,12 +306,13 @@ class App :
       try {
         delay(500)
         val repository = getKoin().get<NetworkRepository>()
-        repository.getAutoConnectConnections().forEach { connection ->
-          Log.d(TAG, "Auto-connecting to network share: ${connection.name}")
+        repository.getAutoConnectConnections().forEachIndexed { index, connection ->
+          // Use the operation-local ordinal, never a share name, path, URL or credential.
+          Log.d(TAG, "Network auto-connect attempt #${index + 1}")
           repository
             .connect(connection)
             .onFailure { error ->
-              Log.e(TAG, "Auto-connect failed for ${connection.name}: ${error.message}")
+              Log.e(TAG, "Network auto-connect attempt #${index + 1} failed (${networkConnectErrorCode(error)})")
             }
         }
       } catch (cancellation: CancellationException) {
@@ -319,7 +320,7 @@ class App :
         throw cancellation
       } catch (error: Exception) {
         networkAutoConnectStarted.set(false)
-        Log.e(TAG, "Failed to auto-connect saved network shares", error)
+        Log.e(TAG, "Network auto-connect initialization failed (${networkConnectErrorCode(error)})")
       }
     }
   }

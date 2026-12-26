@@ -85,12 +85,14 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
     @Volatile var exhausted = false
     // A final upstream error can precede native progress (especially a truncated buffered file).
     // Retain its origin through this load, never carry it into a new playback ticket.
-    @Volatile private var issue: Pair<MusicFailureKind, MusicLayer>? = null
-    val failure get() = issue?.first
-    fun failureLayer(kind: MusicFailureKind) = issue?.takeIf { it.first == kind }?.second ?: MusicLayer.PLAYER
+    private data class Issue(val kind: MusicFailureKind, val layer: MusicLayer, val httpStatus: Int?)
+    @Volatile private var issue: Issue? = null
+    val failure get() = issue?.kind
+    fun failureLayer(kind: MusicFailureKind) = issue?.takeIf { it.kind == kind }?.layer ?: MusicLayer.PLAYER
+    fun failureHttpStatus(kind: MusicFailureKind) = issue?.takeIf { it.kind == kind }?.httpStatus
     val failureSignal = kotlinx.coroutines.flow.MutableStateFlow(false)
-    fun failed(kind: MusicFailureKind, layer: MusicLayer) {
-      issue = kind to layer
+    fun failed(kind: MusicFailureKind, layer: MusicLayer, httpStatus: Int? = null) {
+      issue = Issue(kind, layer, httpStatus)
       failureSignal.value = true
     }
   }

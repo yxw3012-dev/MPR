@@ -84,9 +84,16 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
         if(shown.name=="home")Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)){
           MediaHomeTitle("FRAMES.","YOUR MOMENTS, YOUR SPACE.","01 / VISUAL SPACE");Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / RECENT PHOTOS");Spacer(Modifier.height(MprDesign.s16))
           val photos=datedPhotos(state.items.filter{!catalog[it].video},catalog).map{it.id}
-          RecentPhotoMosaic(photos.take(60),active&&!search&&!menu&&dialog==null&&viewer==null&&!selecting,onLongPress=::holdMedia,catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=selected){preview(it,photos)}
+          if(photos.isEmpty()) {
+            if(snapshot?.loading==true)MediaEmptyState(MprGlyph.PHOTOS,"正在读取照片","准备最近导入的照片。")
+            else MediaEmptyState(MprGlyph.PHOTOS,"还没有照片","添加照片后，近期的照片将在这里展示。",
+              actionLabel="添加照片",onAction={showDialog("add")})
+          } else RecentPhotoMosaic(photos.take(60),active&&!search&&!menu&&dialog==null&&viewer==null&&!selecting,onLongPress=::holdMedia,catalog=catalog,selectionMode=selecting&&!selectingAlbums,selectedIds=selected){preview(it,photos)}
           Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("03 / PHOTO LIBRARY");Spacer(Modifier.height(MprDesign.s16))
-          Row(horizontalArrangement=Arrangement.spacedBy(MprDesign.s24)){MediaHomeEntry("所有照片","整理那些值得留下的片段",MprGlyph.PHOTOS,Modifier.weight(1f)){open("photos")};MediaHomeEntry("视频片段","让画面继续流动",MprGlyph.VIDEO,Modifier.weight(1f)){open("clips")}}
+          MediaHomeEntryPair(
+            first={modifier->MediaHomeEntry("所有照片","整理那些值得留下的片段",MprGlyph.PHOTOS,modifier){open("photos")}},
+            second={modifier->MediaHomeEntry("视频片段","让画面继续流动",MprGlyph.VIDEO,modifier){open("clips")}},
+          )
           MediaHomeFullEntry("浏览完整相册",MprGlyph.ALBUM){open("albums")}
         }else{
           val shownAlbum=state.albums.firstOrNull{it.id==shown.name.substringAfter(':',"").toIntOrNull()}

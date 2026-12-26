@@ -214,12 +214,14 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
           Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)) {
             MediaHomeTitle("MUSIC.","YOUR SOUND, YOUR SPACE.","01 / SOUND SPACE")
             Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / NOW PLAYING");Spacer(Modifier.height(MprDesign.s16))
-            RealNowPlaying(state,backend){if(current!=null)onFullPlayer()}
+            if(current!=null)RealNowPlaying(state,backend,onFullPlayer)
+            else MediaEmptyState(MprGlyph.MUSIC,"还没有播放歌曲","从在线音乐或已导入的音乐开始聆听。",
+              actionLabel="导入音乐",onAction={navigate("import")})
             Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("03 / YOUR LIBRARY");Spacer(Modifier.height(MprDesign.s16))
-            Row(horizontalArrangement=Arrangement.spacedBy(MprDesign.s24)) {
-              MediaHomeEntry("音乐收藏","你喜欢的所有声音",MprGlyph.HEART,Modifier.weight(1f)){favoriteTab=0;favoriteEntityKey=null;navigate("liked")}
-              MediaHomeEntry("最近聆听","拾起暂停的旋律",MprGlyph.MUSIC_HISTORY,Modifier.weight(1f)){navigate("recent")}
-            }
+            MediaHomeEntryPair(
+              first={modifier->MediaHomeEntry("音乐收藏","你喜欢的所有声音",MprGlyph.HEART,modifier){favoriteTab=0;favoriteEntityKey=null;navigate("liked")}},
+              second={modifier->MediaHomeEntry("最近聆听","拾起暂停的旋律",MprGlyph.MUSIC_HISTORY,modifier){navigate("recent")}},
+            )
             MediaHomeFullEntry("在线音乐",MprGlyph.CLOUD){if(online!=null){onlineEntry=null;navigate("online")}else notice="在线平台将在后续阶段接入"}
           }
           if(menu)Box(Modifier.fillMaxSize().quietClick{menu=false})
@@ -293,8 +295,9 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
             }
             if(!favoriteSongs)Column(Modifier.padding(horizontal=24.dp)){controls()}
             if(rows.isEmpty()&&!state.importing&&shown.name=="import")Column(Modifier.padding(24.dp)) {
-              MusicLabel(if(query.isNotBlank())"没有匹配的歌曲" else "选择设备上的音乐文件",maxLines=3,line=20,color=MusicVisual.secondary)
-              QuietTextButton(onClick={importMusic()}){MusicLabel("选择音乐文件")}
+              MediaEmptyState(MprGlyph.MUSIC,if(query.isNotBlank())"没有匹配的歌曲" else "还没有本地音乐",
+                if(query.isNotBlank())"试试其他歌名或歌手，或者导入更多音乐。" else "从设备选择已有音乐文件并添加到曲库。",
+                actionLabel="选择音乐文件",onAction={importMusic()})
             }
             RealTrackList(rows,state,editing,selected,{id->selected=if(id in selected)selected-id else selected+id},
               {track,ids->backend.playFrom(track.id,ids,playbackEntry);navigate("home")},{id->if(shown.name=="liked")removeRows(listOf(id)) else backend.toggleFavorite(id)},Modifier.weight(1f),
@@ -303,7 +306,10 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
               onStartSelection={id->if(shown.name==page){editing=true;selected=setOf(id)}},
               listState=if(!favoriteSongs)null else if(favoriteQuery.isBlank())favoriteSongScroll else filteredScroll,
               header=if(favoriteSongs)({Column{controls()
-                if(rows.isEmpty()&&favoriteQuery.isNotBlank())MusicLabel("没有匹配的收藏",Modifier.padding(vertical=24.dp),color=MusicVisual.secondary)}})else null)
+                if(rows.isEmpty())MediaEmptyState(MprGlyph.HEART,
+                  if(favoriteQuery.isNotBlank())"没有匹配的收藏" else "暂无收藏歌曲",
+                  if(favoriteQuery.isNotBlank())"试试其他歌名或歌手。" else "将喜欢的音乐加入收藏，即可在这里找到。",
+                  Modifier.padding(vertical=MprDesign.s16))}})else null)
             }
           }
           Box(Modifier.align(Alignment.TopEnd).padding(top=48.dp,end=16.dp)){MusicMenu(menu,{menu=false},{when(it){"设置"->{menu=false;onSettings()};"导入"->navigate("import");else->{menu=false;notice="音源将在后续阶段接入"}}})}

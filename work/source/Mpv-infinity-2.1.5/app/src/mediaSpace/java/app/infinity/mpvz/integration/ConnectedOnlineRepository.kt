@@ -21,20 +21,36 @@ import org.koin.core.component.inject
 import java.util.UUID
 
 class ConnectedOnlineRepository private constructor(private val app:Context,private val restored:OnlineStartupState?=null):OnlineBackend,KoinComponent {
-  private data class OnlineStartupState(val json:JSONObject,val artwork:Map<String,String?>)
+  private data class OnlineStartupState(val restored:MusicSnapshotRestore<JSONObject>,val artwork:Map<String,String?>?)
+  private data class PendingSave(
+    val saved:List<String>,val cloud:List<String>,val seeded:List<String>,
+    val local:List<OnlineEntityData>,val remote:List<Pair<OnlineEntityData,PlatformCollection?>>,
+    val members:Map<String,List<String>>,val owners:Map<String,String>,
+    val recorded:List<Long>,val history:Map<String,List<String>>,
+  )
   companion object {
     @Volatile private var instance:ConnectedOnlineRepository?=null
     fun get(context:Context)=instance?:synchronized(this){instance?:ConnectedOnlineRepository(context.applicationContext).also{instance=it}}
     suspend fun prepare(context:Context):ConnectedOnlineRepository {
       instance?.let{return it}
-      val saved=withContext(Dispatchers.IO){ run {
+      val saved=withContext(Dispatchers.IO){
         OnlineMusic.get(context)
-        val json=runCatching{JSONObject(context.getSharedPreferences("mediaspace_online_v1",0).getString("state","{}")!!)}.getOrDefault(JSONObject())
-        val covers=mutableMapOf<String,String?>()
-        json.optJSONArray("remoteEntities")?.let{rows->repeat(rows.length()){i->val cover=rows.getJSONObject(i).optString("cover");covers[cover]=MusicArtworkStore.cached(context,cover)?.absolutePath}}
-        OnlineStartupState(json,covers)
-      } }
+        readStartup(context,prepareArtwork=true)
+      }
       return withContext(Dispatchers.Main.immediate){ run { instance?:synchronized(this@Companion){instance?:ConnectedOnlineRepository(context.applicationContext,saved).also{instance=it}} } }
+    }
+    private fun readStartup(context:Context,prepareArtwork:Boolean):OnlineStartupState {
+      val saved=MusicSnapshotRestore.read(
+        {context.getSharedPreferences("mediaspace_online_v1",0).getString("state",null)},
+        {JSONObject()},::validateOnlineMusicSnapshot,
+      )
+      val covers=if(prepareArtwork) mutableMapOf<String,String?>().apply {
+        saved.value.optJSONArray("remoteEntities")?.let { rows -> repeat(rows.length()){ i ->
+          val cover=rows.getJSONObject(i).optString("cover")
+          this[cover]=runCatching{MusicArtworkStore.cached(context,cover)?.absolutePath}.getOrNull()
+        } }
+      } else null
+      return OnlineStartupState(saved,covers)
     }
     val platforms=listOf("wy","tx","kg","kw","mg","bili")
   }
@@ -44,7 +60,10 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private val playlists:PlaylistRepository by inject()
   private val downloads:AppDownloadManager by inject()
   private val prefs=app.getSharedPreferences("mediaspace_online_v1",0)
-  private val mutable=MutableStateFlow(OnlineSnapshot())
+  private val startup=restored?:readStartup(app,prepareArtwork=false)
+  private var snapshotWritable=startup.restored.canWrite
+  private val snapshotWrites=Channel<PendingSave>(Channel.CONFLATED)
+  private val mutable=MutableStateFlow(OnlineSnapshot(error=if(snapshotWritable)null else ONLINE_SNAPSHOT_UNREADABLE))
   override val state=mutable.asStateFlow()
   private val rawSongs=mutableMapOf<String,OnlineSong>()
   private val rawEntities=mutableMapOf<String,PlatformCollection>()
@@ -95,15 +114,21 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   private fun safe(error:Throwable)=error.message?.takeIf{it.isNotBlank()&&!Regex("cookie|token|authorization",RegexOption.IGNORE_CASE).containsMatchIn(it)}?.replace(Regex("https?://[^\\s]+"),"[接口地址]")?.take(240)?:"在线请求失败，请稍后重试"
   private fun fail(error:Throwable){mutable.update{it.copy(error=safe(error))}}
   private fun perform(block:suspend ()->Unit){scope.launch{try{block()}catch(e:CancellationException){throw e}catch(e:Exception){fail(e)}}}
+  private fun requireWritableSnapshot(){check(snapshotWritable){ONLINE_SNAPSHOT_UNREADABLE}}
   private fun persist(){
-    val json=JSONObject().put("schema",1).put("saved",JSONArray(savedEntities.toList())).put("cloudEntities",JSONArray(cloudEntities.toList())).put("seededLikes",JSONArray(seededLikes.toList()))
-      .put("entities",JSONArray(localEntities.values.map{e->JSONObject().put("id",e.id).put("platform",e.platform).put("name",e.name).put("kind",e.kind)}))
-      .put("remoteEntities",JSONArray(remoteEntities.values.map{e->JSONObject().put("id",e.id).put("platform",e.platform).put("name",e.name).put("subtitle",e.subtitle).put("kind",e.kind).put("owned",e.owned).put("native",rawEntities[e.id]?.id.orEmpty()).put("cover",rawEntities[e.id]?.cover.orEmpty())}))
-      .put("members",JSONObject().apply{localMembers.forEach{(id,members)->put(id,JSONArray(members))}})
-      .put("downloadOwners",JSONObject(downloadOwners.toMap())).put("recordedDownloads",JSONArray(recordedDownloads.toList()))
-      .put("searchHistory",JSONObject().apply{searchHistory.forEach{(key,rows)->put(key,JSONArray(rows))}})
-    prefs.edit().putString("state",json.toString()).apply()
+    if(!snapshotWritable)return // An incomplete restore is not permission to replace the original bytes.
+    // Capture immutable values on Main; serialization and disk I/O belong to one ordered consumer.
+    snapshotWrites.trySend(PendingSave(savedEntities.toList(),cloudEntities.toList(),seededLikes.toList(),
+      localEntities.values.toList(),remoteEntities.values.map{it to rawEntities[it.id]},
+      localMembers.toMap(),downloadOwners.toMap(),recordedDownloads.toList(),searchHistory.toMap()))
   }
+  private fun encode(snapshot:PendingSave):String =
+    JSONObject().put("schema",1).put("saved",JSONArray(snapshot.saved)).put("cloudEntities",JSONArray(snapshot.cloud)).put("seededLikes",JSONArray(snapshot.seeded))
+      .put("entities",JSONArray(snapshot.local.map{e->JSONObject().put("id",e.id).put("platform",e.platform).put("name",e.name).put("kind",e.kind)}))
+      .put("remoteEntities",JSONArray(snapshot.remote.map{(e,raw)->JSONObject().put("id",e.id).put("platform",e.platform).put("name",e.name).put("subtitle",e.subtitle).put("kind",e.kind).put("owned",e.owned).put("native",raw?.id.orEmpty()).put("cover",raw?.cover.orEmpty())}))
+      .put("members",JSONObject().apply{snapshot.members.forEach{(id,members)->put(id,JSONArray(members))}})
+      .put("downloadOwners",JSONObject(snapshot.owners)).put("recordedDownloads",JSONArray(snapshot.recorded))
+      .put("searchHistory",JSONObject().apply{snapshot.history.forEach{(key,rows)->put(key,JSONArray(rows))}}).toString()
   init {
     audio.activeFavoriteScopes.value=platforms.indices.map(::prefix).toSet()
     audio.artworkRecovery={path->
@@ -133,17 +158,35 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
         }
       }
     }
-    runCatching{val json=restored?.json ?: JSONObject(prefs.getString("state","{}")!!) 
+    try { val json=startup.restored.value
       json.optJSONArray("saved")?.let{a->repeat(a.length()){savedEntities.add(a.getString(it))}}
       json.optJSONArray("seededLikes")?.let{a->repeat(a.length()){seededLikes.add(a.getString(it))}}
       json.optJSONArray("cloudEntities")?.let{a->repeat(a.length()){cloudEntities.add(a.getString(it))}}
       json.optJSONArray("entities")?.let{a->repeat(a.length()){val e=a.getJSONObject(it);val value=OnlineEntityData(e.getString("id"),e.getInt("platform"),e.getString("name"),kind=e.optString("kind","playlist"),owned=true);localEntities[value.id]=value}}
-      json.optJSONArray("remoteEntities")?.let{a->repeat(a.length()){val e=a.getJSONObject(it);val value=OnlineEntityData(e.getString("id"),e.getInt("platform"),e.getString("name"),e.optString("subtitle"),e.optString("kind","playlist"),if(restored!=null)restored.artwork[e.optString("cover")] else MusicArtworkStore.cached(app,e.optString("cover"))?.absolutePath,e.optBoolean("owned"));remoteEntities[value.id]=value;rawEntities[value.id]=PlatformCollection(e.getString("native"),value.name,e.optString("cover"),value.subtitle,value.kind)}}
+      json.optJSONArray("remoteEntities")?.let{a->repeat(a.length()){val e=a.getJSONObject(it);val value=OnlineEntityData(e.getString("id"),e.getInt("platform"),e.getString("name"),e.optString("subtitle"),e.optString("kind","playlist"),if(startup.artwork!=null)startup.artwork[e.optString("cover")] else runCatching{MusicArtworkStore.cached(app,e.optString("cover"))?.absolutePath}.getOrNull(),e.optBoolean("owned"));remoteEntities[value.id]=value;rawEntities[value.id]=PlatformCollection(e.getString("native"),value.name,e.optString("cover"),value.subtitle,value.kind)}}
       json.optJSONObject("members")?.let{o->o.keys().forEach{id->val a=o.getJSONArray(id);localMembers[id]=List(a.length()){a.getString(it)}}}
       localEntities.keys.toList().forEach{id->localEntities[id]=localEntities.getValue(id).copy(subtitle="${localMembers[id].orEmpty().size} 首")}
       json.optJSONObject("downloadOwners")?.let{o->o.keys().forEach{id->downloadOwners[id]=o.getString(id)}}
       json.optJSONArray("recordedDownloads")?.let{a->repeat(a.length()){recordedDownloads.add(a.getLong(it))}}
       json.optJSONObject("searchHistory")?.let{o->o.keys().forEach{key->val a=o.getJSONArray(key);searchHistory[key]=List(a.length()){a.getString(it)}}}
+    } catch (_:Exception) {
+      // Defensive guard if constructing domain models rejects a validated field.
+      savedEntities.clear();seededLikes.clear();cloudEntities.clear();localEntities.clear();remoteEntities.clear()
+      rawEntities.clear();localMembers.clear();downloadOwners.clear();recordedDownloads.clear();searchHistory.clear()
+      snapshotWritable=false
+      mutable.update{it.copy(error=ONLINE_SNAPSHOT_UNREADABLE)}
+    }
+    if(snapshotWritable)scope.launch(Dispatchers.IO){
+      var previous:String?=null
+      for(snapshot in snapshotWrites){
+        try {
+          val encoded=encode(snapshot)
+          if(encoded==previous)continue
+          check(prefs.edit().putString("state",encoded).commit())
+          previous=encoded
+        } catch(e:CancellationException){throw e}
+        catch(_:Exception){withContext(Dispatchers.Main){mutable.update{it.copy(error="无法保存在线音乐记录，请检查设备存储空间")}}}
+      }
     }
     scope.launch{
       var observedRevision=repo.platformAccountRevision.value
@@ -572,7 +615,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     }
     return found.distinctBy{it.id}.also{entities->remoteEntities.putAll(entities.associateBy{it.id})}
   }
-  override fun clearSearchHistory(){searchHistory.remove(historyKey());persist();mutable.update{it.copy(searchHistory=emptyList())}}
+  override fun clearSearchHistory(){if(!snapshotWritable){mutable.update{it.copy(error=ONLINE_SNAPSHOT_UNREADABLE)};return};searchHistory.remove(historyKey());persist();mutable.update{it.copy(searchHistory=emptyList())}}
   override fun heartbeat(platform:Int,enabled:Boolean){perform{
     if(enabled){load(platform,"heartbeat");val ids=state.value.pages[onlinePageKey(platform,"heartbeat")]?.tracks.orEmpty();check(ids.isNotEmpty()){"平台没有返回心动歌单，请检查登录状态"};play(ids.first(),ids)}
     mutable.update{it.copy(heartbeat=if(enabled)it.heartbeat+platform else it.heartbeat-platform)}
@@ -627,18 +670,21 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     audio.removeExactFavoriteRows(requested,onResult)
   }
   override fun saveEntity(id:String){perform{
+    requireWritableSnapshot()
     require(visible(id)){"账号已变化，请重新打开列表"}
     require(id !in cloudEntities){"当前平台接口未提供云端取消收藏，未修改平台数据"}
     if(id in savedEntities)savedEntities.remove(id) else savedEntities.add(id)
     persist();mutable.update{it.copy(savedEntities=savedEntities.filter(::visible).toSet())}
   }}
   override fun createPlaylist(platform:Int,name:String){perform{
+    requireWritableSnapshot()
     require(name.isNotBlank());val id=prefix(platform)+"local:"+UUID.randomUUID()
     val entity=OnlineEntityData(id,platform,name.trim().take(80),"0 首",owned=true)
     localEntities[id]=entity;localMembers[id]=emptyList();savedEntities.add(id);persist()
     mutable.update{it.copy(entities=it.entities+(id to entity),savedEntities=savedEntities.filter(::visible).toSet())}
   }}
   override fun addToPlaylist(entity:String,tracks:List<String>){perform{
+    requireWritableSnapshot()
     require(entity in localEntities&&visible(entity)){"当前平台未提供此云端歌单的编辑接口，未修改平台数据"}
     val platform=localEntities.getValue(entity).platform
     val accepted=tracks.filter{it.startsWith(prefix(platform))&&MusicTrackScope.songId(it)};require(accepted.isNotEmpty()){"请选择当前平台的歌曲"}
@@ -648,6 +694,7 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
     Toast.makeText(app,if(localMembers.getValue(entity).size>previous.size)"已添加到歌单" else "所选歌曲已在歌单中",Toast.LENGTH_SHORT).show()
   }}
   override fun removeEntities(ids:List<String>){perform{
+    requireWritableSnapshot()
     require(ids.all{visible(it)&&it !in cloudEntities}){"当前平台未提供云端删除接口，未修改平台数据"}
     ids.forEach{localEntities.remove(it);localMembers.remove(it);savedEntities.remove(it)};persist()
     mutable.update{it.copy(entities=it.entities-ids.filter{key->key !in remoteEntities}.toSet(),savedEntities=savedEntities.filter(::visible).toSet())}
@@ -711,3 +758,4 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
   }
   override fun clearError(){mutable.update{it.copy(error=null)}}
 }
+

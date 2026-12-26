@@ -10,6 +10,9 @@
 package app.infinity.mpvz.ui.preferences
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Arrangement
@@ -49,8 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -350,11 +355,19 @@ internal fun SettingsDestinationGroup(
   compact: Boolean = false,
 ) {
   if(BuildConfig.MEDIA_SPACE_INTEGRATION) {
-    Column(modifier.fillMaxWidth()) {
-      HorizontalDivider(thickness=MprDesign.ruleWidth,color=MprDesign.divider)
-      section.items.forEach { item ->
-        MprSettingsRow(item,selectedScreen==item.screen){onItemClick(item)}
-        HorizontalDivider(thickness=MprDesign.ruleWidth,color=MprDesign.divider)
+    Surface(
+      modifier=modifier.fillMaxWidth(),
+      shape=RoundedCornerShape(14.dp),
+      color=MaterialTheme.colorScheme.surface,
+      border=BorderStroke(MprDesign.ruleWidth,MaterialTheme.colorScheme.outlineVariant),
+      tonalElevation=0.dp,
+    ) {
+      Column(Modifier.fillMaxWidth()) {
+        section.items.forEachIndexed { index,item ->
+          if(index>0)HorizontalDivider(Modifier.padding(start=52.dp,end=MprDesign.s12),
+            thickness=MprDesign.ruleWidth,color=MaterialTheme.colorScheme.outlineVariant)
+          MprSettingsRow(item,selectedScreen==item.screen){onItemClick(item)}
+        }
       }
     }
     return
@@ -463,47 +476,73 @@ private fun MprModuleStrip(items: List<SettingsDestination>, onItemClick:(Settin
   val modules=listOf(MprModule.MUSIC,MprModule.PHOTOS,MprModule.READING)
   val glyphs=listOf(MprGlyph.MUSIC,MprGlyph.PHOTOS,MprGlyph.BOOK)
   val english=listOf("MUSIC","PHOTOS","READING")
-  Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
-    items.forEachIndexed { index,item ->
-      val current=origin==modules[index]
-      val color=if(current) mprReadableAccent() else MprDesign.auxiliary
-      Column(Modifier.weight(1f).clickable { onItemClick(item) }.semantics { selected=current },
-        horizontalAlignment=Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(MprDesign.s16))
-        MprLineIcon(glyphs[index],Modifier.size(28.dp),if(current) mprVisibleAccent() else MprDesign.ink)
-        Spacer(Modifier.height(MprDesign.s8))
-        Text(item.title,style=MaterialTheme.typography.titleMedium,color=MprDesign.ink)
-        Text(english[index],fontSize=10.sp,letterSpacing=1.2.sp,color=color,maxLines=1)
-        Spacer(Modifier.height(MprDesign.s16))
-        Box(Modifier.fillMaxWidth().height(if(current) 2.dp else MprDesign.ruleWidth).background(if(current)mprVisibleAccent() else MprDesign.divider))
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    if(MprLayoutPolicy.useColumns(maxWidth.value,3,86f,8f,LocalDensity.current.fontScale)) {
+      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
+        items.forEachIndexed { index,item ->
+          val current=origin==modules[index]
+          val color=if(current) mprReadableAccent() else MaterialTheme.colorScheme.onSurfaceVariant
+          Surface(Modifier.weight(1f).fillMaxHeight(),shape=RoundedCornerShape(14.dp),
+            color=MaterialTheme.colorScheme.surfaceContainer,
+            border=BorderStroke(if(current)2.dp else MprDesign.ruleWidth,
+              if(current)mprVisibleAccent() else MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation=0.dp) {
+            Column(Modifier.fillMaxWidth().heightIn(min=100.dp).clickable(role=Role.Button){onItemClick(item)}
+              .semantics { selected=current }.padding(horizontal=MprDesign.s8,vertical=MprDesign.s12),
+              horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
+              MprLineIcon(glyphs[index],Modifier.size(28.dp),if(current)mprReadableAccent() else MaterialTheme.colorScheme.onSurface)
+              Text(item.title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.onSurface)
+              Text(english[index],fontSize=10.sp,letterSpacing=0.8.sp,color=color,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+          }
+        }
+      }
+    } else {
+      Surface(shape=RoundedCornerShape(14.dp),modifier=Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surface,
+        border=BorderStroke(MprDesign.ruleWidth,MaterialTheme.colorScheme.outlineVariant),tonalElevation=0.dp) {
+        Column(Modifier.fillMaxWidth()) {
+          items.forEachIndexed { index,item ->
+            if(index>0)HorizontalDivider(Modifier.padding(horizontal=MprDesign.s12),color=MaterialTheme.colorScheme.outlineVariant)
+            MprSettingsRow(item,origin==modules[index]){onItemClick(item)}
+          }
+        }
       }
     }
   }
 }
 
 private fun mprSettingsGlyph(item: SettingsDestination): MprGlyph = when {
+  item.screen==SettingsCategoryScreen(SettingsCategory.MUSIC) -> MprGlyph.MUSIC
+  item.screen==SettingsCategoryScreen(SettingsCategory.ALBUM) -> MprGlyph.PHOTOS
+  item.screen==SettingsCategoryScreen(SettingsCategory.READING) -> MprGlyph.BOOK
   item.screen==AccentPreferencesScreen || item.screen==AppearancePreferencesScreen -> MprGlyph.PALETTE
   item.screen==AudioPreferencesScreen -> MprGlyph.VOLUME
   item.screen==AboutScreen -> MprGlyph.INFO
-  item.title.contains("账号") || item.title.contains("网络") || item.title.contains("音源") -> MprGlyph.CLOUD
-  item.title.contains("播放") || item.title.contains("视频") || item.title.contains("字幕") -> MprGlyph.VIDEO
-  item.title.contains("下载") -> MprGlyph.DOWNLOAD
-  item.title.contains("存储") || item.title.contains("缓存") || item.title.contains("备份") || item.title.contains("目录") -> MprGlyph.FOLDER
   item.title.contains("私密") || item.title.contains("安全") -> MprGlyph.LOCK
+  item.title.contains("下载") -> MprGlyph.DOWNLOAD
+  item.title.contains("音源") || item.title.contains("换源") -> MprGlyph.TUNE
+  item.title.contains("账号") || item.title.contains("网络") -> MprGlyph.CLOUD
+  item.title.contains("缓存") || item.title.contains("备份") || item.title.contains("目录") -> MprGlyph.FOLDER
   item.title.contains("日志") || item.title.contains("诊断") || item.title.contains("能力") -> MprGlyph.INFO
+  item.title.contains("播放") || item.title.contains("视频") || item.title.contains("字幕") -> MprGlyph.VIDEO
+  item.title.contains("存储") -> MprGlyph.FOLDER
   else -> MprGlyph.TUNE
 }
 
 @Composable
 private fun MprSettingsRow(item:SettingsDestination,isSelected:Boolean,onClick:()->Unit) {
-  Row(Modifier.fillMaxWidth().heightIn(min=MprDesign.s48).clickable(onClick=onClick)
-    .padding(vertical=MprDesign.s16),verticalAlignment=Alignment.CenterVertically,
+  Row(Modifier.fillMaxWidth().heightIn(min=64.dp)
+    .background(if(isSelected)mprVisibleAccent().copy(alpha=.07f) else Color.Transparent)
+    .clickable(role=Role.Button,onClick=onClick).semantics{selected=isSelected}
+    .padding(horizontal=MprDesign.s12,vertical=MprDesign.s12),verticalAlignment=Alignment.CenterVertically,
     horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
-    MprLineIcon(mprSettingsGlyph(item),Modifier.size(24.dp),if(isSelected)mprVisibleAccent() else MprDesign.ink)
-    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)) {
-      Text(item.title,style=MaterialTheme.typography.titleMedium,color=MprDesign.ink)
-      if(item.summary.isNotBlank())Text(item.summary,style=MaterialTheme.typography.bodySmall,color=MprDesign.auxiliary)
+    Box(Modifier.size(28.dp),contentAlignment=Alignment.Center) {
+      MprLineIcon(mprSettingsGlyph(item),Modifier.size(24.dp),if(isSelected)mprReadableAccent() else MaterialTheme.colorScheme.onSurface)
     }
-    Icon(Icons.RoundedFilled.ChevronRight,contentDescription=null,modifier=Modifier.size(20.dp),tint=MprDesign.secondary)
+    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)) {
+      Text(item.title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium,color=MaterialTheme.colorScheme.onSurface)
+      if(item.summary.isNotBlank())Text(item.summary,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Icon(Icons.RoundedFilled.ChevronRight,contentDescription=null,modifier=Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
   }
 }

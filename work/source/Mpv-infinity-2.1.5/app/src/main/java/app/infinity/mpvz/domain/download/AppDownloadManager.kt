@@ -28,7 +28,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -204,12 +203,7 @@ class AppDownloadManager(
           .minByOrNull { it.timeQueued } ?: break
       runDownload(next, onUpdate)
     }
-    // An enqueue can complete while the service is finishing its final query. Give the
-    // database writer and a second service start a short hand-off window before stopping.
-    delay(250L)
-    if (dao.getAll().any { it.status == AppDownloadStatus.QUEUED.name }) {
-      drainQueue(onUpdate)
-    }
+    // DirectDownloadService coordinates the final query with every Android start ID.
     _activeSnapshot.value = null
   }
 
@@ -540,3 +534,4 @@ class AppDownloadManager(
         .orEmpty()
   }
 }
+

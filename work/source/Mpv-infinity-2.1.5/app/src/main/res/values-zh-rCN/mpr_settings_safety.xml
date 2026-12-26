@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="mpr_export_portable_settings_summary">仅备份可迁移设置；密钥、隐私保护状态、设备专属路径和高级原始配置不导出。网络密码需重新输入。</string>
+  <string name="mpr_import_portable_settings_summary">仅恢复可迁移设置；旧备份中不适用或受保护的项目会被跳过。网络密码需重新输入。</string>
+  <string name="mpr_confirm_restore_settings_title">恢复可迁移设置</string>
+  <string name="mpr_confirm_restore_settings_message">备份中的受支持项目将替换当前对应设置，不适用或受保护的项目将被跳过。是否继续？</string>
+  <string name="mpr_import_skipped_count">已跳过不适用或受保护的项目：%1$d</string>
+  <string name="mpr_reset_player_config_title">重置播放器自定义配置</string>
+  <string name="mpr_reset_player_config_summary">删除应用内 mpv.conf/input.conf 文件及保存的自定义配置，并非仅清理临时缓存。</string>
+  <string name="mpr_reset_player_config_confirm">将删除应用内 mpv.conf 和 input.conf 文件及保存的自定义配置，无法在此恢复。不会删除已选择的外部资源目录中的原文件。是否继续？</string>
+  <string name="mpr_reset_player_config_complete">播放器自定义配置已重置。</string>
+  <string name="mpr_clear_fonts_confirm_title">清除内部字幕字体？</string>
+  <string name="mpr_clear_fonts_confirm_message">将删除整个应用内 fonts 目录，字幕字体可能需要重新加载。不会删除外部原文件。</string>
+  <string name="mpr_unlink_storage_root_confirm">将解除资源目录及关联的字幕保存位置，不会删除原目录中的文件。</string>
+  <string name="mpr_legacy_audio_browser_scope">仅影响原生文件/文件夹浏览与播放器文件列表，不影响 MPR 已导入的音乐。</string>
+  <string name="mpr_legacy_audio_duration_scope">仅筛选原生浏览器和播放器文件列表的音频，不会筛选或删除 MPR 已导入的音乐。</string>
+</resources>

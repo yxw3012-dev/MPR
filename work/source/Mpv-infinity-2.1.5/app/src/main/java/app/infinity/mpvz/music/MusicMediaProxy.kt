@@ -166,7 +166,7 @@ internal class MusicMediaProxy(private val backend: MusicProxyBackend) : NanoHTT
           "response=${status.requestStatus}")
         // A failed HEAD or a seek past EOF must not poison the following GET.
         if (!head && kind != MusicFailureKind.RANGE && kind != MusicFailureKind.CANCELLED) {
-          ticket.failed(kind, layer)
+          ticket.failed(kind, layer, musicFailureHttpStatus(e))
           if (ticket.source == null) ticket.exhausted = true
           backend.failed(e)
         }

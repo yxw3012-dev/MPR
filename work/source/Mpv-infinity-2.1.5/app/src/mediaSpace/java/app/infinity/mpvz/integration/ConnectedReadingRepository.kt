@@ -11,39 +11,94 @@ import kotlinx.coroutines.flow.*
 import org.json.JSONArray
 import java.io.File
 
-private data class ReadingRefresh(val books:List<TextBook>,val busy:Boolean,val message:String?,val progress:Float)
 class ConnectedReadingRepository(private val activity:ComponentActivity):ReadingBackend {
   private val vm=ViewModelProvider(activity)[BookLibraryViewModel::class.java]
   private val prefs=activity.getSharedPreferences("mediaspace_reading_v1",0)
   private val keys=runCatching{val a=JSONArray(prefs.getString("keys","[]"));MutableList(a.length()){a.getString(it)}}.getOrDefault(mutableListOf())
   private val mutable=MutableStateFlow(ReadingSnapshot())
   override val state=mutable.asStateFlow()
-  init {activity.lifecycleScope.launch{
-    combine(vm.books,vm.presentationRevision,vm.importBusy,vm.message,vm.importProgress){books,_,busy,message,progress->ReadingRefresh(books,busy,message,progress)}.debounce(250).collectLatest{(books,busy,message,importProgress)->
-      books.forEach{if(it.id !in keys)keys.add(it.id)}
-      prefs.edit().putString("keys",JSONArray(keys).toString()).apply()
-      val byId=books.associateBy{it.id}
-      val previous=mutable.value.books.associateBy{it.key}
-      val rows = keys.mapIndexed { index, key ->
-        val book = byId[key]
-        ReadingItem(
-          index, key, book?.title.orEmpty(),
-          author = previous[key]?.author.orEmpty(),
-          cover = previous[key]?.cover,
-          progress = book?.let(vm::readingProgress) ?: 0f,
-          location = book?.let(vm::progressLabel).orEmpty(),
-          present = book != null,
-          lastReadAt = book?.let(vm::lastReadAt) ?: 0L,
-        )
+
+  // All shelf projections are owned by lifecycleScope (Main); artwork work is IO
+  // and only returns author/cover fields, never stale progress or import status.
+  private var catalog = emptyMap<String, TextBook>()
+  private var rowIndices = emptyMap<String, Int>()
+  private var artwork = emptyMap<String, Pair<TextBook, BookCoverInfo>>()
+
+  private fun progress(row: ReadingItem, book: TextBook) = row.copy(
+    progress = vm.readingProgress(book) ?: 0f,
+    location = vm.progressLabel(book),
+    lastReadAt = vm.lastReadAt(book),
+  )
+
+  init {
+    // Book metadata changes (not progress, theme or import status) drive cover work.
+    activity.lifecycleScope.launch {
+      vm.books.collectLatest { books ->
+        catalog = books.associateBy { it.id }
+        if (appendReadingShelfKeys(keys, books.map { it.id })) {
+          prefs.edit().putString("keys", JSONArray(keys).toString()).apply()
+        }
+        rowIndices = keys.withIndex().associate { (index, key) -> key to index }
+        // Books are immutable imports. Re-use artwork only for the same metadata.
+        artwork = artwork.filter { (id, entry) -> catalog[id] == entry.first }
+        val rows = keys.mapIndexed { index, key ->
+          val book = catalog[key]
+          val art = artwork[key]?.second
+          val row = ReadingItem(
+            index, key, book?.title.orEmpty(),
+            author = art?.author?.ifBlank { "未知作者" }.orEmpty(),
+            cover = art?.cover?.absolutePath,
+            present = book != null,
+          )
+          if (book == null) row.copy(location = "") else progress(row, book)
+        }
+        mutable.update { it.copy(books = rows, initialized = true) }
+
+        val additions = mutableMapOf<String, Pair<TextBook, BookCoverInfo>>()
+        for (book in books) {
+          if (book.id in artwork) continue
+          val model = BookCoverModel(book.id, book.format, File(vm.originalUri(book).path!!))
+          val art = BookArtworkRepository.get(activity).load(model)
+          additions[book.id] = book to art
+        }
+        currentCoroutineContext().ensureActive()
+        artwork = artwork + additions
+        if (additions.isNotEmpty()) {
+          mutable.update { snapshot ->
+            snapshot.copy(books = snapshot.books.map { row ->
+              val entry = additions[row.key]?.takeIf { catalog[row.key] == it.first } ?: return@map row
+              row.copy(author = entry.second.author.ifBlank { "未知作者" }, cover = entry.second.cover?.absolutePath)
+            })
+          }
+        }
       }
-      mutable.value=ReadingSnapshot(rows,busy,message,true,importProgress)
-      val decorated=rows.map{row->val book=byId[row.key]?:return@map row
-        val art=BookArtworkRepository.get(activity).load(BookCoverModel(book.id,book.format,File(vm.originalUri(book).path!!)))
-        row.copy(author=art.author.ifBlank{"未知作者"},cover=art.cover?.absolutePath)
-      }
-      mutable.update{it.copy(books=decorated)}
     }
-  }}
+    activity.lifecycleScope.launch {
+      var seen = emptyMap<String, Long>()
+      vm.shelfProgressRevisions.debounce(150).collect { current ->
+        val changed = changedReadingShelfIds(seen, current)
+        seen = current
+        if (changed.isEmpty()) return@collect
+        mutable.update { snapshot ->
+          val replacements = changed.mapNotNull { key ->
+            val idx = rowIndices[key] ?: return@mapNotNull null
+            val book = catalog[key] ?: return@mapNotNull null
+            val row = snapshot.books.getOrNull(idx)?.takeIf { it.key == key } ?: return@mapNotNull null
+            idx to progress(row, book)
+          }.toMap()
+          if (replacements.isEmpty()) snapshot
+          else snapshot.copy(books = replaceReadingShelfRows(snapshot.books, replacements))
+        }
+      }
+    }
+    activity.lifecycleScope.launch {
+      combine(vm.importBusy, vm.message, vm.importProgress) { busy, message, importProgress ->
+        Triple(busy, message, importProgress)
+      }.collect { (busy, message, importProgress) ->
+        mutable.update { it.copy(busy = busy, error = message, progress = importProgress) }
+      }
+    }
+  }
   override fun importBooks(uris:List<String>){vm.importBooks(uris.distinct().map(android.net.Uri::parse),epubImporter={inspectEpub(activity.applicationContext,it)})}
   override fun cancelImport(){vm.cancelImport()}
   override fun open(id:Int){state.value.books.getOrNull(id)?.takeIf{it.present}?.let{activity.startActivity(Intent(activity,ReadingActivity::class.java).putExtra("book",it.key))}}

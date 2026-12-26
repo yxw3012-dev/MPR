@@ -24,5 +24,32 @@ internal object GalleryFileOperations {
     require(!target.exists()){"目标文件已存在，未覆盖"}
     check(source.renameTo(target)){"文件移动失败，原文件仍保留"}
   }
+  /** The permission prompt alone must never authorize deletion of stale bytes. */
+  suspend fun deleteVerifiedAfterPermission(granted:Boolean,verify:suspend ()->Boolean,delete:()->Boolean):Boolean =
+    granted && verify() && delete()
+
+  /**
+   * Restoration is not complete merely because bytes were written to a pending MediaStore row.
+   * Publish must affect exactly the inserted row and readback must confirm the published bytes.
+   * On failure, clean up only our still-pending destination; never remove the managed source
+   * or a destination that may already be visible. Unknown state keeps both copies.
+   */
+  suspend fun publishRestoredCopy(
+    copy:suspend ()->Unit,
+    publish:()->Int,
+    pending:()->Boolean?,
+    verifyPublished:suspend ()->Boolean,
+    cleanupPending:()->Unit
+  ){
+    try{
+      copy()
+      require(publish()==1){"恢复文件尚未发布，相册内原文件仍保留"}
+      require(pending()==false){"恢复文件发布未确认，相册内原文件仍保留"}
+      require(verifyPublished()){"恢复校验未通过，相册内原文件仍保留"}
+    }catch(e:Exception){
+      if(runCatching{pending()}.getOrNull()==true)runCatching{cleanupPending()}
+      throw e
+    }
+  }
   private fun ByteArray.hex()=joinToString(""){"%02x".format(it)}
 }

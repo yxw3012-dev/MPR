@@ -47,21 +47,21 @@ class PlaylistRepository(
     return observeAudioFavoritePaths().map{key.isNotBlank()&&key in it}
   }
 
-  suspend fun removeMusicFavoriteGroup(paths:List<String>) {
+  suspend fun removeMusicFavoriteGroup(paths:List<String>,valid:()->Boolean = {true}) {
     require(paths.size >= 2 && paths.all { app.infinity.mpvz.music.MusicTrackScope.songId(it) })
-    playlistDao.removeMusicFavoriteGroup(paths)
+    playlistDao.removeMusicFavoriteGroup(paths,valid)
   }
 
-  suspend fun removeMusicFavoriteBatch(paths:List<String>) {
+  suspend fun removeMusicFavoriteBatch(paths:List<String>,valid:()->Boolean = {true}) {
     val keys=paths.map(::normalizeFavoritePath).distinct()
     require(keys.isNotEmpty() && keys.all { it.isNotBlank() })
-    playlistDao.removeMusicFavoriteGroup(keys)
+    playlistDao.removeMusicFavoriteGroup(keys,valid)
   }
 
-  suspend fun changeMusicFavorite(filePath:String,fileName:String,desired:Boolean?=null):Boolean {
+  suspend fun changeMusicFavorite(filePath:String,fileName:String,desired:Boolean?=null,valid:()->Boolean = {true}):Boolean {
     val key=normalizeFavoritePath(filePath)
     require(key.isNotBlank()){"歌曲信息未就绪，请重试"}
-    return playlistDao.changeMusicFavorite(key,fileName,desired)
+    return playlistDao.changeMusicFavorite(key,fileName,desired,valid)
   }
 
   suspend fun addMusicFavorites(items:List<Pair<String,String>>,anchors:Map<String,String>,valid:()->Boolean):Int {
@@ -677,3 +677,4 @@ private fun M3UPlaylistItem.toEntity(
     userAgent = userAgent,
     isFavorite = previousItem?.isFavorite ?: false,
   )
+

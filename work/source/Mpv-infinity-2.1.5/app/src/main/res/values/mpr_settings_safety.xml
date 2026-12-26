@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="mpr_export_portable_settings_summary">Export portable settings only. Keys, privacy protection state, device paths and raw advanced configuration are excluded. Network passwords must be re-entered.</string>
+  <string name="mpr_import_portable_settings_summary">Restore portable settings. Protected or incompatible items in older backups will be skipped; network passwords need to be entered again.</string>
+  <string name="mpr_confirm_restore_settings_title">Restore portable settings</string>
+  <string name="mpr_confirm_restore_settings_message">Supported values in this backup will replace your current corresponding settings. Protected or incompatible items will be skipped. Continue?</string>
+  <string name="mpr_import_skipped_count">Skipped protected or incompatible items: %1$d</string>
+  <string name="mpr_reset_player_config_title">Reset player custom configuration</string>
+  <string name="mpr_reset_player_config_summary">Remove the internal mpv.conf/input.conf files and their saved configuration values, not just temporary cache.</string>
+  <string name="mpr_reset_player_config_confirm">This removes the internal mpv.conf and input.conf files and their saved custom configuration. These settings cannot be recovered here. Files in your selected external resource folder are not deleted. Continue?</string>
+  <string name="mpr_reset_player_config_complete">Player custom configuration was reset.</string>
+  <string name="mpr_clear_fonts_confirm_title">Clear internal subtitle fonts?</string>
+  <string name="mpr_clear_fonts_confirm_message">This deletes the complete internal fonts directory. Subtitle fonts may need to be loaded again. External source files are not deleted.</string>
+  <string name="mpr_unlink_storage_root_confirm">The linked resource folder and associated subtitle save location will be reset. Files in the folder will not be deleted.</string>
+  <string name="mpr_legacy_audio_browser_scope">Applies to the native Files/Folders browser and player file lists, not to imported MPR music.</string>
+  <string name="mpr_legacy_audio_duration_scope">Filters audio in the native browser/player file list. Does not filter or delete imported MPR music.</string>
+</resources>

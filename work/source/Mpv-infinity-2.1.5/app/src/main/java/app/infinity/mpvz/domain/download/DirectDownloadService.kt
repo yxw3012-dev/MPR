@@ -27,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.android.ext.android.inject
 import java.util.Locale
 
@@ -37,7 +38,8 @@ import java.util.Locale
  */
 class DirectDownloadService : Service() {
   private val downloadManager: AppDownloadManager by inject()
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private val drainRequests = DownloadDrainRequests()
   private var drainJob: Job? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -52,12 +54,18 @@ class DirectDownloadService : Service() {
     }
     ensureChannel()
     startAsForeground(buildNotification(null))
+    drainRequests.recordStart(startId)
     if (drainJob?.isActive != true) {
-      drainJob =
-        scope.launch {
-          downloadManager.drainQueue { snapshot -> notify(buildNotification(snapshot)) }
-          stopSelf()
+      drainJob = scope.launch {
+        try {
+          drainRequests.drainUntilCurrent(
+            drain={withContext(Dispatchers.IO){downloadManager.drainQueue { snapshot -> notify(buildNotification(snapshot)) }}},
+            stopIfCurrent={completedStartId->stopSelfResult(completedStartId)},
+          )
+        } finally {
+          drainJob=null
         }
+      }
     }
     return START_NOT_STICKY
   }
@@ -169,3 +177,4 @@ class DirectDownloadService : Service() {
     }
   }
 }
+
