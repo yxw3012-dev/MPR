@@ -98,50 +98,43 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
     if(showMenu)MusicAction(R.drawable.ms_menu,"菜单",Modifier.height(40.dp),visual=48.dp,onClick=onMenu)
   }
 }
-/** Editorial shortcuts, with an adaptive one-column fallback for narrow layouts and large fonts. */
+/** Restore the editorial divider-row shortcuts; keep the narrow/large-font fallback. */
 @Composable internal fun MediaHomeEntryPair(
   first:@Composable (Modifier)->Unit,
   second:@Composable (Modifier)->Unit,
 ) {
   BoxWithConstraints(Modifier.fillMaxWidth()) {
-    if(MprLayoutPolicy.useColumns(maxWidth.value,2,128f,12f,LocalDensity.current.fontScale)) {
-      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
-        first(Modifier.weight(1f).fillMaxHeight());second(Modifier.weight(1f).fillMaxHeight())
+    if(MprLayoutPolicy.useColumns(maxWidth.value,2,128f,24f,LocalDensity.current.fontScale)) {
+      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(MprDesign.s24)) {
+        first(Modifier.weight(1f));second(Modifier.weight(1f))
       }
     } else {
-      Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
+      Column(Modifier.fillMaxWidth()) {
         first(Modifier.fillMaxWidth());second(Modifier.fillMaxWidth())
       }
     }
   }
-  Spacer(Modifier.height(MprDesign.s8))
 }
 @Composable internal fun MediaHomeEntry(title:String,caption:String,glyph:MprGlyph,modifier:Modifier=Modifier,onClick:()->Unit) {
-  val shape=RoundedCornerShape(12.dp)
-  Column(modifier.heightIn(min=112.dp).clip(shape).background(MusicVisual.surface)
-    .border(MprDesign.ruleWidth,MprDesign.divider,shape)
-    .clickable(role=Role.Button,onClick=onClick).padding(MprDesign.s12),
-    verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-      MprLineIcon(glyph,Modifier.size(24.dp),mprReadableAccent())
-      Spacer(Modifier.weight(1f))
-      MusicAsset(R.drawable.ms_chevron_black,Modifier.size(16.dp),tint=MusicVisual.secondary)
-    }
-    Column(verticalArrangement=Arrangement.spacedBy(MprDesign.s4)) {
-      MusicLabel(title,size=15,line=22,weight=700,color=MusicVisual.heading,maxLines=2)
-      MusicLabel(caption,size=12,line=18,color=MusicVisual.caption,maxLines=3)
+  Column(modifier) {
+    MusicRule()
+    Row(Modifier.fillMaxWidth().clickable(interactionSource=null,indication=null,role=Role.Button,onClick=onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.Top,
+      horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)){
+      MprLineIcon(glyph,Modifier.size(20.dp))
+      Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)){
+        MusicLabel(title,size=13,line=20,weight=if(title.any{it.code>=0x2E80})400 else 700,color=MusicVisual.heading,maxLines=2)
+        MusicLabel(caption,size=11,line=16,color=MusicVisual.caption,maxLines=2)
+      }
     }
   }
 }
 @Composable internal fun MediaHomeFullEntry(title:String,glyph:MprGlyph,onClick:()->Unit) {
-  val shape=RoundedCornerShape(12.dp)
-  Row(Modifier.fillMaxWidth().heightIn(min=56.dp).clip(shape).border(MprDesign.ruleWidth,MprDesign.divider,shape)
-    .clickable(role=Role.Button,onClick=onClick).padding(MprDesign.s12),verticalAlignment=Alignment.CenterVertically,
-    horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
-    MprLineIcon(glyph,Modifier.size(24.dp),mprReadableAccent())
-    MusicLabel(title,Modifier.weight(1f),size=15,line=22,weight=700,color=MusicVisual.heading,maxLines=2)
-    MusicAsset(R.drawable.ms_chevron_black,Modifier.size(16.dp),tint=MusicVisual.secondary)
+  MusicRule()
+  Row(Modifier.fillMaxWidth().clickable(interactionSource=null,indication=null,role=Role.Button,onClick=onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.CenterVertically,
+    horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)){
+    MprLineIcon(glyph,Modifier.size(20.dp));MusicLabel(title,size=13,line=20,weight=if(title.any{it.code>=0x2E80})400 else 700,color=MusicVisual.heading)
   }
+  MusicRule()
 }
 
 /** Use a quiet empty state instead of unexplained whitespace. Existing callbacks own every action. */
