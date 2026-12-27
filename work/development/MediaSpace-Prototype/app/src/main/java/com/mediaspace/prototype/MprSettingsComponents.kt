@@ -45,33 +45,27 @@ fun MprSettingsSearchPage(query:String,onQuery:(String)->Unit,onBack:()->Unit,co
 fun MprSettingsHeading(version: String = "") {
   val title = "SETTINGS."
   val maxSize = if(version.isBlank())48 else 56
-  val letterSpacing = (-0.06).em
+  val letterSpacing = MprDesign.headingTracking
   val measurer = rememberTextMeasurer()
   Column(Modifier.fillMaxWidth().padding(horizontal=MprDesign.s24)) {
     if(version.isNotBlank()) {
-      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(MprDesign.s8),verticalAlignment=Alignment.CenterVertically) {
-        MusicLabel("应用设置",Modifier.weight(1f),size=13,line=20,weight=500,color=MusicVisual.secondary,maxLines=2)
-        MusicLabel(version,Modifier.weight(1f,fill=false),size=11,line=16,color=MusicVisual.caption,maxLines=2,editorial=true)
+      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+        MusicLabel(version,size=11,line=16,color=MusicVisual.caption,maxLines=2,editorial=true)
       }
       Spacer(Modifier.height(MprDesign.s8))
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
       val size=MprLayoutPolicy.fittedHeadingSize(maxSize,constraints.maxWidth) { candidate ->
-        measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(850),
+        measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(MprDesign.headingWeight),
           fontSize=candidate.sp,letterSpacing=letterSpacing),softWrap=false).size.width
       }
-      MusicLabel(title,Modifier.semantics{heading()},size=size,line=size+8,weight=850,
+      MusicLabel(title,Modifier.semantics{heading()},size=size,line=size+8,weight=MprDesign.headingWeight,
         color=MusicVisual.heading,spacing=letterSpacing,editorial=true,accentPeriod=true,opticalStart=true)
     }
     if(version.isNotBlank()) {
       Spacer(Modifier.height(MprDesign.s4))
       MusicLabel("MAKE IT YOURS.",size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,
         color=MusicVisual.caption,spacing=1.2.sp,editorial=true,maxLines=2)
-      Spacer(Modifier.height(MprDesign.s16))
-      Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.width(MprDesign.s32).height(2.dp).background(mprVisibleAccent()))
-        Box(Modifier.weight(1f).height(MprDesign.ruleWidth).background(MusicVisual.divider))
-      }
     }
   }
 }
