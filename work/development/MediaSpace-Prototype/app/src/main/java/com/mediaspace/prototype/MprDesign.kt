@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import kotlin.math.pow
 
 /** Shared by the embedded MediaSpace frontend and host settings, not the playback engine theme. */
@@ -35,7 +36,10 @@ object MprDesign {
   val divider = Color(0xFFE7E7E7)
   const val headingSize = 80
   const val headingLine = 80
-  const val headingWeight = 850
+  const val headingWeight = 800
+  val headingTracking = (-0.04).em
+  const val textEmphasisWeight = 600
+  const val labelWeight = 600
   const val subtitleSize = 11
   const val subtitleLine = 16
   val defaultAccent = 0xFFC8432B.toInt()
@@ -120,7 +124,9 @@ object MprAccentStore {
 @Composable fun mprAccentForeground(): Color = Color(MprDesign.foreground(LocalMprAccent.current.toArgb()))
 
 /** All editorial entry glyphs use the same 24-unit canvas and rounded 1.6-unit stroke. */
-enum class MprGlyph { MUSIC, PHOTOS, BOOK, HEART, HISTORY, MUSIC_HISTORY, VIDEO, ALBUM, CLOUD, TUNE, PALETTE, VOLUME, FOLDER, LOCK, INFO, DOWNLOAD, PLUS }
+enum class MprGlyph { MUSIC, PHOTOS, BOOK, HEART, HISTORY, MUSIC_HISTORY, VIDEO, ALBUM, CLOUD, TUNE, PALETTE, VOLUME, FOLDER, LOCK, INFO, DOWNLOAD, PLUS,
+  ACCENT, APPEARANCE, ACCOUNT, NETWORK, STORAGE_SECURITY, CACHE, ADVANCED, SOURCE, AUDIO_QUALITY,
+  SWITCH_SOURCE, MUSIC_CACHE, SUBTITLES, GESTURE, CONTROLS, DIAGNOSTICS, DEVICE, LOG, LANGUAGE, BACKUP, SCRIPT, AI_SUBTITLE }
 @Composable fun MprLineIcon(glyph: MprGlyph, modifier: Modifier = Modifier.size(24.dp), tint: Color = MprDesign.ink) {
   Canvas(modifier) {
     scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
@@ -154,6 +160,27 @@ enum class MprGlyph { MUSIC, PHOTOS, BOOK, HEART, HISTORY, MUSIC_HISTORY, VIDEO,
         MprGlyph.LOCK -> { box(5f,10f,14f,11f);val p=Path().apply{moveTo(8f,10f);lineTo(8f,7f);cubicTo(8f,2f,16f,2f,16f,7f);lineTo(16f,10f)};drawPath(p,tint,style=stroke);circle(12f,15f,1f) }
         MprGlyph.INFO -> { circle(12f,12f,9f);line(12f,11f,12f,17f);drawCircle(tint,1f,Offset(12f,7f)) }
         MprGlyph.DOWNLOAD -> { line(12f,3f,12f,15f);path(7f to 10f,12f to 15f,17f to 10f);path(4f to 16f,4f to 21f,20f to 21f,20f to 16f) }
+        MprGlyph.ACCENT -> { val p=Path().apply{moveTo(12f,3f);cubicTo(9f,7f,5f,11f,5f,15f);cubicTo(5f,23f,19f,23f,19f,15f);cubicTo(19f,11f,15f,7f,12f,3f);close()};drawPath(p,tint,style=stroke);path(8f to 15f,9f to 18f,12f to 19f) }
+        MprGlyph.APPEARANCE -> { box(3f,4f,18f,16f);line(3f,8f,21f,8f);line(8f,12f,16f,12f);line(8f,16f,13f,16f) }
+        MprGlyph.ACCOUNT -> { circle(12f,8f,4f); val p=Path().apply{moveTo(4f,21f);cubicTo(4f,14f,20f,14f,20f,21f)};drawPath(p,tint,style=stroke) }
+        MprGlyph.NETWORK -> { circle(12f,5f,2.4f);circle(5f,18f,2.4f);circle(19f,18f,2.4f);line(11f,7.3f,6.2f,15.8f);line(13f,7.3f,17.8f,15.8f);line(7.5f,18f,16.5f,18f) }
+        MprGlyph.STORAGE_SECURITY -> { path(12f to 3f,21f to 7f,20f to 14f,17f to 18f,12f to 21f,7f to 18f,4f to 14f,3f to 7f,close=true);path(8f to 12f,11f to 15f,16f to 9f) }
+        MprGlyph.CACHE -> { box(4f,4f,16f,4f);box(4f,10f,16f,4f);box(4f,16f,16f,4f);line(7f,6f,9f,6f);line(7f,12f,9f,12f);line(7f,18f,9f,18f) }
+        MprGlyph.ADVANCED -> { path(7f to 3f,10f to 6f,8f to 9f,5f to 8f,4f to 11f,7f to 14f,10f to 13f,17f to 20f,20f to 17f,13f to 10f,14f to 7f,11f to 4f,7f to 3f) }
+        MprGlyph.SOURCE -> { box(3f,3f,6f,6f);box(15f,3f,6f,6f);box(9f,15f,6f,6f);path(6f to 9f,6f to 12f,18f to 12f,18f to 9f);line(12f,12f,12f,15f) }
+        MprGlyph.AUDIO_QUALITY -> { listOf(5f,9f,12f,15f,19f).forEachIndexed{i,x->val h=listOf(3f,6f,9f,6f,3f)[i];line(x,12f-h,x,12f+h)} }
+        MprGlyph.SWITCH_SOURCE -> { line(4f,8f,20f,8f);path(16f to 4f,20f to 8f,16f to 12f);line(20f,16f,4f,16f);path(8f to 12f,4f to 16f,8f to 20f) }
+        MprGlyph.MUSIC_CACHE -> { box(3f,7f,18f,14f);line(3f,11f,21f,11f);path(13f to 17f,13f to 13f,18f to 14f);circle(11f,17f,2f);path(6f to 7f,6f to 3f,18f to 3f,18f to 7f) }
+        MprGlyph.SUBTITLES -> { box(3f,5f,18f,14f);line(6f,12f,10f,12f);line(13f,12f,18f,12f);line(6f,15f,18f,15f) }
+        MprGlyph.GESTURE -> { val p=Path().apply{moveTo(8f,16f);lineTo(8f,6f);cubicTo(8f,3f,11f,3f,11f,6f);lineTo(11f,12f);lineTo(16f,11f);cubicTo(18f,11f,20f,13f,20f,15f);lineTo(19f,21f);lineTo(9f,21f);lineTo(4f,15f);cubicTo(3f,13f,6f,12f,8f,16f)};drawPath(p,tint,style=stroke) }
+        MprGlyph.CONTROLS -> { box(3f,4f,18f,16f);line(3f,15f,21f,15f);line(9f,4f,9f,15f);line(6f,17.5f,10f,17.5f);line(14f,17.5f,18f,17.5f) }
+        MprGlyph.DIAGNOSTICS -> { path(3f to 4f,3f to 20f,21f to 20f);path(5f to 16f,9f to 12f,13f to 15f,18f to 7f,21f to 7f) }
+        MprGlyph.DEVICE -> { box(6f,6f,12f,12f);box(9f,9f,6f,6f);listOf(9f,15f).forEach{x->line(x,3f,x,6f);line(x,18f,x,21f);line(3f,x,6f,x);line(18f,x,21f,x)} }
+        MprGlyph.LOG -> { path(5f to 3f,14f to 3f,19f to 8f,19f to 21f,5f to 21f,close=true);path(14f to 3f,14f to 8f,19f to 8f);line(8f,12f,16f,12f);line(8f,16f,16f,16f) }
+        MprGlyph.LANGUAGE -> { circle(12f,12f,9f);drawOval(tint,Offset(8f,3f),Size(8f,18f),style=stroke);line(3f,12f,21f,12f) }
+        MprGlyph.BACKUP -> { box(4f,9f,16f,12f);path(8f to 6f,12f to 2.5f,16f to 6f);line(12f,2.5f,12f,15f);path(8f to 15f,8f to 17f,16f to 17f,16f to 15f) }
+        MprGlyph.SCRIPT -> { path(8f to 6f,3f to 12f,8f to 18f);path(16f to 6f,21f to 12f,16f to 18f);line(14f,4f,10f,20f) }
+        MprGlyph.AI_SUBTITLE -> { box(3f,6f,18f,15f);path(12f to 2f,13.5f to 5.5f,17f to 7f,13.5f to 8.5f,12f to 12f,10.5f to 8.5f,7f to 7f,10.5f to 5.5f,close=true);line(6f,15f,18f,15f);line(9f,18f,15f,18f) }
         MprGlyph.PLUS -> { line(12f,5f,12f,19f);line(5f,12f,19f,12f) }
       }
     }
