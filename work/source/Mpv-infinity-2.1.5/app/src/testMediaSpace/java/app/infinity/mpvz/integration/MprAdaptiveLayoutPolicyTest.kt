@@ -23,8 +23,8 @@ class MprAdaptiveLayoutPolicyTest {
   }
   @Test fun homePlayerStacksOnlyWhenMetadataAndControlsNeedRoom() {
     assertTrue(MprLayoutPolicy.useHomePlayerColumns(312f,1f))
-    assertTrue(MprLayoutPolicy.useHomePlayerColumns(276f,1f))
-    assertFalse(MprLayoutPolicy.useHomePlayerColumns(275f,1f))
+    assertTrue(MprLayoutPolicy.useHomePlayerColumns(300f,1f))
+    assertFalse(MprLayoutPolicy.useHomePlayerColumns(299f,1f))
     assertFalse(MprLayoutPolicy.useHomePlayerColumns(312f,1.5f))
     assertTrue(MprLayoutPolicy.useHomePlayerColumns(392f,1.5f))
     assertFalse(MprLayoutPolicy.useHomePlayerColumns(Float.NaN,1f))
@@ -46,6 +46,13 @@ class MprAdaptiveLayoutPolicyTest {
     assertEquals(glyphs.size, glyphs.toSet().size)
     assertEquals(MprGlyph.ACCOUNT,mprSettingsGlyph(MusicSettingsDetailScreen(3)))
     assertEquals(MprGlyph.NETWORK,mprSettingsGlyph(AdvancedSettingsScreen(AdvancedSettingsSection.NETWORK)))
+  }
+  @Test fun editorialAccentTextAndMarksMeetContrastOnPaper() {
+    com.mediaspace.prototype.MprDesign.presets.forEach { (_, accent) ->
+      assertTrue(com.mediaspace.prototype.MprDesign.contrast(com.mediaspace.prototype.MprDesign.readableAccent(accent), -1) >= 4.5)
+      assertTrue(com.mediaspace.prototype.MprDesign.contrast(com.mediaspace.prototype.MprDesign.visibleAccent(accent), -1) >= 3.0)
+    }
+    assertTrue(com.mediaspace.prototype.MprDesign.contrast(0xFF666666.toInt(), -1) >= 4.5)
   }
   @Test fun fittingChoosesLargestMeasuredSizeWithoutOverflow() {
     assertEquals(80,MprLayoutPolicy.fittedHeadingSize(80,1000){it*6})
