@@ -10,7 +10,6 @@
 package app.infinity.mpvz.ui.preferences
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.clickable
@@ -65,6 +64,8 @@ import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.rememberNavBackStack
 import app.infinity.mpvz.R
 import app.infinity.mpvz.presentation.Screen
+import app.infinity.mpvz.music.MusicSettingsDetailScreen
+import app.infinity.mpvz.ui.securefolder.PrivateLibrarySettingsScreen
 import app.infinity.mpvz.ui.icons.AppIcon
 import app.infinity.mpvz.ui.icons.Icon
 import app.infinity.mpvz.ui.icons.Icons
@@ -178,7 +179,7 @@ object PreferencesScreen : Screen {
             .fillMaxSize()
             .padding(padding),
         contentPadding = PaddingValues(bottom = MprDesign.s32),
-        verticalArrangement = Arrangement.spacedBy(if(BuildConfig.MEDIA_SPACE_INTEGRATION) MprDesign.s32 else 4.dp),
+        verticalArrangement = Arrangement.spacedBy(if(BuildConfig.MEDIA_SPACE_INTEGRATION) MprDesign.s24 else 4.dp),
       ) {
         item {
           com.mediaspace.prototype.MprSettingsHeading(if(BuildConfig.MEDIA_SPACE_INTEGRATION) BuildConfig.VERSION_NAME else "")
@@ -309,7 +310,7 @@ private fun SettingsSectionBlock(
   if (BuildConfig.MEDIA_SPACE_INTEGRATION) {
     Column(Modifier.fillMaxWidth().padding(horizontal=MprDesign.s24)) {
       MprSectionLabel("%02d / %s".format(index,section.title),Modifier.semantics{heading()})
-      Spacer(Modifier.height(MprDesign.s16))
+      Spacer(Modifier.height(MprDesign.s8))
       if(section.title=="MODULES") MprModuleStrip(section.items,onItemClick)
       else SettingsDestinationGroup(section,selectedScreen,onItemClick)
     }
@@ -355,19 +356,11 @@ internal fun SettingsDestinationGroup(
   compact: Boolean = false,
 ) {
   if(BuildConfig.MEDIA_SPACE_INTEGRATION) {
-    Surface(
-      modifier=modifier.fillMaxWidth(),
-      shape=RoundedCornerShape(14.dp),
-      color=MaterialTheme.colorScheme.surface,
-      border=BorderStroke(MprDesign.ruleWidth,MaterialTheme.colorScheme.outlineVariant),
-      tonalElevation=0.dp,
-    ) {
-      Column(Modifier.fillMaxWidth()) {
-        section.items.forEachIndexed { index,item ->
-          if(index>0)HorizontalDivider(Modifier.padding(start=52.dp,end=MprDesign.s12),
-            thickness=MprDesign.ruleWidth,color=MaterialTheme.colorScheme.outlineVariant)
-          MprSettingsRow(item,selectedScreen==item.screen){onItemClick(item)}
-        }
+    Column(modifier.fillMaxWidth()) {
+      HorizontalDivider(thickness=MprDesign.ruleWidth,color=MaterialTheme.colorScheme.outlineVariant)
+      section.items.forEach { item ->
+        MprSettingsRow(item,selectedScreen==item.screen){onItemClick(item)}
+        HorizontalDivider(thickness=MprDesign.ruleWidth,color=MaterialTheme.colorScheme.outlineVariant)
       }
     }
     return
@@ -474,70 +467,91 @@ private fun SettingsDestinationRow(
 private fun MprModuleStrip(items: List<SettingsDestination>, onItemClick:(SettingsDestination)->Unit) {
   val origin=LocalMprSettingsOrigin.current
   val modules=listOf(MprModule.MUSIC,MprModule.PHOTOS,MprModule.READING)
-  val glyphs=listOf(MprGlyph.MUSIC,MprGlyph.PHOTOS,MprGlyph.BOOK)
   val english=listOf("MUSIC","PHOTOS","READING")
   BoxWithConstraints(Modifier.fillMaxWidth()) {
-    if(MprLayoutPolicy.useColumns(maxWidth.value,3,86f,8f,LocalDensity.current.fontScale)) {
-      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
+    if(MprLayoutPolicy.useColumns(maxWidth.value,3,86f,12f,LocalDensity.current.fontScale)) {
+      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
         items.forEachIndexed { index,item ->
           val current=origin==modules[index]
           val color=if(current) mprReadableAccent() else MaterialTheme.colorScheme.onSurfaceVariant
-          Surface(Modifier.weight(1f).fillMaxHeight(),shape=RoundedCornerShape(14.dp),
-            color=MaterialTheme.colorScheme.surfaceContainer,
-            border=BorderStroke(if(current)2.dp else MprDesign.ruleWidth,
-              if(current)mprVisibleAccent() else MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation=0.dp) {
-            Column(Modifier.fillMaxWidth().heightIn(min=100.dp).clickable(role=Role.Button){onItemClick(item)}
-              .semantics { selected=current }.padding(horizontal=MprDesign.s8,vertical=MprDesign.s12),
-              horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
-              MprLineIcon(glyphs[index],Modifier.size(28.dp),if(current)mprReadableAccent() else MaterialTheme.colorScheme.onSurface)
-              Text(item.title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.onSurface)
-              Text(english[index],fontSize=10.sp,letterSpacing=0.8.sp,color=color,maxLines=1,overflow=TextOverflow.Ellipsis)
+          Column(Modifier.weight(1f).fillMaxHeight().heightIn(min=48.dp)
+            .clickable(role=Role.Button){onItemClick(item)}.semantics { selected=current },
+            horizontalAlignment=Alignment.CenterHorizontally) {
+            Spacer(Modifier.height(MprDesign.s8))
+            MprLineIcon(mprSettingsGlyph(item.screen),Modifier.size(24.dp),if(current)mprReadableAccent() else MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(MprDesign.s8))
+            Text(item.title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.onSurface)
+            Text(english[index],fontSize=11.sp,letterSpacing=0.6.sp,color=color,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(MprDesign.s12))
+            Box(Modifier.fillMaxWidth().height(2.dp),contentAlignment=Alignment.BottomCenter) {
+              HorizontalDivider(thickness=if(current)2.dp else MprDesign.ruleWidth,
+                color=if(current)mprVisibleAccent() else MaterialTheme.colorScheme.outlineVariant)
             }
           }
         }
       }
     } else {
-      Surface(shape=RoundedCornerShape(14.dp),modifier=Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surface,
-        border=BorderStroke(MprDesign.ruleWidth,MaterialTheme.colorScheme.outlineVariant),tonalElevation=0.dp) {
-        Column(Modifier.fillMaxWidth()) {
-          items.forEachIndexed { index,item ->
-            if(index>0)HorizontalDivider(Modifier.padding(horizontal=MprDesign.s12),color=MaterialTheme.colorScheme.outlineVariant)
-            MprSettingsRow(item,origin==modules[index]){onItemClick(item)}
-          }
+      Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness=MprDesign.ruleWidth,color=MaterialTheme.colorScheme.outlineVariant)
+        items.forEachIndexed { index,item ->
+          MprSettingsRow(item,origin==modules[index]){onItemClick(item)}
+          HorizontalDivider(thickness=MprDesign.ruleWidth,color=MaterialTheme.colorScheme.outlineVariant)
         }
       }
     }
   }
 }
 
-private fun mprSettingsGlyph(item: SettingsDestination): MprGlyph = when {
-  item.screen==SettingsCategoryScreen(SettingsCategory.MUSIC) -> MprGlyph.MUSIC
-  item.screen==SettingsCategoryScreen(SettingsCategory.ALBUM) -> MprGlyph.PHOTOS
-  item.screen==SettingsCategoryScreen(SettingsCategory.READING) -> MprGlyph.BOOK
-  item.screen==AccentPreferencesScreen || item.screen==AppearancePreferencesScreen -> MprGlyph.PALETTE
-  item.screen==AudioPreferencesScreen -> MprGlyph.VOLUME
-  item.screen==AboutScreen -> MprGlyph.INFO
-  item.title.contains("私密") || item.title.contains("安全") -> MprGlyph.LOCK
-  item.title.contains("下载") -> MprGlyph.DOWNLOAD
-  item.title.contains("音源") || item.title.contains("换源") -> MprGlyph.TUNE
-  item.title.contains("账号") || item.title.contains("网络") -> MprGlyph.CLOUD
-  item.title.contains("缓存") || item.title.contains("备份") || item.title.contains("目录") -> MprGlyph.FOLDER
-  item.title.contains("日志") || item.title.contains("诊断") || item.title.contains("能力") -> MprGlyph.INFO
-  item.title.contains("播放") || item.title.contains("视频") || item.title.contains("字幕") -> MprGlyph.VIDEO
-  item.title.contains("存储") -> MprGlyph.FOLDER
+/** Identity-based mapping so translations and shared destinations retain the same semantic icon. */
+internal fun mprSettingsGlyph(screen: Screen): MprGlyph = when (screen) {
+  SettingsCategoryScreen(SettingsCategory.MUSIC) -> MprGlyph.MUSIC
+  SettingsCategoryScreen(SettingsCategory.ALBUM) -> MprGlyph.PHOTOS
+  SettingsCategoryScreen(SettingsCategory.READING) -> MprGlyph.BOOK
+  SettingsCategoryScreen(SettingsCategory.MODULES) -> MprGlyph.CONTROLS
+  SettingsCategoryScreen(SettingsCategory.LIBRARY) -> MprGlyph.STORAGE_SECURITY
+  SettingsCategoryScreen(SettingsCategory.DATA) -> MprGlyph.CACHE
+  SettingsCategoryScreen(SettingsCategory.EXTENSIONS) -> MprGlyph.DIAGNOSTICS
+  SettingsCategoryScreen(SettingsCategory.ADVANCED) -> MprGlyph.ADVANCED
+  AccentPreferencesScreen -> MprGlyph.ACCENT
+  AppearancePreferencesScreen -> MprGlyph.APPEARANCE
+  AudioPreferencesScreen -> MprGlyph.VOLUME
+  AboutScreen -> MprGlyph.INFO
+  AdvancedSettingsScreen(AdvancedSettingsSection.NETWORK) -> MprGlyph.NETWORK
+  AdvancedSettingsScreen(AdvancedSettingsSection.LANGUAGE) -> MprGlyph.LANGUAGE
+  AdvancedSettingsScreen(AdvancedSettingsSection.BACKUP) -> MprGlyph.BACKUP
+  AdvancedSettingsScreen(AdvancedSettingsSection.STORAGE) -> MprGlyph.FOLDER
+  AdvancedSettingsScreen(AdvancedSettingsSection.MPV) -> MprGlyph.SCRIPT
+  AdvancedSettingsScreen(AdvancedSettingsSection.DATA) -> MprGlyph.HISTORY
+  AdvancedSettingsScreen(AdvancedSettingsSection.LOGGING) -> MprGlyph.LOG
+  MusicSettingsDetailScreen(3) -> MprGlyph.ACCOUNT
+  MusicSettingsDetailScreen(0) -> MprGlyph.SOURCE
+  MusicSettingsDetailScreen(1) -> MprGlyph.AUDIO_QUALITY
+  MusicSettingsDetailScreen(2) -> MprGlyph.SWITCH_SOURCE
+  MusicSettingsDetailScreen(4) -> MprGlyph.MUSIC_CACHE
+  app.infinity.mpvz.ui.downloads.DownloadsScreen -> MprGlyph.DOWNLOAD
+  PrivateLibrarySettingsScreen -> MprGlyph.LOCK
+  PlayerPreferencesScreen -> MprGlyph.VIDEO
+  DecoderPreferencesScreen -> MprGlyph.TUNE
+  SubtitlesPreferencesScreen -> MprGlyph.SUBTITLES
+  GesturePreferencesScreen -> MprGlyph.GESTURE
+  PlayerControlsPreferencesScreen -> MprGlyph.CONTROLS
+  ExtraFeaturesScreen -> MprGlyph.DIAGNOSTICS
+  AiIntegrationScreen -> MprGlyph.AI_SUBTITLE
+  CodecCapabilitiesScreen -> MprGlyph.DEVICE
+  FoldersPreferencesScreen -> MprGlyph.FOLDER
   else -> MprGlyph.TUNE
 }
 
 @Composable
 private fun MprSettingsRow(item:SettingsDestination,isSelected:Boolean,onClick:()->Unit) {
-  Row(Modifier.fillMaxWidth().heightIn(min=64.dp)
+  Row(Modifier.fillMaxWidth().heightIn(min=56.dp)
     .background(if(isSelected)mprVisibleAccent().copy(alpha=.07f) else Color.Transparent)
     .clickable(role=Role.Button,onClick=onClick).semantics{selected=isSelected}
-    .padding(horizontal=MprDesign.s12,vertical=MprDesign.s12),verticalAlignment=Alignment.CenterVertically,
+    .padding(vertical=MprDesign.s8),verticalAlignment=Alignment.CenterVertically,
     horizontalArrangement=Arrangement.spacedBy(MprDesign.s12)) {
-    Box(Modifier.size(28.dp),contentAlignment=Alignment.Center) {
-      MprLineIcon(mprSettingsGlyph(item),Modifier.size(24.dp),if(isSelected)mprReadableAccent() else MaterialTheme.colorScheme.onSurface)
+    Box(Modifier.size(24.dp),contentAlignment=Alignment.Center) {
+      MprLineIcon(mprSettingsGlyph(item.screen),Modifier.size(24.dp),if(isSelected)mprReadableAccent() else MaterialTheme.colorScheme.onSurface)
     }
     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)) {
       Text(item.title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium,color=MaterialTheme.colorScheme.onSurface)
