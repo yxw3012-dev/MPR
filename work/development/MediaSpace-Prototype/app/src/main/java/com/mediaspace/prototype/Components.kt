@@ -54,7 +54,7 @@ internal object MusicVisual {
   val divider = MprDesign.divider
   val entryDivider = MprDesign.divider
   val surface = Color(0xFFF7F7F7)
-  private fun family(resource: Int) = FontFamily(listOf(400, 500, 700, 850).map { weight ->
+  private fun family(resource: Int) = FontFamily(listOf(400, 500, 600, 700, 800, 850).map { weight ->
     Font(resource, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight)))
   })
   val latin = family(R.font.mediaspace_inter)
@@ -69,16 +69,17 @@ internal object MusicVisual {
   editorial: Boolean = false, opticalStart: Boolean = false, accentPeriod: Boolean = false,
 ) {
   val isChinese=text.any { it.code >= 0x2E80 }
-  val displayHeading=!isChinese&&weight>=800&&size>=36
+  val actualWeight=if(isChinese)weight.coerceAtMost(MprDesign.textEmphasisWeight) else weight
+  val displayHeading=!isChinese&&actualWeight>=800&&size>=36
   // Chinese copy (including playlist subtitles) must never inherit editorial Inter.
   val useInter=(!isChinese&&editorial)||displayHeading
   // Align the visible first glyph, rather than the font's left side bearing.
   val inset=if(opticalStart&&useInter&&text.isNotEmpty()) {
     val context=LocalContext.current
-    val em=remember(context,text,weight) {
+    val em=remember(context,text,actualWeight) {
       val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         typeface=context.resources.getFont(R.font.mediaspace_inter)
-        textSize=1000f;fontVariationSettings="'wght' $weight"
+        textSize=1000f;fontVariationSettings="'wght' $actualWeight"
       }
       val bounds=android.graphics.Rect()
       paint.getTextBounds(text,0,1,bounds)
@@ -94,7 +95,7 @@ internal object MusicVisual {
   }
   Text(label, textModifier, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
     style = TextStyle(fontFamily = if(useInter)MusicVisual.latin else MusicVisual.body,
-      fontWeight = FontWeight(weight),fontSynthesis=FontSynthesis.None,fontSize = size.sp, lineHeight = line.sp,
+      fontWeight = FontWeight(actualWeight),fontSynthesis=FontSynthesis.None,fontSize = size.sp, lineHeight = line.sp,
       letterSpacing = spacing, platformStyle = PlatformTextStyle(includeFontPadding = false)))
 }
 
@@ -112,8 +113,8 @@ internal object MusicVisual {
   }
 }
 
-@Composable internal fun MusicTrackTitle(text:String,modifier:Modifier=Modifier,size:Int=16,line:Int=24) {
-  MusicLabel(text,modifier,size=size,line=line)
+@Composable internal fun MusicTrackTitle(text:String,modifier:Modifier=Modifier,size:Int=16,line:Int=24,maxLines:Int=1) {
+  MusicLabel(text,modifier,size=size,line=line,maxLines=maxLines)
 }
 
 @Composable internal fun MusicTrackArtist(text:String,modifier:Modifier=Modifier) {
@@ -156,8 +157,8 @@ internal object MusicVisual {
   }
   val isChinese = text.any { it.code >= 0x2E80 }
   Text(label,modifier,color=MusicVisual.secondary,maxLines=2,overflow=TextOverflow.Ellipsis,
-    style=TextStyle(fontFamily=if(isChinese)MusicVisual.body else MusicVisual.latin,fontWeight=FontWeight.Bold,fontSynthesis=FontSynthesis.Weight,
-      fontSize=11.sp,lineHeight=17.sp,letterSpacing=if(isChinese)0.4.sp else 1.4.sp,
+    style=TextStyle(fontFamily=if(isChinese)MusicVisual.body else MusicVisual.latin,fontWeight=FontWeight(MprDesign.labelWeight),fontSynthesis=FontSynthesis.Weight,
+      fontSize=11.sp,lineHeight=16.sp,letterSpacing=if(isChinese)0.2.sp else 1.sp,
       platformStyle=PlatformTextStyle(includeFontPadding=false)))
 }
 
@@ -177,11 +178,11 @@ internal object MusicVisual {
     val title=if(word.endsWith("."))word else "$word."
     BoxWithConstraints(Modifier.fillMaxWidth().musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
       val size=MprLayoutPolicy.fittedHeadingSize(headingSize,constraints.maxWidth) { candidate ->
-        measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(850),
-          fontSize=candidate.sp,letterSpacing=(-.06).em),softWrap=false).size.width
+        measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(MprDesign.headingWeight),
+          fontSize=candidate.sp,letterSpacing=MprDesign.headingTracking),softWrap=false).size.width
       }
-      MusicLabel(title,Modifier.semantics{heading()},size=size,line=size+6,weight=850,
-        color=MusicVisual.heading,spacing=(-.06).em,opticalStart=true,accentPeriod=true,editorial=true)
+      MusicLabel(title,Modifier.semantics{heading()},size=size,line=size+6,weight=MprDesign.headingWeight,
+        color=MusicVisual.heading,spacing=MprDesign.headingTracking,opticalStart=true,accentPeriod=true,editorial=true)
     }
     Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){
       MusicLabel(subtitle,size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,
@@ -214,10 +215,10 @@ internal fun Modifier.musicTrackClick(onLongClick: (() -> Unit)?, onClick: () ->
   val foreground=mprAccentForeground()
   val feedback=rememberButtonPressFeedback()
   // Keep the hit target and layout fixed; only the circle and glyph respond to pressure.
-  Box(modifier.size(size)
+  Box(modifier.size(maxOf(size, MprDesign.s48))
     .clickable(interactionSource=feedback.interactions,indication=null,role=Role.Button,enabled=enabled,onClickLabel=if(playing)"暂停" else "播放",onClick=onClick)
     .semantics{contentDescription=if(playing)"暂停" else "播放";stateDescription=if(playing)"正在播放" else "已暂停"},contentAlignment = Alignment.Center) {
-    Box(Modifier.fillMaxSize().graphicsLayer{scaleX=feedback.scale;scaleY=feedback.scale}
+    Box(Modifier.size(size).graphicsLayer{scaleX=feedback.scale;scaleY=feedback.scale}
       .background(accent,androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center) {
       PlayPauseGlyph(playing,Modifier.size(size*(24f/56f)),foreground)
     }
