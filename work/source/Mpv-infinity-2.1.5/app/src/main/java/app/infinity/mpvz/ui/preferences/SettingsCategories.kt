@@ -51,7 +51,7 @@ internal fun OriginalSettingsPage(
     topBar = {
       MprSettingsTopBar(title = {
         Text(title, style = MaterialTheme.typography.titleLarge,
-          fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+          fontWeight = if(BuildConfig.MEDIA_SPACE_INTEGRATION) FontWeight.SemiBold else FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
       }, navigationIcon = {
         if (LocalShowSettingsBackArrow.current) {
           IconButton(onClick = onBack) {
@@ -64,7 +64,7 @@ internal fun OriginalSettingsPage(
     ProvidePreferenceLocals {
       LazyColumn(Modifier.fillMaxSize().padding(padding),
         contentPadding = PaddingValues(bottom = if(BuildConfig.MEDIA_SPACE_INTEGRATION) MprDesign.s32 else 28.dp),
-        verticalArrangement=Arrangement.spacedBy(if(BuildConfig.MEDIA_SPACE_INTEGRATION)MprDesign.s8 else 0.dp),
+        verticalArrangement=Arrangement.spacedBy(0.dp),
         content = content)
     }
   }
