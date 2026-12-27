@@ -12,7 +12,7 @@ object MprLayoutPolicy {
   fun useHomePlayerColumns(availableWidthDp: Float, fontScale: Float): Boolean {
     if (!availableWidthDp.isFinite() || !fontScale.isFinite() || fontScale <= 0f) return false
     val metadataWidth = maxOf(144f, 128f * fontScale.coerceAtLeast(1f))
-    return availableWidthDp >= metadataWidth + 120f + 12f
+    return availableWidthDp >= metadataWidth + 120f + 24f + 12f
   }
 
   /** Measure real glyph widths at each candidate size (including Android font scaling). */
