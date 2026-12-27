@@ -78,12 +78,12 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
     val widestAt: (Int)->Int = { candidate ->
       listOf("MUSIC.","FRAMES.","READ.").maxOf { title ->
         measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(MprDesign.headingWeight),
-          fontSize=candidate.sp,letterSpacing=(-.095).em),softWrap=false).size.width
+          fontSize=candidate.sp,letterSpacing=MprDesign.headingTracking),softWrap=false).size.width
       }
     }
     val size=MprLayoutPolicy.fittedHeadingSize(MprDesign.headingSize,constraints.maxWidth,widestAt)
     MusicLabel(word,Modifier.semantics{heading()},size=size,line=size+4,weight=MprDesign.headingWeight,
-      color=MusicVisual.heading,spacing=(-.095).em,opticalStart=true,accentPeriod=true,editorial=true)
+      color=MusicVisual.heading,spacing=MprDesign.headingTracking,opticalStart=true,accentPeriod=true,editorial=true)
   }
   Spacer(Modifier.height(MprDesign.s8))
   Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){
