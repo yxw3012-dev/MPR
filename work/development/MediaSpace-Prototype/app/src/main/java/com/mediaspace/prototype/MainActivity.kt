@@ -295,43 +295,55 @@ internal val demo = mutableStateListOf(
   val shownProgress by androidx.compose.animation.core.animateFloatAsState(
     targetValue=if(rewinding)0f else progress,
     animationSpec=if(rewinding)androidx.compose.animation.core.tween(260) else androidx.compose.animation.core.snap(),label="track rewind")
-  // Text metrics vary with fallback fonts (emoji, CJK, missing artists). Give the three
-  // one-line metadata fields explicit typographic slots, independent of the animated cover.
-  val density=androidx.compose.ui.platform.LocalDensity.current
-  val geometry=with(density){mprPlayerGeometry(24.sp.toDp(),16.sp.toDp(),16.sp.toDp())}
-  BoxWithConstraints(Modifier.fillMaxWidth().height(geometry.height)) {
-    val cover = (if(maxWidth <= 342.dp) 144.dp+(maxWidth-312.dp)*(7f/30f) else 151.dp+(maxWidth-342.dp)*(33f/50f)).coerceIn(144.dp,184.dp)
-    val info = (if(maxWidth <= 342.dp) 128.dp+(maxWidth-312.dp)*(23f/30f) else 151.dp+(maxWidth-342.dp)*(17f/50f)).coerceIn(128.dp,168.dp)
-    Column(Modifier.width(info)) {
-      Column(if (onSongInfo == null) Modifier else Modifier.fillMaxWidth()
-        .clickable(onClickLabel = "查看和更换播放音源", onClick = onSongInfo)) {
-      Box(Modifier.fillMaxWidth().height(geometry.title),contentAlignment=Alignment.CenterStart){MusicTrackTitle(song.name)}
+  val metadata: @Composable () -> Unit = {
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
+      Column(
+        if(onSongInfo==null) Modifier.fillMaxWidth()
+        else Modifier.fillMaxWidth().heightIn(min=MprDesign.s48)
+          .clickable(onClickLabel="查看和更换播放音源",onClick=onSongInfo),
+        verticalArrangement=Arrangement.spacedBy(MprDesign.s4),
+      ) {
+        MusicTrackTitle(song.name,maxLines=2)
+        MusicTrackArtist(song.artist)
+      }
       Spacer(Modifier.height(MprDesign.s8))
-      Box(Modifier.fillMaxWidth().height(geometry.artist),contentAlignment=Alignment.CenterStart){MusicTrackArtist(song.artist)}
-      }
-      Spacer(Modifier.height(MprDesign.s32))
       MusicSeekBar(shownProgress,seek)
-      Row(Modifier.fillMaxWidth().height(geometry.time), horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) { MusicLabel(musicTime((shownProgress*song.time.split(':').fold(0L){total,part->total*60+(part.toLongOrNull()?:0L)}).toLong()),size=11,color=MusicVisual.secondary,editorial=true);MusicLabel(song.time,size=11,color=MusicVisual.secondary,editorial=true) }
-    }
-    // The whole band scales to 80%; its centre follows the progress bar at every width.
-    // Transparent touch targets remain at least 48dp high.
-    Box(Modifier.align(Alignment.BottomStart).width(info).height(56.dp),contentAlignment=Alignment.Center) {
-      val controlWidth=168.dp*0.8f
-      Box(Modifier.width(controlWidth).height(56.dp)) {
-        TrackStepButton(R.drawable.ms_previous,"上一首",Modifier.align(Alignment.CenterStart).offset(x=(-4.8).dp),visual=20.dp,onClick=previous)
-        PlaybackButton(playing,Modifier.align(Alignment.Center),size=44.8.dp,enabled=hasQueue,onClick=toggle)
-        TrackStepButton(R.drawable.ms_next,"下一首",Modifier.align(Alignment.CenterEnd).offset(x=4.8.dp),visual=20.dp,onClick=next)
+      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+        MusicLabel(musicTime((shownProgress*song.time.split(':').fold(0L){total,part->total*60+(part.toLongOrNull()?:0L)}).toLong()),size=11,color=MusicVisual.secondary,editorial=true)
+        MusicLabel(song.time,size=11,color=MusicVisual.secondary,editorial=true)
+      }
+      Row(Modifier.fillMaxWidth().heightIn(min=56.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+        TrackStepButton(R.drawable.ms_previous,"上一首",visual=20.dp,onClick=previous)
+        PlaybackButton(playing,size=44.8.dp,enabled=hasQueue,onClick=toggle)
+        TrackStepButton(R.drawable.ms_next,"下一首",visual=20.dp,onClick=next)
       }
     }
-    if(hasQueue) {
-      val coverHitWidth=cover+24.dp+(maxWidth-cover-24.dp-info).coerceIn(0.dp,16.dp)
+  }
+  val artwork: @Composable (Dp) -> Unit = { cover ->
+    val heartY=cover*(164.56f/184f)
+    Box(Modifier.width(cover).height(maxOf(cover+32.dp,heartY+MprDesign.s48))) {
       CoverFlow(song,coverQueue,coverDirection,coverSession,cover,
-        Modifier.align(Alignment.TopEnd).width(coverHitWidth).height(216.dp),previous,next,resolveCoverSong,onOpenCover)
-      val heartX=maxWidth-cover-24.dp
-      val heartY=cover*(164.56f/184f)
-      Box(Modifier.offset(x=heartX,y=heartY).zIndex(2f)){
+        Modifier.fillMaxWidth().height(cover+30.dp),previous,next,resolveCoverSong,onOpenCover)
+      Box(Modifier.align(Alignment.TopStart).offset(y=heartY).zIndex(2f)) {
         FavoriteButton(favorite,song.identity.ifBlank{song.name},enabled=!favoriteBusy,onClick=like)
         favoriteNotice?.let{HomeFavoriteNotice(it)}
+      }
+    }
+  }
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val fontScale=LocalDensity.current.fontScale
+    val sideBySide=hasQueue&&MprLayoutPolicy.useHomePlayerColumns(maxWidth.value,fontScale)
+    if(sideBySide) {
+      val metadataWidth=maxOf(144.dp,(128f*fontScale.coerceAtLeast(1f)).dp)
+      val cover=(maxWidth*.46f).coerceIn(120.dp,184.dp).coerceAtMost(maxWidth-metadataWidth-MprDesign.s12)
+      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(MprDesign.s12),verticalAlignment=Alignment.Top) {
+        Box(Modifier.weight(1f)) { metadata() }
+        artwork(cover)
+      }
+    } else {
+      Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(MprDesign.s16),horizontalAlignment=Alignment.CenterHorizontally) {
+        if(hasQueue) artwork((maxWidth*.70f).coerceAtLeast(120.dp).coerceAtMost(184.dp).coerceAtMost(maxWidth))
+        metadata()
       }
     }
   }
