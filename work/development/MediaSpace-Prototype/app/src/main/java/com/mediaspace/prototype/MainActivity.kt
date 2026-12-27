@@ -321,28 +321,29 @@ internal val demo = mutableStateListOf(
   }
   val artwork: @Composable (Dp) -> Unit = { cover ->
     val heartY=cover*(164.56f/184f)
-    Box(Modifier.width(cover).height(maxOf(cover+32.dp,heartY+MprDesign.s48))) {
+    Box(Modifier.width(cover+MprDesign.s24).height(maxOf(cover+32.dp,heartY+MprDesign.s48))) {
       CoverFlow(song,coverQueue,coverDirection,coverSession,cover,
         Modifier.fillMaxWidth().height(cover+30.dp),previous,next,resolveCoverSong,onOpenCover)
-      Box(Modifier.align(Alignment.TopStart).offset(y=heartY).zIndex(2f)) {
+      Box(Modifier.align(Alignment.TopStart).offset(x=MprDesign.s24,y=heartY).zIndex(2f)) {
         FavoriteButton(favorite,song.identity.ifBlank{song.name},enabled=!favoriteBusy,onClick=like)
         favoriteNotice?.let{HomeFavoriteNotice(it)}
       }
     }
   }
   BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val availableWidth=maxWidth
     val fontScale=LocalDensity.current.fontScale
-    val sideBySide=hasQueue&&MprLayoutPolicy.useHomePlayerColumns(maxWidth.value,fontScale)
+    val sideBySide=hasQueue&&MprLayoutPolicy.useHomePlayerColumns(availableWidth.value,fontScale)
     if(sideBySide) {
       val metadataWidth=maxOf(144.dp,(128f*fontScale.coerceAtLeast(1f)).dp)
-      val cover=(maxWidth*.46f).coerceIn(120.dp,184.dp).coerceAtMost(maxWidth-metadataWidth-MprDesign.s12)
+      val cover=(availableWidth*.46f).coerceIn(120.dp,184.dp).coerceAtMost(availableWidth-metadataWidth-MprDesign.s12-MprDesign.s24)
       Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(MprDesign.s12),verticalAlignment=Alignment.Top) {
         Box(Modifier.weight(1f)) { metadata() }
         artwork(cover)
       }
     } else {
       Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(MprDesign.s16),horizontalAlignment=Alignment.CenterHorizontally) {
-        if(hasQueue) artwork((maxWidth*.70f).coerceAtLeast(120.dp).coerceAtMost(184.dp).coerceAtMost(maxWidth))
+        if(hasQueue) artwork((availableWidth*.70f).coerceAtLeast(120.dp).coerceAtMost(184.dp).coerceAtMost((availableWidth-MprDesign.s24).coerceAtLeast(1.dp)))
         metadata()
       }
     }
