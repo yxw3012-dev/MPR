@@ -10,6 +10,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomePerformanceTest {
+    @Test fun failedCoverAllocationReleasesCacheWithoutStartingRecovery() = runBlocking {
+        var evictions = 0
+        var retries = 0
+        val result = loadArtworkPreview<String>(
+            decode = { throw OutOfMemoryError("synthetic bitmap failure") },
+            recover = { retries++; "retry" },
+            releaseCache = { evictions++ },
+        )
+        assertNull(result)
+        assertEquals(0, retries)
+        assertEquals(1, evictions)
+        assertNull(loadArtworkPreview<String>({ null }, { throw OutOfMemoryError() }, { evictions++ }))
+        assertEquals(2, evictions)
+        assertEquals("ok", loadArtworkPreview({ null }, { "ok" }, { fail() }))
+        try {
+            loadArtworkPreview<String>({ throw CancellationException() }, { fail(); null }, { fail() })
+            fail("cancellation swallowed")
+        } catch (_: CancellationException) { }
+    }
+
     @Test fun originalHomePlayerUsesFixedSlotsAndKeepsControlsBelowTime() {
         val home = mprPlayerGeometry(24.dp, 16.dp, 16.dp)
         assertEquals(216.dp, home.height)

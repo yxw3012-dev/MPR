@@ -167,7 +167,8 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
         }
       }
     }
-    if(!prefs.getBoolean("initialized",false)) {
+    // This legacy marker is never consumed. Do not cast or replace an existing value.
+    if (restored.canWrite && !prefs.contains("initialized")) {
       prefs.edit().putBoolean("initialized",true).apply()
     }
     scope.launch(Dispatchers.IO){

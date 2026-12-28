@@ -11,6 +11,13 @@ class MusicSnapshotSafetyTest {
   private fun local(raw:String?)=MusicSnapshotRestore.read({raw},{LocalAudioSnapshot() to LocalAudioTimeline()},::decodeLocalAudioSnapshot)
   private fun online(raw:String?)=MusicSnapshotRestore.read({raw},{JSONObject()},::validateOnlineMusicSnapshot)
 
+  @Test fun deeplyNestedTruncatedCatalogIsReadOnlyForBothRestorePaths() {
+    val broken = "{\"tracks\":" + "[".repeat(16_384)
+    assertFalse(local(broken).canWrite)
+    assertFalse(online(broken).canWrite)
+    assertTrue(local(null).canWrite)
+  }
+
   @Test fun firstLaunchAndCompleteLocalSnapshotsRemainWritable(){
     assertTrue(local(null).canWrite)
     val saved=LocalAudioSnapshot(tracks=listOf(track),queue=listOf(track.id),currentId=track.id)

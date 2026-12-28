@@ -42,11 +42,16 @@ private suspend fun decodeArtwork(path: String): Bitmap? = withContext(Dispatche
     val bitmap by produceState<Bitmap?>(initialValue = localArtworkCache.get(path), path) {
       if (value != null) return@produceState
       value = artworkLocks[(path.hashCode() and Int.MAX_VALUE) % artworkLocks.size].withLock {
-        optionalArtwork { decodeArtwork(path) } ?: optionalArtwork {
-          if (!recoverMissing) return@optionalArtwork null
-          val restored = recovery(path) ?: return@optionalArtwork null
-          decodeArtwork(restored)?.also { if (restored != path) localArtworkCache.put(path, it) }
-        }
+        loadArtworkPreview(
+          decode = { decodeArtwork(path) },
+          recover = {
+            val restored = if (recoverMissing) recovery(path) else null
+            if (restored == null) null else decodeArtwork(restored)?.also {
+              if (restored != path) localArtworkCache.put(path, it)
+            }
+          },
+          releaseCache = { localArtworkCache.evictAll() },
+        )
       }
     }
     bitmap

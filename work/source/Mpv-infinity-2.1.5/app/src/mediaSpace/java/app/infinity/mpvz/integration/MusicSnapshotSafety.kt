@@ -14,7 +14,12 @@ internal data class MusicSnapshotRestore<T>(val value:T,val canWrite:Boolean) {
       try {
         val raw=readRaw()
         val json=if(raw==null) JSONObject() else JSONTokener(raw).let { tokenizer ->
-          val value=tokenizer.nextValue()
+          // Android's recursive JSONTokener can exhaust the stack on corrupt nesting.
+          val value = try {
+            tokenizer.nextValue()
+          } catch (_: StackOverflowError) {
+            null // Rejected below just like a non-object root.
+          }
           require(value is JSONObject && tokenizer.nextClean()=='\u0000') { "Incomplete snapshot" }
           value
         }

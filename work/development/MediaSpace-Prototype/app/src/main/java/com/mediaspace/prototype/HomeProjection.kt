@@ -48,3 +48,16 @@ suspend fun <T> optionalArtwork(load: suspend () -> T?): T? =
   try { load() }
   catch (cancelled: CancellationException) { throw cancelled }
   catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+
+/** An allocation failure is not a cache miss. Do not immediately recover and decode again. */
+suspend fun <T> loadArtworkPreview(
+  decode: suspend () -> T?,
+  recover: suspend () -> T?,
+  releaseCache: () -> Unit,
+): T? = try {
+  optionalArtwork(decode) ?: optionalArtwork(recover)
+} catch (_: OutOfMemoryError) {
+  releaseCache()
+  currentCoroutineContext().ensureActive()
+  null
+}
