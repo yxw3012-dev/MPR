@@ -33,6 +33,7 @@ private data class GalleryViewer(val ids:List<Int>,val initial:Int)
 private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin:String)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun GalleryModule(privateMode:Boolean=false,onRootBack:()->Unit={}) {
+  if(!LocalGalleryReady.current) return
   val connection=LocalGalleryConnection.current
   val snapshot=connection?.backend?.state?.collectAsState()?.value
   val active=LocalModuleActive.current
@@ -50,7 +51,7 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
   fun showDialog(kind:String){name="";error="";dialog=kind;menu=false}
   fun holdMedia(id:Int){val next=if(selecting&&!selectingAlbums)selected+id else setOf(id);selectingAlbums=false;selected=next;selecting=true;menu=false;search=false}
   fun holdAlbum(id:Int){if(moving!=null||!GalleryAlbumRules.selectable(id))return;val next=if(selecting&&selectingAlbums)selected+id else setOf(id);selectingAlbums=true;selected=next;selecting=true;menu=false;search=false}
-  fun preview(id:Int,ids:List<Int>){if(selecting){if(!selectingAlbums)selected=if(id in selected)selected-id else selected+id;return};val item=catalog.getOrNull(id)?:return;if(connection!=null&&item.video){connection.backend.openVideo(id);return};val photos=datedPhotos(ids,catalog).map{it.id};if(id in photos)viewer=GalleryViewer(photos,photos.indexOf(id))}
+  fun preview(id:Int,ids:List<Int>){if(selecting){if(!selectingAlbums)selected=if(id in selected)selected-id else selected+id;return};val item=catalog.getOrNull(id)?:return;if(connection!=null&&item.video){connection.backend.openVideo(id);return};val photos=ids;if(id in photos)viewer=GalleryViewer(photos,photos.indexOf(id))}
   val album=state.albums.firstOrNull{it.id==screen.substringAfter(':',"").toIntOrNull()}
   val parents=state.albums.filter{it.id>=0}.associate{it.id to it.parentId}
   fun albumTitle(id:Int):String{var current=state.albums.firstOrNull{it.id==id};val parts=mutableListOf<String>();val seen=mutableSetOf<Int>();while(current!=null&&seen.add(current.id)){parts.add(0,current.name);val p=current.parentId;current=state.albums.firstOrNull{it.id==p}};return parts.joinToString(" / ")}
@@ -83,7 +84,9 @@ private data class GalleryMove(val media:Set<Int>,val albums:Set<Int>,val origin
       MusicPageMotion(MusicScene(screen,trail=trail),canBack=screen!="home"&&!search&&!menu&&dialog==null&&viewer==null&&!selecting,onBack={back()}){shown->
         if(shown.name=="home")Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)){
           MediaHomeTitle("FRAMES.","YOUR MOMENTS, YOUR SPACE.","01 / VISUAL SPACE");Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / RECENT PHOTOS");Spacer(Modifier.height(MprDesign.s16))
-          val photos=datedPhotos(state.items.filter{!catalog[it].video},catalog).map{it.id}
+          val photos=if(connection!=null)state.homePhotos else remember(state.items.toList(),catalog.toList()){
+            orderedPhotoIds(state.items){id->catalog.getOrNull(id)?.takeUnless{it.video}?.date}
+          }
           if(photos.isEmpty()) {
             if(snapshot?.loading==true)MediaEmptyState(MprGlyph.PHOTOS,"正在读取照片","准备最近导入的照片。")
             else MediaEmptyState(MprGlyph.PHOTOS,"还没有照片","添加照片后，近期的照片将在这里展示。",
@@ -205,7 +208,10 @@ private fun galleryAlbumCover(album:MediaCollection,catalog:List<GalleryItem>)=i
 internal fun mediaDuration(seconds:Int)="%02d:%02d".format(seconds/60,seconds%60)
 internal fun videoBadge(seconds:Int) = if (seconds > 0) "▶ " + mediaDuration(seconds) else "▶"
 @Composable private fun GalleryPreview(viewer:GalleryViewer,catalog:List<GalleryItem>,onClose:()->Unit) {
-  val pager=rememberPagerState(initialPage=viewer.initial,pageCount={viewer.ids.size});val id=viewer.ids[pager.currentPage];val item=catalog[id]
+  val pager=rememberPagerState(initialPage=viewer.initial,pageCount={viewer.ids.size})
+  val item=viewer.ids.getOrNull(pager.currentPage)?.let(catalog::getOrNull)?.takeIf{it.present}
+  if(item==null){LaunchedEffect(viewer){onClose()};return}
+  val id=item.id
   val connection=LocalGalleryConnection.current
   var playing by remember(id){mutableStateOf(false)};var progress by remember(id){mutableFloatStateOf(0f)}
   val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -213,7 +219,7 @@ internal fun videoBadge(seconds:Int) = if (seconds > 0) "▶ " + mediaDuration(s
   Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)) {
     Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
       Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment=Alignment.CenterVertically){MusicAction(R.drawable.ms_back,"关闭预览",visual=20.dp,tint=Color.White,onClick=onClose);MusicLabel(item.name,Modifier.weight(1f),size=14,line=20,color=Color.White);MusicLabel("${pager.currentPage+1}/${viewer.ids.size}",Modifier.padding(end=16.dp),size=11,line=16,color=Color.White)}
-      HorizontalPager(pager,Modifier.weight(1f).fillMaxWidth()) { page->val shown=catalog[viewer.ids[page]];var zoom by remember(shown.id){mutableStateOf(false)};val scale by animateFloatAsState(if(zoom)2f else 1f,tween(200),label="photo zoom");Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape).pointerInput(shown.id){detectTapGestures(onDoubleTap={zoom=!zoom})},contentAlignment=Alignment.Center){MediaImage(shown.image,Modifier.fillMaxSize().graphicsLayer{scaleX=scale;scaleY=scale},fit=true);if(shown.video&&connection!=null)QuietTextButton({onClose();connection.backend.openVideo(shown.id)}){MusicLabel("播放视频",color=Color.White)}}}
+      HorizontalPager(pager,Modifier.weight(1f).fillMaxWidth()) { page->val shown=catalog.getOrNull(viewer.ids[page])?.takeIf{it.present}?:return@HorizontalPager;var zoom by remember(shown.id){mutableStateOf(false)};val scale by animateFloatAsState(if(zoom)2f else 1f,tween(200),label="photo zoom");Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape).pointerInput(shown.id){detectTapGestures(onDoubleTap={zoom=!zoom})},contentAlignment=Alignment.Center){MediaImage(shown.image,Modifier.fillMaxSize().graphicsLayer{scaleX=scale;scaleY=scale},fit=true);if(shown.video&&connection!=null)QuietTextButton({onClose();connection.backend.openVideo(shown.id)}){MusicLabel("播放视频",color=Color.White)}}}
       if(item.video&&LocalGalleryConnection.current==null)Column(Modifier.fillMaxWidth().background(Color.White).padding(24.dp)) {Row(verticalAlignment=Alignment.CenterVertically){QuietTextButton({if(progress>=1f)progress=0f;playing=!playing}){MusicLabel(if(playing)"暂停" else "播放")};MusicLabel(mediaDuration((progress*item.seconds).toInt())+" / "+mediaDuration(item.seconds),size=11,line=16)};MusicSeekBar(progress,{progress=it})}
     }
   }

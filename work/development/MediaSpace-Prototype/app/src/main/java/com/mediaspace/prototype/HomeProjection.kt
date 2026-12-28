@@ -1,0 +1,27 @@
+package com.mediaspace.prototype
+
+/** Keep the order (including repeated IDs) used by the player. */
+fun <T : Any> projectHomeQueue(ids: List<String>, tracks: Map<String,T>): List<T> =
+    ids.mapNotNull(tracks::get)
+
+fun needsLibraryRows(route: String): Boolean = route != "home" && route != "online"
+
+/** maxByOrNull keeps the first item on a tie, like stable descending sort. */
+fun mostRecentStarted(ids: List<Int>, started: (Int) -> Boolean, time: (Int) -> Long): Int? =
+    ids.asSequence().filter(started).maxByOrNull(time)
+
+private val dateDigits = Regex("\\d+")
+
+internal fun photoDate(id: Int, text: String): DatedPhoto {
+    val fields = dateDigits.findAll(text).iterator()
+    fun next() = if (fields.hasNext()) fields.next().value.toIntOrNull() ?: 0 else 0
+    return DatedPhoto(id, next(), next(), next())
+}
+
+internal val photoOrder = compareByDescending<DatedPhoto> { it.year }
+    .thenByDescending { it.month }.thenByDescending { it.day }
+
+/** The viewer needs the complete order, even when the mosaic only draws 60. */
+fun orderedPhotoIds(ids: List<Int>, date: (Int) -> String?): List<Int> =
+    ids.mapNotNull { id -> date(id)?.let { photoDate(id, it) } }
+        .sortedWith(photoOrder).map { it.id }

@@ -1,6 +1,7 @@
 package app.infinity.mpvz.integration
 
 import android.content.*
+import app.infinity.mpvz.ui.reader.RefreshRequests
 import android.graphics.*
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -201,7 +202,8 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   private fun publish(busy:Boolean=operation?.isActive==true,error:String?=mutable.value.error){
     val media=nodes.map{n->val present=!n.removed&&n.owned&&runCatching{File(Uri.parse(n.uri).path!!).let{owns(it)&&it.isFile}}.getOrDefault(false);GalleryMedia(n.id,n.uri,n.name,n.video,n.time,n.seconds,if(n.recent)"最近"else albums[n.album]?.name.orEmpty(),present)}
     val visible=media.filter{it.present}.map{it.id}.toSet()
-    val groups=albums.values.map{a->GalleryAlbumInfo(a.id,a.name,nodes.filter{it.id in visible&&it.album==a.id}.sortedByDescending{it.time}.map{it.id},a.parentId)}.toMutableList()
+    val members = groupVisibleMedia(nodes, visible, { it.id }, { it.album }, { it.time })
+    val groups=albums.values.map{a->GalleryAlbumInfo(a.id,a.name,members[a.id].orEmpty(),a.parentId)}.toMutableList()
     val recent=nodes.filter{it.id in visible&&it.recent}.asReversed().map{it.id}
     if(recent.isNotEmpty())groups.add(0,GalleryAlbumInfo(RECENT,"最近",recent))
     mutable.value=GallerySnapshot(media,busy,error,initialized,groups)
@@ -248,7 +250,10 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
       catch(e:CancellationException){throw e}catch(e:Exception){runCatching{save()};publish(false,e.message?.takeIf{it.any{c->c.code>127}&&!it.contains("://")}?:"操作未完成，已保留可恢复的文件，请重试")}
     }}
   }
-  override fun refresh(){scope.launch{mutex.withLock{if(initialized)publish()}}}
+  private val refreshes = RefreshRequests(scope, Dispatchers.IO) {
+    mutex.withLock { if(initialized) publish() }
+  }
+  override fun refresh() = refreshes.request()
   override fun createAlbum(name:String,parentId:Int?):Int?{if(operation?.isActive==true)return null;val clean=name.trim().take(60);if(clean.isBlank()||state.value.albums.any{it.name.equals(clean,true)})return null
     val id=synchronized(this){(state.value.albums.maxOfOrNull{it.id}?:999).coerceAtLeast(999)+1}
     operate{require(albums.values.none{it.name.equals(clean,true)}){"相册名称已存在"};require(parentId==null||parentId in albums){"目标相册不存在"};val group=Album(id,clean,UUID.randomUUID().toString(),parentId=null);if(privateMode){group.videoFolder=database.secureMediaDao().createFolder(PrivateFolderEntity(name=clean));group.imageFolder=database.privateImageDao().createFolder(ImageFolderEntity(name=clean))};albums[id]=group};return id
@@ -502,7 +507,7 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   }
 
   override suspend fun thumbnail(id:Int,size:Int):Bitmap?=withContext(Dispatchers.IO){
-    if(privateMode && size==256 && id>=0) thumbnailLocks[id%thumbnailLocks.size].withLock{loadThumbnail(id,size)}
+    if(size==256 && id>=0) thumbnailLocks[id%thumbnailLocks.size].withLock{loadThumbnail(id,size)}
     else loadThumbnail(id,size)
   }
   private suspend fun loadThumbnail(id:Int,size:Int):Bitmap?=permits.withPermit{
@@ -533,4 +538,15 @@ class ManagedGalleryRepository private constructor(private val app:Context,overr
   override fun openPrivate(){privateLauncher?.invoke()}
   override fun openSettings(){settingsLauncher?.invoke()}
   override fun clearError(){mutable.update{it.copy(error=null)}}
+}
+
+internal fun <T> groupVisibleMedia(
+    nodes: List<T>, visible: Set<Int>, id: (T) -> Int, album: (T) -> Int?, time: (T) -> Long,
+): Map<Int, List<Int>> {
+    val groups = mutableMapOf<Int, MutableList<T>>()
+    for (node in nodes) {
+        val key = album(node) ?: continue
+        if (id(node) in visible) groups.getOrPut(key) { mutableListOf() }.add(node)
+    }
+    return groups.mapValues { (_, members) -> members.sortedByDescending(time).map(id) }
 }

@@ -60,6 +60,8 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
   }
   private var operation: Job? = null
   private var chapterJob: Job? = null
+  private val refreshes = RefreshRequests(viewModelScope, Dispatchers.IO) { publishBooks() }
+  @Synchronized private fun publishBooks() { books.value = loadBooks() }
   init { prefs.registerOnSharedPreferenceChangeListener(progressListener); refreshBooks() }
   override fun onCleared() { prefs.unregisterOnSharedPreferenceChangeListener(progressListener); super.onCleared() }
 
@@ -71,7 +73,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
   private fun loadBooks() = directory.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }
     .mapNotNull { runCatching { readBook(it.name) }.getOrNull() }
     .sortedByDescending { prefs.getLong("${it.id}.readAt", it.importedAt) }
-  fun refreshBooks() { viewModelScope.launch(Dispatchers.IO) { books.value = loadBooks() } }
+  fun refreshBooks() = refreshes.request()
   fun cancelImport() { operation?.cancel() }
 
   fun importBooks(uris: List<Uri>, folderId: String? = null, epubImporter: (suspend (File) -> EbookParser.Publication)? = null) {
@@ -141,7 +143,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         message.value = "已导入 $success 本" + if (failures > 0) "，$failures 本失败：$reason" else "，原文件已保留"
       } catch (e: CancellationException) {
         message.value = "导入已取消，已完成的书籍保留"; throw e
-      } finally { books.value = loadBooks(); importBusy.value = false }
+      } finally { publishBooks(); importBusy.value = false }
     }
   }
 
@@ -228,7 +230,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         prefs.all.keys.filter { it.startsWith("${book.id}.") }.forEach { edit.remove(it) }
         edit.apply()
       }
-      books.value = loadBooks()
+      publishBooks()
     }
   }
 }

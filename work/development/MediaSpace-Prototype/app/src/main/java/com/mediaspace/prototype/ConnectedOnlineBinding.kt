@@ -56,9 +56,13 @@ internal class ConnectedOnlineBinding(val backend:OnlineBackend) {
     if(demo[index]!=presentation)demo[index]=presentation
     return index
   }
+  private var registeredTracks:List<LocalAudioTrack>?=null
   fun syncAudio(audio:LocalAudioSnapshot,backendAudio:LocalAudioBackend,downloads:List<OnlineDownloadData> = snapshot.downloads) {
-    audio.tracks.forEach(::register)
-    transfers.localIds.replaceContents(audio.tracks.filter{it.id.startsWith("local:")}.mapNotNull{songs[it.id]})
+    if(registeredTracks !== audio.tracks){
+      audio.tracks.forEach(::register)
+      transfers.localIds.replaceContents(audio.tracks.filter{it.id.startsWith("local:")}.mapNotNull{songs[it.id]})
+      registeredTracks=audio.tracks
+    }
     val previous=transfers.tasks.associateBy{it.songId}
     val rows=audio.imports.mapNotNull{id->songs[id]?.let{handle->(previous[handle]?:DownloadTask(handle,true)).apply{projectStatus(TransferStatus.DONE);progress=1f;onStatus=null}}}.toMutableList()
     transferIds.clear()

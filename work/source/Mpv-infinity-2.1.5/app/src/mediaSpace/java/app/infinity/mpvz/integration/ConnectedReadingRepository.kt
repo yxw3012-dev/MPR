@@ -57,8 +57,10 @@ class ConnectedReadingRepository(private val activity:ComponentActivity):Reading
         val additions = mutableMapOf<String, Pair<TextBook, BookCoverInfo>>()
         for (book in books) {
           if (book.id in artwork) continue
-          val model = BookCoverModel(book.id, book.format, File(vm.originalUri(book).path!!))
-          val art = BookArtworkRepository.get(activity).load(model)
+          val art = optionalBookArtwork {
+            val model = BookCoverModel(book.id, book.format, File(requireNotNull(vm.originalUri(book).path)))
+            BookArtworkRepository.get(activity).load(model)
+          } ?: continue
           additions[book.id] = book to art
         }
         currentCoroutineContext().ensureActive()
@@ -111,3 +113,9 @@ class ConnectedReadingRepository(private val activity:ComponentActivity):Reading
 
 
 
+
+/** A broken cache entry must not cancel the whole shelf or be cached as a success. */
+internal suspend fun <T> optionalBookArtwork(load: suspend () -> T): T? =
+    try { load() }
+    catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { currentCoroutineContext().ensureActive(); null }

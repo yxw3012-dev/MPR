@@ -291,10 +291,8 @@ internal val demo = mutableStateListOf(
   seek: (Float) -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit, like: () -> Unit,
   coverQueue:List<Int>,coverDirection:Int,coverSession:Int,rewinding:Boolean=false,hasQueue:Boolean=true,
   resolveCoverSong:(Int)->Song={demo[it]},onOpenCover:(()->Unit)?=null,
-  favoriteBusy:Boolean=false,favoriteNotice:String?=null,onSongInfo:(()->Unit)?=null) {
-  val shownProgress by androidx.compose.animation.core.animateFloatAsState(
-    targetValue=if(rewinding)0f else progress,
-    animationSpec=if(rewinding)androidx.compose.animation.core.tween(260) else androidx.compose.animation.core.snap(),label="track rewind")
+  favoriteBusy:Boolean=false,favoriteNotice:String?=null,onSongInfo:(()->Unit)?=null,
+  liveProgress:(()->Float)?=null) {
   val metadata: @Composable () -> Unit = {
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(MprDesign.s8)) {
       Column(
@@ -307,11 +305,7 @@ internal val demo = mutableStateListOf(
         MusicTrackArtist(song.artist)
       }
       Spacer(Modifier.height(MprDesign.s8))
-      MusicSeekBar(shownProgress,seek)
-      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-        MusicLabel(musicTime((shownProgress*song.time.split(':').fold(0L){total,part->total*60+(part.toLongOrNull()?:0L)}).toLong()),size=11,color=MusicVisual.secondary,editorial=true)
-        MusicLabel(song.time,size=11,color=MusicVisual.secondary,editorial=true)
-      }
+      PlayerTimeline(song.time,seek,rewinding,progress,liveProgress)
       Row(Modifier.fillMaxWidth().heightIn(min=56.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
         TrackStepButton(R.drawable.ms_previous,"上一首",visual=20.dp,onClick=previous)
         PlaybackButton(playing,size=44.8.dp,enabled=hasQueue,onClick=toggle)
@@ -389,3 +383,17 @@ internal val demo = mutableStateListOf(
 
 
 
+
+@Composable private fun PlayerTimeline(
+  time:String, seek:(Float)->Unit, rewinding:Boolean, progress:Float, liveProgress:(()->Float)?,
+) {
+  val shownProgress by androidx.compose.animation.core.animateFloatAsState(
+    targetValue=if(rewinding)0f else (liveProgress?.invoke() ?: progress),
+    animationSpec=if(rewinding)androidx.compose.animation.core.tween(260) else androidx.compose.animation.core.snap(),label="track rewind")
+  val seconds=remember(time){time.split(':').fold(0L){total,part->total*60+(part.toLongOrNull()?:0L)}}
+  MusicSeekBar(shownProgress,seek)
+  Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+    MusicLabel(musicTime((shownProgress*seconds).toLong()),size=11,color=MusicVisual.secondary,editorial=true)
+    MusicLabel(time,size=11,color=MusicVisual.secondary,editorial=true)
+  }
+}

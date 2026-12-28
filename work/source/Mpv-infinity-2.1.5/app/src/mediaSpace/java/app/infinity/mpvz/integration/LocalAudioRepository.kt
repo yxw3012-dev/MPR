@@ -156,7 +156,9 @@ class LocalAudioRepository private constructor(private val app:Context):LocalAud
   init {
     scope.launch{
       val listsFlow=playlists.observeAllPlaylists(true).map{it.filterNot(playlists::isProtectedPlaylist)}.distinctUntilChanged()
-      val identitiesFlow=state.map{value->value.tracks.associate{it.id to it.uri}}.distinctUntilChanged()
+      val identitiesFlow=state.map{it.tracks}.distinctUntilChanged()
+        .map { tracks -> tracks.associate { it.id to it.uri } }.distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
       combine(listsFlow,identitiesFlow){lists,tracks->lists to tracks}.collectLatest{(lists,tracks)->
         val indexed=LocalAudioPolicy.playlistTrackIndex(tracks)
         mutableMusicPlaylists.value=lists.map{list->

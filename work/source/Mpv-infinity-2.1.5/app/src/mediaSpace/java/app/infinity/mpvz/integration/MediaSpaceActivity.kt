@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.Lifecycle
 import androidx.compose.foundation.layout.Box
@@ -33,8 +34,9 @@ class MediaSpaceActivity : AppCompatActivity() {
   private var readingBackend:ConnectedReadingRepository?=null
   private var playerLaunchPending=false
   private var audioBackend:LocalAudioRepository?=null
+  private var detachGallery: (() -> Unit)? = null
+  private var detachLogin: (() -> Unit)? = null
   private var activeGallery:ManagedGalleryRepository?=null
-  private var activeOnline:ConnectedOnlineRepository?=null
   private var homepageEntranceReady by mutableStateOf(false)
   private var onlineBinding:DeferredOnlineBackend?=null
   private var appContent: (@Composable () -> Unit)? by mutableStateOf(null)
@@ -47,11 +49,18 @@ class MediaSpaceActivity : AppCompatActivity() {
 
     if(android.os.Build.VERSION.SDK_INT>=31) splashScreen.setOnExitAnimationListener { it.remove() }
     enableEdgeToEdge()
+    // Restore the app-scoped catalog off Main before either frontend requests it.
+    val catalog = lifecycleScope.async(kotlinx.coroutines.Dispatchers.IO) {
+      LocalAudioRepository.get(applicationContext)
+    }
     onlineBinding=DeferredOnlineBackend(lifecycleScope)
     lifecycleScope.launch {
       kotlinx.coroutines.delay(32)
-      try { val value=ConnectedOnlineRepository.prepare(applicationContext); activeOnline=value
+      catalog.await()
+      try { val value=ConnectedOnlineRepository.prepare(applicationContext)
         value.loginLauncher={platform,web,onResult->loginResult=onResult;login.launch(Intent(this@MediaSpaceActivity,PlatformWebLoginActivity::class.java).putExtra("platform",platform).putExtra("web",web).putExtra("directWeb",web))}
+        val registered = value.loginLauncher
+        detachLogin = { if(value.loginLauncher === registered) value.loginLauncher=null }
         onlineBinding?.bind(value);
       } catch(e:CancellationException){throw e} catch(_:Exception){onlineBinding?.failed()}
     }
@@ -61,16 +70,16 @@ class MediaSpaceActivity : AppCompatActivity() {
       LaunchedEffect(appContent) { if(appContent!=null) { withFrameNanos{};withFrameNanos{};ready=true; } }
       Box(Modifier.fillMaxSize()) {
         appContent?.invoke()
-        if(shown) MprLaunchAnimation(ready=ready,onOpened={window.decorView.post { if(!isFinishing && !isDestroyed) initializeContent() }},onFinished={shown=false})
+        if(shown) MprLaunchAnimation(ready=ready,onOpened={window.decorView.post { if(!isFinishing && !isDestroyed) lifecycleScope.launch { initializeContent(catalog.await()) } }},onFinished={shown=false})
       }
-      LaunchedEffect(Unit) { if(!shown) initializeContent() }
+      LaunchedEffect(Unit) { if(!shown) initializeContent(catalog.await()) }
       LaunchedEffect(shown) { if(!shown){withFrameNanos{};withFrameNanos{};homepageEntranceReady=true} }
     }
   }
-  private fun initializeContent() {
+  private fun initializeContent(restored: LocalAudioRepository) {
     
-    if(appContent!=null)return
-    val backend=run{LocalAudioRepository.get(applicationContext)}.also{audioBackend=it}
+    if(appContent!=null || isFinishing || isDestroyed)return
+    val backend=restored.also{audioBackend=it}
     val reading=run{ConnectedReadingRepository(this)}.also{readingBackend=it}
     val gallery=run{ManagedGalleryRepository.get(applicationContext)}.also{activeGallery=it}
     gallery.videoLauncher={media->if(!playerLaunchPending&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
@@ -80,6 +89,14 @@ class MediaSpaceActivity : AppCompatActivity() {
     }}
     gallery.privateLauncher={startActivity(Intent(this,GalleryPrivateActivity::class.java))}
     gallery.settingsLauncher={startActivity(Intent(this,app.infinity.mpvz.MainActivity::class.java).putExtra("mediaspace_settings",true).putExtra(MPR_SETTINGS_ORIGIN_EXTRA,MprModule.PHOTOS.name))}
+    val video=gallery.videoLauncher
+    val privateAlbum=gallery.privateLauncher
+    val settings=gallery.settingsLauncher
+    detachGallery = {
+      if(gallery.videoLauncher === video) gallery.videoLauncher=null
+      if(gallery.privateLauncher === privateAlbum) gallery.privateLauncher=null
+      if(gallery.settingsLauncher === settings) gallery.settingsLauncher=null
+    }
     val online=checkNotNull(onlineBinding)
     if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))backend.onFrontendResumed()
     
@@ -135,7 +152,7 @@ class MediaSpaceActivity : AppCompatActivity() {
     
     super.onStop()
   }
-  override fun onDestroy(){activeGallery?.apply{videoLauncher=null;privateLauncher=null;settingsLauncher=null};activeOnline?.loginLauncher=null;loginResult=null;super.onDestroy()}
+  override fun onDestroy(){detachGallery?.invoke();detachLogin?.invoke();loginResult=null;super.onDestroy()}
 }
 
 

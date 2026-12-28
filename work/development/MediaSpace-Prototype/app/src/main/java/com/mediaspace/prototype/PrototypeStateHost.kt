@@ -8,6 +8,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.json.JSONObject
 import org.json.JSONArray
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.collect
 
 internal class PrototypeStore(context:android.content.Context) {
   private val prefs=context.getSharedPreferences("prototype_ui_v1",0)
@@ -40,3 +44,43 @@ internal class PrototypeStore(context:android.content.Context) {
 internal val LocalSourceState=staticCompositionLocalOf<SourceDemoState>{error("Source state missing")}
 
 
+
+/** Capture immutable list/map snapshots on Main. Serialize only changed projections.
+ * A final dirty lifecycle flush must win over any earlier in-flight encoding. */
+@Composable internal fun <T:Any> PersistProjection(
+  store:PrototypeStore, key:String, capture:()->T, encode:(T)->String,
+) {
+  val owner=LocalLifecycleOwner.current
+  val current by rememberUpdatedState(capture)
+  val writes=remember(store,key){ProjectionWrites<T>()}
+  LaunchedEffect(store,key) {
+    snapshotFlow { current() }.conflate().collect { value ->
+      if(value!=writes.saved) {
+        val generation=writes.generation
+        val json=withContext(Dispatchers.Default){encode(value)}
+        if(generation==writes.generation){
+          store.write(key,json)
+          writes.saved=value
+        }
+      }
+      delay(500)
+    }
+  }
+  DisposableEffect(owner,store,key) {
+    fun flush(){
+      val value=current()
+      writes.generation++
+      if(value!=writes.saved){
+        store.write(key,encode(value))
+        writes.saved=value
+      }
+    }
+    val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_STOP)flush()}
+    owner.lifecycle.addObserver(observer)
+    onDispose{owner.lifecycle.removeObserver(observer);flush()}
+  }
+}
+private class ProjectionWrites<T> {
+  var saved:T?=null
+  var generation=0L
+}

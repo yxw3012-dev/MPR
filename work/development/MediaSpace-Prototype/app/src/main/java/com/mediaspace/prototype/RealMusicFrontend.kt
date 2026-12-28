@@ -50,11 +50,15 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
 
 @Composable private fun RealNowPlaying(state:LocalAudioSnapshot,backend:LocalAudioBackend,onOpen:()->Unit) {
   var direction by remember{mutableIntStateOf(1)}
-  val timeline by backend.timeline.collectAsStateWithLifecycle()
+  val timeline = backend.timeline.collectAsStateWithLifecycle()
   val tracksById=remember(state.tracks){state.tracks.associateBy{it.id}}
   val current=tracksById[state.currentId]
-  val queue=state.queue.mapNotNull(tracksById::get)
-  val duration=timeline.durationMs.takeIf{it>0}?:current?.durationMs?:0
+  val queue=remember(state.queue,tracksById){projectHomeQueue(state.queue,tracksById)}
+  val coverIndices=remember(queue.size){queue.indices.toList()}
+  val resolveCover=remember(queue){ { index:Int -> queue.getOrNull(index)?.presentation() ?: emptySong } }
+  val duration by remember(timeline,current?.durationMs) {
+    derivedStateOf { timeline.value.durationMs.takeIf{it>0} ?: current?.durationMs ?: 0L }
+  }
   val song=current?.presentation(duration)?:emptySong
   val currentIdentity by rememberUpdatedState(current?.id)
   var savePending by remember(current?.id){mutableStateOf(false)}
@@ -65,7 +69,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   }
   val openInfo = LocalSongInfo.current
   Player(song,state.playing,current?.id in state.favorites,
-    if(duration>0)timeline.positionMs.toFloat()/duration else 0f,
+    0f,
     backend::seek,backend::togglePlayback,{direction=-1;backend.step(-1)},{direction=1;backend.step(1)},
     {
       current?.takeUnless{savePending}?.let{track->
@@ -78,8 +82,9 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
           }
         }
       }
-    },queue.indices.toList(),direction,0,
-    hasQueue=current!=null,resolveCoverSong={queue[it].presentation()},onOpenCover=onOpen,
+    },coverIndices,direction,0,
+    hasQueue=current!=null,resolveCoverSong=resolveCover,
+    liveProgress={if(duration>0)timeline.value.positionMs.toFloat()/duration else 0f},onOpenCover=onOpen,
     favoriteBusy=savePending,favoriteNotice=notice,
     onSongInfo=if(current==null || openInfo==null) null else ({ openInfo(current) }))
 }
@@ -199,7 +204,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
     return when(sort){1->visible.sortedBy{it.title.lowercase()};2->visible.sortedBy{it.artist.lowercase()};else->visible}
   }
   MusicPageMotion(MusicScene(page,if(page=="songlist")"liked"else"home"),page!="home"&&!selecting&&!search,{backFromLibrary()}) { shown ->
-    val rows=rowsFor(shown.name)
+    val rows=if(needsLibraryRows(shown.name))rowsFor(shown.name) else emptyList()
     val playbackEntry=when(shown.name) {
       "liked" -> "FAVORITES"
       "recent" -> "HISTORY"

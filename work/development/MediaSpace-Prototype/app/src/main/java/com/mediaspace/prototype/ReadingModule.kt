@@ -47,6 +47,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable internal fun ReadingModule() {
+  if(!LocalShelfReady.current) return
   val backend=LocalReadingBackend.current
   val snapshot=backend?.state?.collectAsState()?.value
   val picker=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()){backend?.importBooks(it.map{uri->uri.toString()})}
@@ -279,8 +280,9 @@ import kotlin.math.roundToInt
     val bookGestures=remember(baseGestures){object:ViewConfiguration by baseGestures{override val touchSlop=baseGestures.touchSlop*.65f}}
     CompositionLocalProvider(LocalViewConfiguration provides bookGestures){
     HorizontalPager(pager,Modifier.fillMaxSize(),pageSize=PageSize.Fixed(pageWidth),contentPadding=PaddingValues(horizontal=(maxWidth-pageWidth)/2),pageSpacing=12.dp,beyondViewportPageCount=2,key={ids[it]}) {page->
-      val book=bookCatalog[ids[page]];val painter=if(book.key.isEmpty())painterResource(book.cover)else null
-      val ratio=painter?.intrinsicSize?.let{if(it.height>0)it.width/it.height else .71f}?:readingCoverRatio(book)
+      val book=bookCatalog.getOrNull(ids[page])?:return@HorizontalPager;val painter=if(book.key.isEmpty())painterResource(book.cover)else null
+      val bitmap=if(book.key.isEmpty())null else localArtwork(book.coverPath)
+      val ratio=painter?.intrinsicSize?.let{if(it.height>0)it.width/it.height else .71f}?:readingCoverRatio(book,bitmap)
       val coverWidth=(216.dp*ratio).coerceAtMost(pageWidth-10.dp);val coverHeight=coverWidth/ratio
       Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
         Box(Modifier.width(coverWidth).height(coverHeight).graphicsLayer {
@@ -296,7 +298,7 @@ import kotlin.math.roundToInt
           { onLongClick(book.id) },
           clickLabel = if (page == pager.currentPage) "打开书籍" else "查看书籍",
         )) {
-          ReadingCover(book,Modifier.fillMaxSize())
+          ReadingCover(book,Modifier.fillMaxSize(),bitmap=bitmap)
           Box(Modifier.fillMaxHeight().width(7.dp).background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha=.15f),Color.Transparent))))
           if (selection != null) ReadingBookCheck(book.id in selection, Modifier.align(Alignment.TopEnd))
         }
@@ -305,7 +307,7 @@ import kotlin.math.roundToInt
     }
   }
   val selectedId = ids.getOrElse(pager.currentPage) { ids[initialPage] }
-  val selected = bookCatalog[selectedId]
+  val selected = bookCatalog.getOrNull(selectedId) ?: return
   Column(
     Modifier.fillMaxWidth().heightIn(min = 48.dp)
       .readingBookClick(selection?.contains(selectedId), { onClick(selectedId) }, { onLongClick(selectedId) })
