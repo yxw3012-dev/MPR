@@ -1,5 +1,9 @@
 package com.mediaspace.prototype
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
 /** Keep the order (including repeated IDs) used by the player. */
 fun <T : Any> projectHomeQueue(ids: List<String>, tracks: Map<String,T>): List<T> =
     ids.mapNotNull(tracks::get)
@@ -30,3 +34,17 @@ fun orderedPhotoIds(ids: List<Int>, date: (Int) -> String?): List<Int> =
  * Keep the first position for lazy keys. Playback still receives the unmodified queue.
  */
 fun uniqueLibraryRows(ids: List<String>): List<String> = ids.distinct()
+
+/** CoverFlow only previews the adjacent pair. Match its preference for slot 1
+ * on repeated IDs, without formatting every intervening song on pointer down. */
+fun coverWindow(queue: List<LocalAudioTrack>, currentId: String?): List<Int> {
+    if (currentId == null || queue.size < 2) return emptyList()
+    val center = if (queue[1].id == currentId) 1 else queue.indexOfFirst { it.id == currentId }
+    if (center < 0) return emptyList()
+    return listOf(if (center == 0) queue.lastIndex else center - 1, center, (center + 1) % queue.size)
+}
+
+suspend fun <T> optionalArtwork(load: suspend () -> T?): T? =
+  try { load() }
+  catch (cancelled: CancellationException) { throw cancelled }
+  catch (_: Exception) { currentCoroutineContext().ensureActive(); null }

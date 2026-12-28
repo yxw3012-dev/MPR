@@ -283,7 +283,7 @@ import kotlin.math.roundToInt
     CompositionLocalProvider(LocalViewConfiguration provides bookGestures){
     HorizontalPager(pager,Modifier.fillMaxSize(),pageSize=PageSize.Fixed(pageWidth),contentPadding=PaddingValues(horizontal=(maxWidth-pageWidth)/2),pageSpacing=12.dp,beyondViewportPageCount=2,key={ids[it]}) {page->
       val book=ids.getOrNull(page)?.let(bookCatalog::getOrNull)?:return@HorizontalPager;val painter=if(book.key.isEmpty())painterResource(book.cover)else null
-      val bitmap=if(book.key.isEmpty())null else localArtwork(book.coverPath)
+      val bitmap=if(book.key.isEmpty())null else localArtwork(book.coverPath, recoverMissing = false)
       val ratio=painter?.intrinsicSize?.let{if(it.height>0)it.width/it.height else .71f}?:readingCoverRatio(book,bitmap)
       val coverWidth=(216.dp*ratio).coerceAtMost((pageWidth-10.dp).coerceAtLeast(0.dp));val coverHeight=coverWidth/ratio
       Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){

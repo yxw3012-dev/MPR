@@ -1,5 +1,6 @@
 package app.infinity.mpvz.integration
 
+import androidx.compose.ui.unit.dp
 import app.infinity.mpvz.ui.reader.RefreshRequests
 import app.infinity.mpvz.ui.reader.ScannedShelf
 import com.mediaspace.prototype.*
@@ -9,6 +10,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomePerformanceTest {
+    @Test fun originalHomePlayerUsesFixedSlotsAndKeepsControlsBelowTime() {
+        val home = mprPlayerGeometry(24.dp, 16.dp, 16.dp)
+        assertEquals(216.dp, home.height)
+        assertEquals(80.dp, home.seekTop)
+        assertEquals(160.dp, home.controlTop)
+        val scaled = mprPlayerGeometry(48.dp, 32.dp, 32.dp)
+        assertTrue(scaled.controlTop >= scaled.seekTop + 48.dp + scaled.time)
+    }
+
+    @Test fun artworkRecoveryFailureKeepsPlaceholderButCancellationPropagates() = runBlocking {
+        assertNull(optionalArtwork<String> { throw IOException("missing artwork") })
+        assertNull(optionalArtwork<String> { throw SecurityException("permission revoked") })
+        assertEquals("next", optionalArtwork { "next" })
+        try {
+            optionalArtwork<String> { throw CancellationException("leaving home") }
+            fail("cancellation swallowed")
+        } catch (_: CancellationException) { }
+    }
+
+    @Test fun dragResolvesOnlyAdjacentCoversWithWrapAndDuplicateIds() {
+        val tracks = List(20000) { LocalAudioTrack("local:$it", "", "", "", 0L) }
+        assertEquals(listOf(19999,0,1), coverWindow(tracks, "local:0"))
+        assertEquals(listOf(19998,19999,0), coverWindow(tracks, "local:19999"))
+        assertEquals(listOf(0,1,2), coverWindow(listOf(tracks[0],tracks[0],tracks[1]), "local:0"))
+        assertEquals(listOf(1,0,1), coverWindow(tracks.take(2), "local:0"))
+        assertTrue(coverWindow(tracks, "missing").isEmpty())
+        assertTrue(coverWindow(emptyList(), null).isEmpty())
+    }
+
     @Test fun lazyRowsHaveUniqueKeysWithoutChangingQueueOrder() {
         val ids = List(20000) { "local:${it % 10000}" }
         assertEquals(ids.take(10000), uniqueLibraryRows(ids))

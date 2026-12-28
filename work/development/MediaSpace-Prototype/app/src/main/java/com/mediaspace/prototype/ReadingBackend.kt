@@ -31,7 +31,7 @@ interface ReadingBackend {
 }
 internal val LocalReadingBackend=staticCompositionLocalOf<ReadingBackend?>{null}
 @Composable internal fun ReadingCover(book:ReadingBook,modifier:androidx.compose.ui.Modifier,label:String?=book.title,
-    bitmap:android.graphics.Bitmap?=if(book.key.isEmpty())null else localArtwork(book.coverPath)){
+    bitmap:android.graphics.Bitmap?=if(book.key.isEmpty())null else localArtwork(book.coverPath, recoverMissing = false)){
   if(book.key.isEmpty())MediaImage(book.cover,modifier,label,fit=true)
   else {
     if(bitmap!=null)androidx.compose.foundation.Image(bitmap.asImageBitmap(),label,modifier,contentScale=androidx.compose.ui.layout.ContentScale.Fit)
@@ -44,6 +44,6 @@ internal val LocalReadingBackend=staticCompositionLocalOf<ReadingBackend?>{null}
 
 
 
-@Composable internal fun readingCoverRatio(book:ReadingBook,bitmap:android.graphics.Bitmap?=localArtwork(book.coverPath)):Float {
+@Composable internal fun readingCoverRatio(book:ReadingBook,bitmap:android.graphics.Bitmap?=localArtwork(book.coverPath, recoverMissing = false)):Float {
   return bitmap?.let{(it.width.toFloat()/it.height.coerceAtLeast(1)).coerceIn(.2f,2f)}?:.71f
 }

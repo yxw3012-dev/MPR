@@ -54,7 +54,7 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
   val timeline = backend.timeline.collectAsStateWithLifecycle()
   val current=tracksById[state.currentId]
   val queue=remember(state.queue,tracksById){projectHomeQueue(state.queue,tracksById)}
-  val coverIndices=remember(queue.size){queue.indices.toList()}
+  val coverIndices=remember(queue,state.currentId){coverWindow(queue,state.currentId)}
   val resolveCover=remember(queue){ { index:Int -> queue.getOrNull(index)?.presentation() ?: emptySong } }
   val duration by remember(timeline,current?.durationMs) {
     derivedStateOf { timeline.value.durationMs.takeIf{it>0} ?: current?.durationMs ?: 0L }

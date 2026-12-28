@@ -6,34 +6,49 @@ import android.util.LruCache
 import androidx.compose.runtime.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 private val localArtworkCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
   override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
 }
 internal val LocalArtworkRecovery=staticCompositionLocalOf<suspend (String)->String?>{{null}}
-@Composable internal fun localArtwork(path: String?): Bitmap? {
-  val recovery=LocalArtworkRecovery.current
-  return key(path) {
-  val bitmap by produceState<Bitmap?>(initialValue = path?.let{localArtworkCache.get(it)}, path) {
-    value = path?.let { withContext(Dispatchers.IO) {
-      localArtworkCache.get(it) ?: runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(it, bounds)
-        var sample = 1
-        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
-        BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = sample })
-          ?.also { bitmap -> localArtworkCache.put(it, bitmap) }
-      }.getOrNull()
-    } }
-    if(value==null&&path!=null){
-      val restored=recovery(path)
-      if(restored!=null)value=withContext(Dispatchers.IO){
-        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeFile(restored,bounds)
-        var sample=1;while(bounds.outWidth/sample>512||bounds.outHeight/sample>512)sample*=2
-        BitmapFactory.decodeFile(restored,BitmapFactory.Options().apply{inSampleSize=sample})?.also{localArtworkCache.put(path,it);localArtworkCache.put(restored,it)}
+// Adjacent pages and outgoing transitions can request the same cover at once.
+private val artworkLocks = Array(32) { Mutex() }
+private val artworkDecoders = Semaphore(2)
+
+private suspend fun decodeArtwork(path: String): Bitmap? = withContext(Dispatchers.IO) {
+  artworkDecoders.withPermit {
+    localArtworkCache.get(path)?.let { return@withPermit it }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withPermit null
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+    currentCoroutineContext().ensureActive()
+    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+      ?.also { localArtworkCache.put(path, it) }
+  }
+}
+
+@Composable internal fun localArtwork(path: String?, recoverMissing: Boolean = true): Bitmap? {
+  if (path.isNullOrBlank()) return null
+  val recovery = LocalArtworkRecovery.current
+  return key(path, recoverMissing) {
+    val bitmap by produceState<Bitmap?>(initialValue = localArtworkCache.get(path), path) {
+      if (value != null) return@produceState
+      value = artworkLocks[(path.hashCode() and Int.MAX_VALUE) % artworkLocks.size].withLock {
+        optionalArtwork { decodeArtwork(path) } ?: optionalArtwork {
+          if (!recoverMissing) return@optionalArtwork null
+          val restored = recovery(path) ?: return@optionalArtwork null
+          decodeArtwork(restored)?.also { if (restored != path) localArtworkCache.put(path, it) }
+        }
       }
     }
-  }
-  bitmap
+    bitmap
   }
 }
