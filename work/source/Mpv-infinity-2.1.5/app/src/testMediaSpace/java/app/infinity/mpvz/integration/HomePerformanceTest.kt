@@ -1,6 +1,7 @@
 package app.infinity.mpvz.integration
 
 import app.infinity.mpvz.ui.reader.RefreshRequests
+import app.infinity.mpvz.ui.reader.ScannedShelf
 import com.mediaspace.prototype.*
 import java.io.IOException
 import kotlinx.coroutines.*
@@ -8,6 +9,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomePerformanceTest {
+    @Test fun lazyRowsHaveUniqueKeysWithoutChangingQueueOrder() {
+        val ids = List(20000) { "local:${it % 10000}" }
+        assertEquals(ids.take(10000), uniqueLibraryRows(ids))
+        assertEquals(ids, projectHomeQueue(ids, ids.associateWith { it }))
+        assertTrue(uniqueLibraryRows(emptyList()).isEmpty())
+    }
+
+    @Test fun coldShelfWaitsForRealResultEvenWhenEmpty() = runBlocking {
+        withTimeout(5000) {
+            for (rows in listOf(emptyList(), List(10000) { it })) {
+                val shelf = ScannedShelf<Int>()
+                val reader = async(start = CoroutineStart.UNDISPATCHED) {
+                    shelf.awaitFirstScan()
+                    shelf.books.value
+                }
+                assertFalse(reader.isCompleted)
+                shelf.publish(rows)
+                assertEquals(rows, reader.await())
+                shelf.publish(listOf(42))
+                shelf.awaitFirstScan()
+                assertEquals(listOf(42), shelf.books.value)
+            }
+        }
+        Unit
+    }
+
+    @Test fun cancelledHostDoesNotCancelTheNextShelfReader() = runBlocking {
+        val shelf = ScannedShelf<Int>()
+        repeat(100) {
+            launch(start = CoroutineStart.UNDISPATCHED) { shelf.awaitFirstScan() }.cancelAndJoin()
+        }
+        shelf.publish(listOf(1))
+        withTimeout(5000) { shelf.awaitFirstScan() }
+        assertEquals(listOf(1), shelf.books.value)
+    }
+
     @Test fun homeAndOnlineDoNotRequestLibraryRows() {
         assertFalse(needsLibraryRows("home"))
         assertFalse(needsLibraryRows("online"))

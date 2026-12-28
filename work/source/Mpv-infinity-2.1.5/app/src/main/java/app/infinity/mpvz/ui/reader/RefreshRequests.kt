@@ -19,3 +19,17 @@ internal class RefreshRequests(
     }
     fun request() { requests.trySend(Unit) }
 }
+
+/** The initial empty StateFlow value is not a scan result. An actual empty scan
+ * must wake collectors too, even though StateFlow suppresses equal emissions. */
+internal class ScannedShelf<T> {
+    val books = kotlinx.coroutines.flow.MutableStateFlow<List<T>>(emptyList())
+    private val firstScan = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    fun publish(rows: List<T>) {
+        books.value = rows
+        firstScan.complete(Unit)
+    }
+
+    suspend fun awaitFirstScan() = firstScan.await()
+}

@@ -25,3 +25,8 @@ internal val photoOrder = compareByDescending<DatedPhoto> { it.year }
 fun orderedPhotoIds(ids: List<Int>, date: (Int) -> String?): List<Int> =
     ids.mapNotNull { id -> date(id)?.let { photoDate(id, it) } }
         .sortedWith(photoOrder).map { it.id }
+
+/** A collapsing row and its replacement can briefly refer to the same track.
+ * Keep the first position for lazy keys. Playback still receives the unmodified queue.
+ */
+fun uniqueLibraryRows(ids: List<String>): List<String> = ids.distinct()

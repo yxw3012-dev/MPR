@@ -51,9 +51,8 @@ import kotlin.math.roundToInt
   val backend=LocalReadingBackend.current
   val snapshot=backend?.state?.collectAsState()?.value
   val picker=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()){backend?.importBooks(it.map{uri->uri.toString()})}
-  val moduleActive=LocalModuleActive.current
-  LaunchedEffect(moduleActive){if(moduleActive)backend?.refresh()}
-  val state=LocalReading.current;val nav=LocalModuleNavigation.current;val context=LocalContext.current
+  // The repository scans at startup, after mutations and on Activity resume.
+  val state=LocalReading.current;val bookCatalog=state.bookCatalog;val nav=LocalModuleNavigation.current;val context=LocalContext.current
   var screen by rememberSaveable{mutableStateOf("home")};var trail by rememberSaveable{mutableStateOf(emptyList<String>())}
   var search by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var query by remember{mutableStateOf("")};var returnSearch by remember{mutableStateOf(false)}
   var dialog by remember{mutableStateOf<String?>(null)};var name by remember{mutableStateOf("")};var error by remember{mutableStateOf("")};var picked by remember{mutableStateOf(setOf<Int>())}
@@ -90,6 +89,7 @@ import kotlin.math.roundToInt
   LaunchedEffect(search,returnSearch){if(!search&&!returnSearch){delay(200);query=""}}
   val category=state.categories.firstOrNull{it.id==screen.substringAfter(':',"").toIntOrNull()}
   val visibleBooks = when {
+    screen == "home" && !search && selection == null -> emptyList()
     search -> if (query.isBlank()) emptyList() else state.find(query, category?.members ?: state.books)
     screen == "progress" -> state.inProgress() + state.completed()
     category != null -> category.members.filter { it in state.books }
@@ -104,22 +104,23 @@ import kotlin.math.roundToInt
       MusicPageMotion(MusicScene(screen,trail=trail),canBack=screen!="home"&&!search&&!menu&&dialog==null&&selectedBooks==null,onBack={back()}) { shown ->
         val shownSelection = selectedBooks.takeIf { shown.name == screen && !search }
         when {
-          shown.name=="home"->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)) {
+          shown.name=="home"->HomeColumn(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)) {
             MediaHomeTitle("READ.","YOUR WORDS, YOUR SPACE.","01 / READING SPACE")
             Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / CURRENT READ");Spacer(Modifier.height(MprDesign.s16))
             if (state.books.isEmpty()) {
-              MediaEmptyState(MprGlyph.BOOK,"开始你的阅读","支持 PDF、EPUB 和 TXT，添加书籍后可继续上次阅读。",
-                actionLabel="导入第一本书",onAction=::chooseLocalBooks)
+              SheetActionButton("导入第一本书", Modifier.fillMaxWidth(), primary = true, onClick = ::chooseLocalBooks)
+              Spacer(Modifier.height(8.dp))
+              MusicLabel("支持 PDF、EPUB 和 TXT", size = 12, line = 18, color = MusicVisual.secondary)
             } else {
               ReadingBookStack(state, shownSelection, ::selectBook, ::startSelection)
             }
             Spacer(Modifier.height(MprDesign.s32))
             MusicEyebrow("03 / YOUR LIBRARY")
             Spacer(Modifier.height(MprDesign.s16))
-            MediaHomeEntryPair(
-              first={modifier->MediaHomeEntry("我的书架","按分类找书",MprGlyph.BOOK,modifier){open("books")}},
-              second={modifier->MediaHomeEntry("阅读进度","在读与已读完",MprGlyph.MUSIC_HISTORY,modifier){open("progress")}},
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(MprDesign.s24)) {
+              MediaHomeEntry("我的书架", "按分类找书", MprGlyph.BOOK, Modifier.weight(1f)) { open("books") }
+              MediaHomeEntry("阅读进度", "在读与已读完", MprGlyph.MUSIC_HISTORY, Modifier.weight(1f)) { open("progress") }
+            }
             MediaHomeFullEntry("添加书籍",MprGlyph.PLUS){chooseLocalBooks()}
           }
           shown.name.startsWith("reader:")->if(backend==null)BookReader(shown.name.substringAfter(':').toIntOrNull()?:state.current,state){back()}else Spacer(Modifier.fillMaxSize())
@@ -267,8 +268,9 @@ import kotlin.math.roundToInt
 ) {
   val ids = state.books.toList()
   if (ids.isEmpty()) return
-  val preferredBook = state.recentBook()
-  val initialPage = if (preferredBook == null) 0 else ids.indexOf(preferredBook).coerceAtLeast(0)
+  val bookCatalog = state.bookCatalog
+  val preferredBook by remember(state) { derivedStateOf { state.recentBook() } }
+  val initialPage = remember(ids, preferredBook) { ids.indexOf(preferredBook ?: -1).coerceAtLeast(0) }
   val scope=rememberCoroutineScope()
   val pager = rememberPagerState(initialPage = initialPage, pageCount = { ids.size })
   LaunchedEffect(ids, initialPage) {
@@ -280,10 +282,10 @@ import kotlin.math.roundToInt
     val bookGestures=remember(baseGestures){object:ViewConfiguration by baseGestures{override val touchSlop=baseGestures.touchSlop*.65f}}
     CompositionLocalProvider(LocalViewConfiguration provides bookGestures){
     HorizontalPager(pager,Modifier.fillMaxSize(),pageSize=PageSize.Fixed(pageWidth),contentPadding=PaddingValues(horizontal=(maxWidth-pageWidth)/2),pageSpacing=12.dp,beyondViewportPageCount=2,key={ids[it]}) {page->
-      val book=bookCatalog.getOrNull(ids[page])?:return@HorizontalPager;val painter=if(book.key.isEmpty())painterResource(book.cover)else null
+      val book=ids.getOrNull(page)?.let(bookCatalog::getOrNull)?:return@HorizontalPager;val painter=if(book.key.isEmpty())painterResource(book.cover)else null
       val bitmap=if(book.key.isEmpty())null else localArtwork(book.coverPath)
       val ratio=painter?.intrinsicSize?.let{if(it.height>0)it.width/it.height else .71f}?:readingCoverRatio(book,bitmap)
-      val coverWidth=(216.dp*ratio).coerceAtMost(pageWidth-10.dp);val coverHeight=coverWidth/ratio
+      val coverWidth=(216.dp*ratio).coerceAtMost((pageWidth-10.dp).coerceAtLeast(0.dp));val coverHeight=coverWidth/ratio
       Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
         Box(Modifier.width(coverWidth).height(coverHeight).graphicsLayer {
           val offset=(pager.currentPage-page)+pager.currentPageOffsetFraction;val distance=abs(offset).coerceAtMost(1f)
@@ -357,7 +359,7 @@ import kotlin.math.roundToInt
       CompositionLocalProvider(LocalViewConfiguration provides horizontal) {
         LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
           items(ids, key = { it }) { id ->
-            val book = bookCatalog[id]
+            val book = LocalReading.current.bookCatalog.getOrNull(id) ?: return@items
             val painter = if (book.key.isEmpty()) painterResource(book.cover) else null
             val ratio = painter?.intrinsicSize?.let { if (it.height > 0) it.width / it.height else .71f }
               ?: readingCoverRatio(book)
@@ -450,7 +452,7 @@ private fun Modifier.readingBookClick(
 }
 
 @Composable private fun BookReader(id:Int,state:ReadingState,onBack:()->Unit) {
-  val book=bookCatalog[id];val page=state.page(id).coerceAtLeast(1)
+  val book=state.bookCatalog[id];val page=state.page(id).coerceAtLeast(1)
   Column(Modifier.fillMaxSize()) {
     Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){MusicAction(R.drawable.ms_back,"返回书架",Modifier.height(40.dp),visual=20.dp,onClick=onBack);MusicLabel(book.title,Modifier.weight(1f),size=14,line=20);MusicLabel("$page / ${book.total}",size=11,line=16,color=MusicVisual.secondary,editorial=true)}
     MusicRule(Modifier.padding(horizontal=24.dp))

@@ -62,6 +62,15 @@ internal object MusicVisual {
   val chinese = body
 }
 
+// Keep the original home typography scoped to the three scrolling columns.
+private val LocalHomeTypography = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+@Composable internal fun HomeColumn(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+  androidx.compose.runtime.CompositionLocalProvider(LocalHomeTypography provides true) {
+    Column(modifier, content = content)
+  }
+}
+
 @Composable internal fun MusicLabel(
   text: String, modifier: Modifier = Modifier, size: Int = 12, line: Int = 16,
   weight: Int = 400, color: Color = MusicVisual.ink, spacing: TextUnit = 0.sp,
@@ -95,7 +104,7 @@ internal object MusicVisual {
   }
   Text(label, textModifier, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
     style = TextStyle(fontFamily = if(useInter)MusicVisual.latin else MusicVisual.body,
-      fontWeight = FontWeight(actualWeight),fontSynthesis=FontSynthesis.None,fontSize = size.sp, lineHeight = line.sp,
+      fontWeight = if(LocalHomeTypography.current && !useInter) FontWeight.Normal else FontWeight(actualWeight),fontSynthesis=FontSynthesis.None,fontSize = size.sp, lineHeight = line.sp,
       letterSpacing = spacing, platformStyle = PlatformTextStyle(includeFontPadding = false)))
 }
 
@@ -162,7 +171,22 @@ internal object MusicVisual {
       platformStyle=PlatformTextStyle(includeFontPadding=false)))
 }
 
-@Composable internal fun MusicEyebrow(text: String) = MprSectionLabel(text)
+@Composable private fun HomeSectionLabel(text: String, modifier: Modifier = Modifier) {
+  val accent=mprReadableAccent()
+  val split=text.indexOf(" / ")
+  val label=buildAnnotatedString {
+    if(split>0&&text.take(split).all(Char::isDigit)){withStyle(SpanStyle(color=accent)){append(text.take(split))};append(text.substring(split))}
+    else append(text)
+  }
+  Text(label,modifier,color=MusicVisual.secondary,maxLines=1,overflow=TextOverflow.Ellipsis,
+    style=TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight.Bold,fontSynthesis=FontSynthesis.Weight,
+      fontSize=10.sp,lineHeight=16.sp,letterSpacing=1.6.sp,
+      platformStyle=PlatformTextStyle(includeFontPadding=false)))
+}
+
+@Composable internal fun MusicEyebrow(text: String) {
+  if (LocalHomeTypography.current) HomeSectionLabel(text) else MprSectionLabel(text)
+}
 
 /** Preserve the pre-body-font-change MUSIC tagline independently of body styles. */
 @Composable internal fun MusicHomeTagline() {
@@ -215,7 +239,7 @@ internal fun Modifier.musicTrackClick(onLongClick: (() -> Unit)?, onClick: () ->
   val foreground=mprAccentForeground()
   val feedback=rememberButtonPressFeedback()
   // Keep the hit target and layout fixed; only the circle and glyph respond to pressure.
-  Box(modifier.size(maxOf(size, MprDesign.s48))
+  Box(modifier.size(if(LocalHomeTypography.current) size else maxOf(size, MprDesign.s48))
     .clickable(interactionSource=feedback.interactions,indication=null,role=Role.Button,enabled=enabled,onClickLabel=if(playing)"暂停" else "播放",onClick=onClick)
     .semantics{contentDescription=if(playing)"暂停" else "播放";stateDescription=if(playing)"正在播放" else "已暂停"},contentAlignment = Alignment.Center) {
     Box(Modifier.size(size).graphicsLayer{scaleX=feedback.scale;scaleY=feedback.scale}

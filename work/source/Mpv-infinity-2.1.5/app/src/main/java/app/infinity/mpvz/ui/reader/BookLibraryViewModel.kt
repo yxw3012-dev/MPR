@@ -32,7 +32,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
   private val directory = File(app.filesDir, "text_books").apply { mkdirs() }
   private val prefs = app.getSharedPreferences("text_reader_v1", 0)
   private val json = Json { ignoreUnknownKeys = true }
-  val books = MutableStateFlow<List<TextBook>>(emptyList())
+  private val shelf = ScannedShelf<TextBook>()
+  val books = shelf.books
+  internal suspend fun awaitFirstScan() = shelf.awaitFirstScan()
   val importBusy = MutableStateFlow(false)
   val importProgress = MutableStateFlow(0f)
   val message = MutableStateFlow<String?>(null)
@@ -61,7 +63,9 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
   private var operation: Job? = null
   private var chapterJob: Job? = null
   private val refreshes = RefreshRequests(viewModelScope, Dispatchers.IO) { publishBooks() }
-  @Synchronized private fun publishBooks() { books.value = loadBooks() }
+  @Synchronized private fun publishBooks() {
+    shelf.publish(loadBooks())
+  }
   init { prefs.registerOnSharedPreferenceChangeListener(progressListener); refreshBooks() }
   override fun onCleared() { prefs.unregisterOnSharedPreferenceChangeListener(progressListener); super.onCleared() }
 
@@ -72,7 +76,7 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
   private fun readBook(id: String): TextBook = json.decodeFromString(AtomicFile(File(bookDir(id), "book.json")).openRead().bufferedReader().use { it.readText() })
   private fun loadBooks() = directory.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }
     .mapNotNull { runCatching { readBook(it.name) }.getOrNull() }
-    .sortedByDescending { prefs.getLong("${it.id}.readAt", it.importedAt) }
+    .sortedByDescending { readTime(it, it.importedAt) }
   fun refreshBooks() = refreshes.request()
   fun cancelImport() { operation?.cancel() }
 
@@ -212,7 +216,10 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     val chapter = prefs.getInt("$id.chapter", 0).coerceIn(0, book.chapters.lastIndex.coerceAtLeast(0))
     return book.chapters.getOrNull(chapter)?.title?.takeIf { it.isNotBlank() } ?: "第 ${chapter + 1} 章"
   }
-  fun lastReadAt(book: TextBook): Long = prefs.getLong("${book.id}.readAt", 0)
+  private fun readTime(book: TextBook, fallback: Long): Long =
+    try { prefs.getLong("${book.id}.readAt", fallback) } catch (_: ClassCastException) { fallback }
+
+  fun lastReadAt(book: TextBook): Long = readTime(book, 0L)
   fun readingProgress(book: TextBook): Float? {
     if (book.format == "PDF") return if (prefs.contains("${book.id}.pdfPage"))
       ((prefs.getInt("${book.id}.pdfPage", 0) + 1f) / book.chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f) else null

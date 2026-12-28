@@ -24,15 +24,21 @@ class ConnectedReadingRepository(private val activity:ComponentActivity):Reading
   private var rowIndices = emptyMap<String, Int>()
   private var artwork = emptyMap<String, Pair<TextBook, BookCoverInfo>>()
 
-  private fun progress(row: ReadingItem, book: TextBook) = row.copy(
-    progress = vm.readingProgress(book) ?: 0f,
-    location = vm.progressLabel(book),
-    lastReadAt = vm.lastReadAt(book),
-  )
+  private fun progress(row: ReadingItem, book: TextBook) = try {
+    row.copy(
+      progress = vm.readingProgress(book)?.takeIf { it.isFinite() } ?: 0f,
+      location = vm.progressLabel(book),
+      lastReadAt = vm.lastReadAt(book),
+    )
+  } catch (_: ClassCastException) {
+    // Ignore incompatible progress preferences without overwriting the reader's data.
+    row
+  }
 
   init {
     // Book metadata changes (not progress, theme or import status) drive cover work.
     activity.lifecycleScope.launch {
+      vm.awaitFirstScan()
       vm.books.collectLatest { books ->
         catalog = books.associateBy { it.id }
         if (appendReadingShelfKeys(keys, books.map { it.id })) {

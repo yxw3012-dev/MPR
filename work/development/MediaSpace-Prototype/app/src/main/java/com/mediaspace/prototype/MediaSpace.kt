@@ -22,7 +22,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.customActions
@@ -73,23 +72,13 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
 }
 @Composable internal fun MediaHomeTitle(word:String,tagline:String,eyebrow:String) {
   MusicEyebrow(eyebrow);Spacer(Modifier.height(MprDesign.s16))
-  BoxWithConstraints(Modifier.fillMaxWidth().musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
-    val measurer=rememberTextMeasurer()
-    val widestAt: (Int)->Int = { candidate ->
-      listOf("MUSIC.","FRAMES.","READ.").maxOf { title ->
-        measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(MprDesign.headingWeight),
-          fontSize=candidate.sp,letterSpacing=MprDesign.headingTracking),softWrap=false).size.width
-      }
-    }
-    val size=MprLayoutPolicy.fittedHeadingSize(MprDesign.headingSize,constraints.maxWidth,widestAt)
-    MusicLabel(word,Modifier.semantics{heading()},size=size,line=size+4,weight=MprDesign.headingWeight,
-      color=MusicVisual.heading,spacing=MprDesign.headingTracking,opticalStart=true,accentPeriod=true,editorial=true)
+  BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=MprDesign.headingLine.dp).musicEntrance(0,startDelay=100,fromLeft=true,stiffness=320f)) {
+    val measurer=rememberTextMeasurer();val density=androidx.compose.ui.platform.LocalDensity.current
+    val measured=listOf("MUSIC.","FRAMES.","READ.").maxOf { title -> measurer.measure(title,TextStyle(fontFamily=MusicVisual.latin,fontWeight=FontWeight(850),fontSize=MprDesign.headingSize.sp,letterSpacing=(-.095).em),softWrap=false).size.width }
+    val size=(MprDesign.headingSize.toFloat()*(with(density){maxWidth.toPx()}/measured.coerceAtLeast(1)).coerceAtMost(1f)).toInt()
+    MusicLabel(word,Modifier.semantics{heading()},size=size,line=MprDesign.headingLine,weight=850,color=MusicVisual.heading,spacing=(-.095).em,opticalStart=true,accentPeriod=true)
   }
-  Spacer(Modifier.height(MprDesign.s8))
-  Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){
-    MusicLabel(tagline,size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,color=MusicVisual.subtitle,
-      spacing=1.2.sp,editorial=true,maxLines=2)
-  }
+  Spacer(Modifier.height(MprDesign.s8));Box(Modifier.musicEntrance(1,startDelay=100,fromLeft=true,stiffness=320f)){MusicLabel(tagline,size=MprDesign.subtitleSize,line=MprDesign.subtitleLine,weight=500,color=MusicVisual.subtitle,spacing=1.2.sp,editorial=true)}
 }
 @Composable internal fun MediaTopBar(onBack:()->Unit,onSearch:()->Unit,onMenu:()->Unit,showMenu:Boolean=true) {
   Row(Modifier.fillMaxWidth().padding(top=8.dp,start=16.dp,end=8.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -98,31 +87,14 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
     if(showMenu)MusicAction(R.drawable.ms_menu,"菜单",Modifier.height(40.dp),visual=48.dp,onClick=onMenu)
   }
 }
-/** Restore the editorial divider-row shortcuts; keep the narrow/large-font fallback. */
-@Composable internal fun MediaHomeEntryPair(
-  first:@Composable (Modifier)->Unit,
-  second:@Composable (Modifier)->Unit,
-) {
-  BoxWithConstraints(Modifier.fillMaxWidth()) {
-    if(MprLayoutPolicy.useColumns(maxWidth.value,2,128f,24f,LocalDensity.current.fontScale)) {
-      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(MprDesign.s24)) {
-        first(Modifier.weight(1f));second(Modifier.weight(1f))
-      }
-    } else {
-      Column(Modifier.fillMaxWidth()) {
-        first(Modifier.fillMaxWidth());second(Modifier.fillMaxWidth())
-      }
-    }
-  }
-}
 @Composable internal fun MediaHomeEntry(title:String,caption:String,glyph:MprGlyph,modifier:Modifier=Modifier,onClick:()->Unit) {
   Column(modifier) {
     MusicRule()
-    Row(Modifier.fillMaxWidth().clickable(interactionSource=null,indication=null,role=Role.Button,onClick=onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.Top,
+    Row(Modifier.fillMaxWidth().quietClick(onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.Top,
       horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)){
       MprLineIcon(glyph,Modifier.size(20.dp))
       Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(MprDesign.s4)){
-        MusicLabel(title,size=13,line=20,weight=if(title.any{it.code>=0x2E80})400 else 700,color=MusicVisual.heading,maxLines=2)
+        MusicLabel(title,size=13,line=20,weight=700,color=MusicVisual.heading,maxLines=2)
         MusicLabel(caption,size=11,line=16,color=MusicVisual.caption,maxLines=2)
       }
     }
@@ -130,9 +102,9 @@ internal val LocalModuleNavigation=staticCompositionLocalOf<ModuleNavigation>{er
 }
 @Composable internal fun MediaHomeFullEntry(title:String,glyph:MprGlyph,onClick:()->Unit) {
   MusicRule()
-  Row(Modifier.fillMaxWidth().clickable(interactionSource=null,indication=null,role=Role.Button,onClick=onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.CenterVertically,
+  Row(Modifier.fillMaxWidth().quietClick(onClick).padding(vertical=MprDesign.s16),verticalAlignment=Alignment.CenterVertically,
     horizontalArrangement=Arrangement.spacedBy(MprDesign.s8)){
-    MprLineIcon(glyph,Modifier.size(20.dp));MusicLabel(title,size=13,line=20,weight=if(title.any{it.code>=0x2E80})400 else 700,color=MusicVisual.heading)
+    MprLineIcon(glyph,Modifier.size(20.dp));MusicLabel(title,size=13,line=20,weight=700,color=MusicVisual.heading)
   }
   MusicRule()
 }

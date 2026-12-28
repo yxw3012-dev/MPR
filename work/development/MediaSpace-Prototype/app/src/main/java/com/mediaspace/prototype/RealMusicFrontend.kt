@@ -48,10 +48,10 @@ private val LocalSongInfo = androidx.compose.runtime.staticCompositionLocalOf<((
 private fun LocalAudioTrack.presentation(duration:Long=durationMs)=Song(title,artist,musicTime(duration/1000),R.drawable.ms_cover_empty,artworkPath,id)
 private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_empty)
 
-@Composable private fun RealNowPlaying(state:LocalAudioSnapshot,backend:LocalAudioBackend,onOpen:()->Unit) {
+@Composable private fun RealNowPlaying(state:LocalAudioSnapshot,backend:LocalAudioBackend,
+    tracksById:Map<String,LocalAudioTrack>,onOpen:()->Unit) {
   var direction by remember{mutableIntStateOf(1)}
   val timeline = backend.timeline.collectAsStateWithLifecycle()
-  val tracksById=remember(state.tracks){state.tracks.associateBy{it.id}}
   val current=tracksById[state.currentId]
   val queue=remember(state.queue,tracksById){projectHomeQueue(state.queue,tracksById)}
   val coverIndices=remember(queue.size){queue.indices.toList()}
@@ -216,17 +216,15 @@ private val emptySong=Song("暂无播放歌曲","", "0:00",R.drawable.ms_cover_e
     Column(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().imePadding(),horizontalAlignment=Alignment.CenterHorizontally) {
       Box(Modifier.widthIn(max=440.dp).fillMaxWidth().weight(1f)) {
         if(shown.name=="home") {
-          Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)) {
+          HomeColumn(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=MprDesign.s24).padding(top=MprDesign.s24,bottom=MprDesign.s32)) {
             MediaHomeTitle("MUSIC.","YOUR SOUND, YOUR SPACE.","01 / SOUND SPACE")
             Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("02 / NOW PLAYING");Spacer(Modifier.height(MprDesign.s16))
-            if(current!=null)RealNowPlaying(state,backend,onFullPlayer)
-            else MediaEmptyState(MprGlyph.MUSIC,"还没有播放歌曲","从在线音乐或已导入的音乐开始聆听。",
-              actionLabel="导入音乐",onAction={navigate("import")})
+            RealNowPlaying(state,backend,tracksById){if(current!=null)onFullPlayer()}
             Spacer(Modifier.height(MprDesign.s32));MusicEyebrow("03 / YOUR LIBRARY");Spacer(Modifier.height(MprDesign.s16))
-            MediaHomeEntryPair(
-              first={modifier->MediaHomeEntry("音乐收藏","你喜欢的所有声音",MprGlyph.HEART,modifier){favoriteTab=0;favoriteEntityKey=null;navigate("liked")}},
-              second={modifier->MediaHomeEntry("最近聆听","拾起暂停的旋律",MprGlyph.MUSIC_HISTORY,modifier){navigate("recent")}},
-            )
+            Row(horizontalArrangement=Arrangement.spacedBy(MprDesign.s24)) {
+              MediaHomeEntry("音乐收藏","你喜欢的所有声音",MprGlyph.HEART,Modifier.weight(1f)){favoriteTab=0;favoriteEntityKey=null;navigate("liked")}
+              MediaHomeEntry("最近聆听","拾起暂停的旋律",MprGlyph.MUSIC_HISTORY,Modifier.weight(1f)){navigate("recent")}
+            }
             MediaHomeFullEntry("在线音乐",MprGlyph.CLOUD){if(online!=null){onlineEntry=null;navigate("online")}else notice="在线平台将在后续阶段接入"}
           }
           if(menu)Box(Modifier.fillMaxSize().quietClick{menu=false})
@@ -500,23 +498,25 @@ private data class LocalMusicSearchGroup(
 @Composable private fun RealTrackList(tracks:List<LocalAudioTrack>,state:LocalAudioSnapshot,editing:Boolean,selected:Set<String>,
   onSelect:(String)->Unit,onPlay:(LocalAudioTrack,List<String>)->Unit,onLike:(String)->Unit,modifier:Modifier=Modifier,
   removalOwner:String?=null,onStartSelection:((String)->Unit)?=null,listState:LazyListState?=null,header:(@Composable ()->Unit)?=null,batchRemovalIds:Set<String> = emptySet(),onBatchConsumed:(Set<String>)->Unit = {}) {
-  val activeIds=tracks.map{it.id}
+  val activeIds=remember(tracks){tracks.map{it.id}}
+  val activeSet=remember(activeIds){activeIds.toHashSet()}
   val retained=remember(removalOwner){mutableMapOf<String,LocalAudioTrack>()}
   retained.putAll(tracks.associateBy{it.id})
   val ownState=rememberLazyListState()
   val effectiveListState=listState?:ownState
   val presentation=rememberFavoriteRows(activeIds,removalOwner?:"tracks",retainRemovals=removalOwner!=null,
     batchIds=batchRemovalIds,visibleIds={effectiveListState.layoutInfo.visibleItemsInfo.mapNotNull{it.key as? String}.toSet()},onBatchConsumed=onBatchConsumed)
-  val displayed=presentation.ids.mapNotNull(retained::get)
+  val rowIds=uniqueLibraryRows(presentation.ids)
+  val displayed=rowIds.mapNotNull(retained::get)
   SideEffect{retained.keys.retainAll(presentation.ids.toSet())}
   LazyColumn(modifier.fillMaxWidth().then(if(displayed.isNotEmpty())Modifier.musicListEntrance()else Modifier),state=effectiveListState,contentPadding=PaddingValues(horizontal=24.dp,vertical=8.dp)) {
-    if(header!=null)item(key="favorites-shortcuts"){header()}
+    if(header!=null)item(key=0){header()}
     itemsIndexed(displayed,key={_,track->track.id}){index,track->
       FavoriteCollapsingRow(track.id in presentation.collapsing,showDivider=false){
       Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
-        val startSelection = onStartSelection?.takeIf { !editing && track.id in activeIds }
+        val startSelection = onStartSelection?.takeIf { !editing && track.id in activeSet }
         Row(Modifier.weight(1f).fillMaxHeight().musicTrackClick(startSelection?.let { start -> { start(track.id) } }) {
-          if(track.id in activeIds) {
+          if(track.id in activeSet) {
             if(editing)onSelect(track.id) else onPlay(track,activeIds)
           }
         },verticalAlignment=Alignment.CenterVertically) {
