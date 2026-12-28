@@ -172,11 +172,20 @@ internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
     }
   }
 
-  fun visibleText(includeDeviceInfo: Boolean = false): String =
-    buildDebugLogText(
-      entries = filteredEntries,
-      includeDeviceInfo = includeDeviceInfo,
-    )
+  // Never add previous-process data to a search result, a cleared view or a clipboard copy.
+  val includeHistory = clearedAt == 0L && query.isBlank() && selectedLevels.size == DebugLogLevel.entries.size
+  val canExport = filteredEntries.isNotEmpty() || includeHistory
+
+  fun sendLogs(asFile: Boolean) {
+    val entries = filteredEntries
+    scope.launch {
+      val text = withContext(Dispatchers.IO) {
+        val history = if (includeHistory) CrashDiagnostics.forExport(context) else ""
+        buildDebugLogText(entries, includeDeviceInfo = true, history = history)
+      }
+      if (asFile) exportDebugLogs(context, text) else shareDebugLogs(context, text)
+    }
+  }
 
   fun togglePause() {
     if (isPaused) {
@@ -253,19 +262,19 @@ internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
               DropdownMenuItem(
                 text = { Text("分享当前日志") },
                 leadingIcon = { Icon(Icons.RoundedFilled.Share, contentDescription = null) },
-                enabled = filteredEntries.isNotEmpty(),
+                enabled = canExport,
                 onClick = {
                   menuExpanded = false
-                  shareDebugLogs(context, visibleText(includeDeviceInfo = true))
+                  sendLogs(asFile = false)
                 },
               )
               DropdownMenuItem(
                 text = { Text("导出当前日志") },
                 leadingIcon = { Icon(Icons.RoundedFilled.Download, contentDescription = null) },
-                enabled = filteredEntries.isNotEmpty(),
+                enabled = canExport,
                 onClick = {
                   menuExpanded = false
-                  exportDebugLogs(context, visibleText(includeDeviceInfo = true))
+                  sendLogs(asFile = true)
                 },
               )
               DropdownMenuItem(
@@ -277,7 +286,7 @@ internal fun DebugLogsScreen(onNavigateBack: () -> Unit) {
                   SafeClipboard.copyPlainText(
                     context = context,
                     label = "Mpv∞_debug_logs",
-                    text = visibleText(),
+                    text = buildDebugLogText(filteredEntries, includeDeviceInfo = false),
                   )
                 },
               )
@@ -619,12 +628,14 @@ private fun formatDebugLogEntry(entry: DebugLogEntry): String =
 private fun buildDebugLogText(
   entries: List<DebugLogEntry>,
   includeDeviceInfo: Boolean,
+  history: String = "",
 ): String {
-  if (entries.isEmpty()) return ""
+  if (entries.isEmpty() && !includeDeviceInfo) return ""
   return buildString {
     if (includeDeviceInfo) {
-      appendLine(CrashActivity.collectDeviceInfo())
+      appendLine(runCatching { CrashActivity.collectDeviceInfo() }.getOrDefault("Device details unavailable"))
       appendLine()
+      if (history.isNotBlank()) appendLine(history)
       appendLine("Logcat:")
     }
     entries.forEach { entry -> appendLine(formatDebugLogEntry(entry)) }
