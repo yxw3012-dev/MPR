@@ -2,10 +2,35 @@ package app.infinity.mpvz.integration
 
 import app.infinity.mpvz.music.MusicTrackScope
 import com.mediaspace.prototype.OnlineSnapshot
+import com.mediaspace.prototype.LocalAudioTrack
 import org.junit.Assert.*
 import org.junit.Test
 
 class OnlineScopePolicyTest {
+  @Test fun restoreUsesFirstMatchAndSkipsMissingLocalAndOtherAccountTracks() {
+    val active = OnlineScopePolicy.prefix("wy", "active")
+    val other = OnlineScopePolicy.prefix("wy", "other")
+    fun track(scope: String, id: Int) = LocalAudioTrack(scope + "song:" + id, "lxmusic://wy/$id", "", "", 0L)
+    val rows = listOf(track(active, 2), track(other, 1), track(active, 7), track(active, 2),
+      track("local:", 1), track(active, 3))
+    val songs = listOf(1 to "one", 2 to "first", 2 to "second", 3 to "three")
+    val restored = matchScopedCatalog(rows, setOf(active), songs) { "lxmusic://wy/" + it.first }
+    assertEquals(listOf(songs[1], songs[1], songs[3]), restored)
+    for (empty in listOf(emptyList<LocalAudioTrack>(), listOf(track(other, 1)))) {
+      assertTrue(matchScopedCatalog(empty, setOf(active), songs) { error("unnecessary scan") }.isEmpty())
+    }
+  }
+
+  @Test fun coldRestoreComputesAtMostOneIdentityPerCatalogRow() {
+    val scope = OnlineScopePolicy.prefix("wy", "active")
+    val catalog = List(10000) { "lxmusic://wy/$it" }
+    val tracks = catalog.mapIndexed { i, uri -> LocalAudioTrack(scope + "song:" + i, uri, "", "", 0L) }
+    var visits = 0
+    val restored = matchScopedCatalog(tracks, setOf(scope), catalog) { visits++; it }
+    assertEquals(catalog, restored)
+    assertEquals(catalog.size, visits)
+  }
+
   @Test fun savedFavoriteDoesNotNeedTransientTracksButStillNeedsItsOwnAccount(){
     val a=OnlineScopePolicy.prefix("wy","A")
     val b=OnlineScopePolicy.prefix("wy","B")

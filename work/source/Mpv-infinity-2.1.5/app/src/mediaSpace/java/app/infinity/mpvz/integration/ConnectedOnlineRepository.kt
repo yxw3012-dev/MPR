@@ -221,7 +221,10 @@ class ConnectedOnlineRepository private constructor(private val app:Context,priv
           }
         }
       }}
-      if(firstAccountSnapshot||contextChanged)stage(audio.state.value.tracks.filter{track->track.id.startsWith("online:")&&visible(track.id)}.mapNotNull{repo.find(it.uri)},fetchArtwork=false)
+      if (firstAccountSnapshot || contextChanged) {
+        val restoredSongs = matchScopedCatalog(audio.state.value.tracks, activeScopes, repo.songs.value) { it.identity }
+        stage(restoredSongs, fetchArtwork = false)
+      }
       firstAccountSnapshot=false
       publishDownloads()
     }}
