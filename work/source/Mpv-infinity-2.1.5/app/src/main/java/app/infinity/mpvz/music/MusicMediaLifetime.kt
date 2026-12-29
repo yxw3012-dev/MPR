@@ -14,13 +14,21 @@ internal data class MusicMediaLifetime(val received: Long, val expires: Long) {
   // complete transfer publishes bytes and lifetime together without an orphanable metadata file.
   fun file(directory: File, key: String) = File(directory, "$key.$received.$expires.audio")
 
+  // 自动缓存随同长度一次性发布。旧文件缺少长度证据，不再用于自动播放。
+  fun file(directory: File, key: String, length: Long) =
+    File(directory, "$key.$received.$expires.$length.audio")
+
   companion object {
     private const val LIMIT_MS = 24 * 60 * 60_000L
     fun local(now: Long) = MusicMediaLifetime(now, now + LIMIT_MS)
 
     fun read(file: File): MusicMediaLifetime? {
       val parts = file.name.split('.')
-      if (parts.size != 4 || parts.last() != "audio") return null
+      if (parts.size !in 4..5 || parts.last() != "audio") return null
+      if (parts.size == 5) {
+        val expected = parts[3].toLongOrNull() ?: return null
+        if (expected <= 0 || file.length() != expected) return null
+      }
       return MusicMediaLifetime(parts[1].toLongOrNull() ?: return null, parts[2].toLongOrNull() ?: return null)
     }
 

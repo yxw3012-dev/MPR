@@ -10,6 +10,12 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun validMusicDownload(file: File, expected: Long): Boolean {
+  if (!file.isFile) return false
+  val length = file.length()
+  return length > 0 && (expected <= 0 || length == expected)
+}
+
 /** A complete transfer and confirmed playback can arrive in either order. */
 internal class MusicCacheAdmission(
   private val publishIfCurrent: (() -> Unit) -> Boolean = { it(); true },
@@ -77,8 +83,10 @@ class MusicAudioCache(
     index.remove(key(identity))?.delete()
   }
 
-  internal fun available(file: File) = file.isFile && file.length() > 0 &&
-    MusicMediaLifetime.read(file)?.valid(clock()) == true
+  private fun intact(file: File, now: Long) = file.isFile &&
+    file.name.count { it == '.' } == 4 && MusicMediaLifetime.read(file)?.valid(now) == true
+
+  internal fun available(file: File) = intact(file, clock())
 
   internal fun find(
     scope: MusicAudioCacheScope, identity: String, expectedSeconds: Int = 0, onExpired: (() -> Unit)? = null,
@@ -142,7 +150,7 @@ class MusicAudioCache(
         index.remove(file.name.substringBefore('.'), file)
       }
     }
-    val (valid, expired) = audio.partition { MusicMediaLifetime.read(it)?.valid(now) == true }
+    val (valid, expired) = audio.partition { intact(it, now) }
     expired.forEach(::evict)
     for (file in valid) {
       if (total <= maximum) break
@@ -215,7 +223,7 @@ class MusicAudioCache(
                   synchronized(this@MusicAudioCache) {
                     if (active.remove(identity, op) && capacity() >= count && lifetime.valid(clock())) {
                       val hash = key(identity)
-                      val target = lifetime.file(directory, hash)
+                      val target = lifetime.file(directory, hash, count)
                       val existing = index[hash]
                       if ((existing == null || !available(existing)) && stage.renameTo(target)) {
                         if (existing != null && existing != target) existing.delete()

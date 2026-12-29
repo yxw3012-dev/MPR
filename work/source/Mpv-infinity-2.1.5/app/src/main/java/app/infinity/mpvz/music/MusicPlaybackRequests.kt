@@ -141,6 +141,14 @@ internal class MusicPlaybackRequests(private val now: () -> Long = { System.nano
     if(selected !== ticket)return false
     block();return true
   }
+  // 唯一加锁顺序为票据 → 配置。回调只提交内存状态。
+  fun publishCurrent(ticket: Ticket?, state: MusicResolutionState, revision: Long, action: () -> Unit): Boolean {
+    if (ticket == null) return state.ifCurrent(revision, action)
+    var accepted = false
+    ifCurrent(ticket) { accepted = state.ifCurrent(revision, action) }
+    return accepted
+  }
+
   /** Include time spent building the queue. Only confirmed playback earns a recovery budget. */
   @Synchronized fun startupRemaining(ticket: Ticket): Long =
     remaining(ticket, MUSIC_STARTUP_MS - if (ticket.run.played) 0L else ticket.trace.elapsedMs)

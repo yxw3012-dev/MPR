@@ -55,7 +55,8 @@ class OnlineMusicRepository(val context: Context) {
               if (saved.bound != evidence.part && saved.preferred != evidence.part && evidence.part !in saved.denied)
                 MusicFeedback.pending.value = MusicQuestion(ticket.id, evidence)
             } else if (evidence.route.platform != "bili") {
-              for (key in evidence.peers + evidence.key) routeMemory.change(key) { it.stable(evidence.route) }
+              // 只持久化本条目，已验证关联在读取时动态共享，解除关联后不留副本。
+              routeMemory.change(evidence.key) { it.stable(evidence.route) }
             }
           }
         }
@@ -98,8 +99,7 @@ class OnlineMusicRepository(val context: Context) {
       if (ticket.id != question.ticket || source.memory !== question.evidence || ticket.failure != null) return@ifCurrent
       resolutionState.ifCurrent(source.revision) decision@{
         if (MusicFeedback.pending.value !== question) return@decision
-        for (key in question.evidence.peers + question.evidence.key)
-          routeMemory.change(key) { it.feedback(part, correct) }
+        routeMemory.change(question.evidence.key) { it.feedback(part, correct) }
         if (!correct) source.resolved?.let { resolver.reject(it, quarantine = false) }
         source.trace.record(MusicPlaybackStage.MATCH,
           if (correct) MusicPlaybackOutcome.OK else MusicPlaybackOutcome.REJECTED, detail = "user-feedback")
@@ -451,11 +451,7 @@ class OnlineMusicRepository(val context: Context) {
     audioCacheEpoch()?.let { MusicAudioCacheScope(it, audioCacheConfigRevision, options.value.quality, options.value.lockedSource.isNotBlank()) }
   }
   internal fun ifPlaybackContextCurrent(snapshot: MusicResolutionSnapshot, ticket: MusicPlaybackRequests.Ticket?, publish: () -> Unit): Boolean {
-    if (ticket == null) return resolutionState.ifCurrent(snapshot.revision, publish)
-    var accepted = false
-    // The scheduler takes these guards in the same order. Never take resolution then ticket.
-    playbackRequests.ifCurrent(ticket) { accepted = resolutionState.ifCurrent(snapshot.revision, publish) }
-    return accepted
+    return playbackRequests.publishCurrent(ticket, resolutionState, snapshot.revision, publish)
   }
   internal suspend fun <T> usingResolution(snapshot: MusicResolutionSnapshot, block: suspend () -> T): T = resolutionState.using(snapshot, block)
   internal fun ensureResolutionCurrent(snapshot: MusicResolutionSnapshot) = resolutionState.ensureCurrent(snapshot)
@@ -506,9 +502,15 @@ class OnlineMusicRepository(val context: Context) {
     }
   }
 
-  fun resolvedSong(song:OnlineSong):OnlineSong=try{resolutionState.cached(song,resolutionSnapshot())?.song?:song}catch(_:CancellationException){song}
+  private fun cachedPlayback(song: OnlineSong): ResolvedMusic? {
+    val snapshot = resolutionSnapshot()
+    val groups = if (snapshot.options.autoSwitch && snapshot.options.crossPlatform)
+      favoriteGroups else MusicFavoriteGroups.EMPTY
+    return resolutionState.cached(song, snapshot, context = groups.context(song, snapshot.accountRevision))
+  }
+  fun resolvedSong(song:OnlineSong):OnlineSong=try{cachedPlayback(song)?.song?:song}catch(_:CancellationException){song}
   suspend fun lyrics(song:OnlineSong):String? = loadCatalogLrc(song, {
-    resolutionState.cached(song,resolutionSnapshot())
+    cachedPlayback(song)
   }) { candidate ->
     val info = buildJsonObject { put("songmid", candidate.id) }
     (runtime.run("","__lxLyric(${JsonPrimitive(candidate.platform)},$info)",
@@ -679,7 +681,10 @@ class OnlineMusicRepository(val context: Context) {
         else MusicDownloadOwnership.trackId(row.source,legacy)?.let{id->
           MusicDownloadOwnership.matchesCurrentAccount(this,MusicDownloadOwnership.source(id),identity)
         }==true
-      }?.file?.takeIf{it.isFile&&it.length()>0}
+      }?.let { download ->
+        // 用户下载只做只读校验，避免截断文件反复抢占播放。旧记录无长度时沿用原检查。
+        download.file?.takeIf { validMusicDownload(it, download.entity.totalBytes) }
+      }
   }
   fun localAudio(identity:String):File?=localAudio(identity,resolutionSnapshot())
   internal fun localAudio(identity:String,snapshot:MusicResolutionSnapshot):File?{

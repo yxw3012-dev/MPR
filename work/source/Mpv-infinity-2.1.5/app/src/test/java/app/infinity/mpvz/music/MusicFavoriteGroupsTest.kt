@@ -4,6 +4,11 @@ package app.infinity.mpvz.music
 import app.infinity.mpvz.integration.LocalAudioPolicy
 import com.mediaspace.prototype.LocalAudioSnapshot
 import com.mediaspace.prototype.LocalAudioTrack
+import fi.iki.elonen.NanoHTTPD
+import java.io.File
+import java.lang.reflect.Proxy
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -225,6 +230,123 @@ class MusicFavoriteGroupsTest {
     assertTrue(requests.ifCurrent(retry) { retry.run.played=true })
     requests.cancel(retry)
     assertFalse(requests.ifCurrent(retry) { fail("cancelled callback") })
+  }
+
+  @Test fun effectiveEvidenceChangesWithoutChangingTheListItem() {
+    val list = kg.copy(title="Fixture",artist="A",album="",duration=0)
+    val search = wy.copy(title="Fixture",artist="A",album="Studio",duration=254)
+    val state = MusicResolutionState({ 0L }, { 0L })
+    val snapshot = state.snapshot({ MusicOptions() }, { emptyList() }, { 5L })
+      .copy(groups=build(list,search))
+    val frozen = requireNotNull(snapshot.groups).context(list,5)
+    assertEquals(254,frozen.metadata.duration)
+    assertTrue(frozen.peers.isEmpty())
+    val value = ResolvedMusic(search,"https://example.invalid/mock","mock","128k",expiresAtMillis=60000L)
+    val saved = state.remember(list,snapshot,value,context=frozen)
+    assertEquals(saved,state.cached(list,snapshot,context=frozen))
+    for (other in listOf(build(list),build(list,search.copy(duration=256)),
+        build(list,search.copy(id="456")),build(list,search.copy(album="伴奏")))) {
+      assertNull(state.cached(list,snapshot,context=other.context(list,5)))
+    }
+    assertNull(state.cached(search,snapshot,context=frozen))
+    assertEquals(254,frozen.metadata.duration)
+    assertEquals(0,list.duration)
+  }
+
+  @Test fun albumOnlyVersionsCannotShareHistoryOrTiming() {
+    for (label in listOf("重录版","清唱版","慢放版","Live","Cover","伴奏","Sped Up")) {
+      val other = wy.copy(album=label,duration=tx.duration)
+      assertTrue(build(tx,other).context(tx,5).linked.isEmpty())
+      val missing = tx.copy(duration=0)
+      assertEquals(0,build(missing,other).context(missing,5).metadata.duration)
+    }
+  }
+
+  @Test fun legacyFeedbackNeedsConfirmationAndManualBindingSurvives() {
+    val key = MusicPlaybackMemory.key("epoch",kg)
+    val oldKey = key.replaceFirst("song-routes-v2.","song-routes-v1.")
+    val manual = VideoPart("BV123:1")
+    val ambiguous = VideoPart("BV456:1")
+    val old = SongRoutes(bound=manual,preferred=ambiguous,denied=setOf(VideoPart("BV789:1")),
+      recent=listOf(PlayedRoute("kg","mock","v1")))
+    val store = mutableMapOf(oldKey to Json.encodeToString(old))
+    val memory = MusicPlaybackMemory(store::get) { k,v -> store[k]=v }
+    assertEquals(SongRoutes(bound=manual,denied=old.denied),memory.get(key))
+    assertFalse(store.containsKey(key))
+    memory.change(key) { it.feedback(ambiguous,true) }
+    assertEquals(ambiguous,memory.get(key).preferred)
+    assertEquals(Json.encodeToString(old),store[oldKey])
+    assertEquals(SongRoutes(),memory.get(MusicPlaybackMemory.key("other",kg)))
+  }
+
+  @Test fun publicationChecksBothTicketAndConfiguration() {
+    val requests = MusicPlaybackRequests()
+    val state = MusicResolutionState()
+    val first = requests.select(kg.identity)
+    val retry = requests.select(kg.identity,manualRetry=true)
+    var updates = 0
+    assertFalse(requests.publishCurrent(first,state,0L) { updates++ })
+    assertTrue(requests.publishCurrent(retry,state,0L) { updates++ })
+    state.change()
+    assertFalse(requests.publishCurrent(retry,state,0L) { updates++ })
+    requests.cancel(retry)
+    assertFalse(requests.publishCurrent(retry,state,1L) { updates++ })
+    assertEquals(1,updates)
+  }
+
+  @Test fun localProxyRejectsRetiredUrlAndReopenedCacheRejectsTruncation() {
+    val root = java.nio.file.Files.createTempDirectory("mpr-fixture").toFile()
+    try {
+      val bytes = ByteArray(512) { it.toByte() }
+      val downloads = File(root,"user.bin").apply { writeBytes(bytes) }
+      val directory = File(root,"auto")
+      fun cache() = MusicAudioCache(directory,{ 1000L }) { 4096L }
+      val admission = MusicCacheAdmission()
+      val writer = cache()
+      writer.capture(kg.identity,bytes.inputStream(),bytes.size.toLong(),admission).use { it.readBytes() }
+      admission.decide(true)
+      val file = requireNotNull(cache().find(kg.identity))
+      assertNull(cache().find(wy.identity))
+      val backend = object : MusicProxyBackend {
+        override val requests = MusicPlaybackRequests()
+        override fun song(identity: String) = listOf(kg,wy).firstOrNull { it.identity == identity }
+        override suspend fun prepare(request: MusicProxyRequest): MusicProxyMedia {
+          val local = requireNotNull(cache().find(request.song.identity))
+          return MusicProxyMedia(MusicPlayingSource(request.trace,local=local))
+        }
+        override fun selected(request: MusicProxyRequest, source: MusicPlayingSource) = Unit
+        override fun failed(error: Throwable) { throw error }
+      }
+      val proxy = MusicMediaProxy(backend)
+      fun get(ticket: MusicPlaybackRequests.Ticket): Int {
+        val url = proxy.url(ticket.identity,ticket)
+        val session = Proxy.newProxyInstance(javaClass.classLoader,
+          arrayOf(NanoHTTPD.IHTTPSession::class.java)) { _,method,_ ->
+          when (method.name) {
+            "getMethod" -> NanoHTTPD.Method.GET
+            "getUri" -> "/" + url.substringAfter("://").substringAfter("/")
+            "getHeaders","getParameters" -> emptyMap<String,String>()
+            else -> error(method.name)
+          }
+        } as NanoHTTPD.IHTTPSession
+        return proxy.serve(session).use { response ->
+          if (response.status.requestStatus == 200) assertArrayEquals(bytes,response.data.readBytes())
+          response.status.requestStatus
+        }
+      }
+      val list = backend.requests.select(kg.identity)
+      assertEquals(200,get(list))
+      val search = backend.requests.select(wy.identity)
+      assertEquals(410,get(list))
+      backend.requests.cancel(search)
+      file.writeBytes(bytes.copyOf(256))
+      assertNull(cache().find(kg.identity))
+      assertFalse(file.exists())
+      assertTrue(validMusicDownload(downloads,512L))
+      downloads.writeBytes(bytes.copyOf(256))
+      assertFalse(validMusicDownload(downloads,512L))
+      assertTrue(downloads.exists())
+    } finally { root.deleteRecursively() }
   }
 
   @Test fun partialEvidenceOnlyQualifiesForInteraction() {

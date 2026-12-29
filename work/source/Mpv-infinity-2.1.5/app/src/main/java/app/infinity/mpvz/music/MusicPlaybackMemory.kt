@@ -68,12 +68,22 @@ internal class MusicPlaybackMemory(
 ) {
   companion object {
     // Use the repository's existing song identity and opaque account scope. Never merge by title.
-    fun key(epoch: String, song: OnlineSong) = "song-routes-v1." +
+    fun key(epoch: String, song: OnlineSong) = "song-routes-v2." +
       MusicTrackScope.owner(listOf(epoch, song.kind, song.platform, song.id).joinToString("\u0000"))
   }
 
   @Synchronized fun get(key: String): SongRoutes = runCatching {
-    read(key)?.let { Json.decodeFromString<SongRoutes>(it) }
+    val saved = read(key)
+    if (saved != null) Json.decodeFromString<SongRoutes>(saved)
+    else if (key.startsWith("song-routes-v2.")) {
+      // v1 的 preferred/recent 可能来自其他条目，保留原数据供重新确认。
+      // bound 只能由本条目手动绑定。沿用拒绝记录，避免重新启用已否定的片段。
+      read(key.replaceFirst("song-routes-v2.", "song-routes-v1."))?.let {
+        val old = Json.decodeFromString<SongRoutes>(it)
+        SongRoutes(bound = old.bound?.takeIf { part -> part.valid() && part !in old.denied },
+          denied = old.denied)
+      }
+    } else null
   }.getOrNull() ?: SongRoutes()
 
   @Synchronized fun change(key: String, update: (SongRoutes) -> SongRoutes) {

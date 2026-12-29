@@ -4,6 +4,21 @@ package app.infinity.mpvz.music
 import java.text.Normalizer
 import java.util.Locale
 
+internal data class RecordingEvidence(
+  val key: String, val title: String, val artist: String, val album: String, val duration: Int,
+)
+
+internal class MusicRecordingContext(
+  val metadata: OnlineSong, val family: List<OnlineSong>, val linked: Map<String, OnlineSong>,
+  val peers: List<OnlineSong>,
+) {
+  // 只保留匹配字段，禁止把原始响应或播放凭据放进缓存键。
+  private fun evidence(song: OnlineSong) =
+    RecordingEvidence(song.key, song.title, song.artist, song.album, song.duration)
+  val evidence = if (family.isEmpty() && linked.isEmpty()) emptyList()
+    else (listOf(metadata) + family + linked.values).map(::evidence)
+}
+
 /** A projection of current-account favorites. The database and provider IDs remain authoritative. */
 internal class MusicFavoriteGroups private constructor(
   private val revision: Long,
@@ -23,6 +38,16 @@ internal class MusicFavoriteGroups private constructor(
     return family(song, accountRevision).filter { it.key != song.key && it.duration > 0 }
   }
 
+  // 一次解析冻结同一份收藏投影。时长提示不授予跨平台身份或来源使用权。
+  fun context(song: OnlineSong, account: Long): MusicRecordingContext {
+    val family = family(song, account)
+    val linked = linked(song, account)
+    val metadata = song.copy(
+      duration = song.duration.takeIf { it > 0 } ?: family.firstOrNull { it.duration > 0 }?.duration ?: 0,
+      album = song.album.ifBlank { family.firstOrNull { it.album.isNotBlank() }?.album.orEmpty() })
+    return MusicRecordingContext(metadata, family, linked, routePeers(song, account))
+  }
+
   fun linked(song: OnlineSong, accountRevision: Long): Map<String, OnlineSong> {
     if (revision != accountRevision) return emptyMap()
     val group = members[song.key] ?: return emptyMap()
@@ -37,7 +62,7 @@ internal class MusicFavoriteGroups private constructor(
     private val invisible = Regex("""[\u200B\u200E\u200F\u2060\uFEFF]""")
     private val parenthesis = Regex("""\s*([()])\s*""")
     private val separator = Regex("""\s*[,、/;&]\s*""")
-    private val editions = Regex("""\b(live|remix|demo|instrumental|acoustic|cover|karaoke|remaster(?:ed)?|dj|radio edit)\b|现场|演唱会|伴奏|翻唱|纯音乐|重制|混音|不插电|钢琴版|加速|降速|粤语|国语""")
+    private val editions = Regex("""\b(live|remix|demo|instrumental|acoustic|cover|karaoke|remaster(?:ed)?|dj|radio edit|slowed|sped up|nightcore|a cappella|mashup)\b|现场|演唱会|伴奏|翻唱|纯音乐|重制|混音|不插电|钢琴版|重录|重錄|重製|清唱|慢放|减速|慢速|变速|变调|翻弹|串烧|无人声|加速|降速|粤语|国语""")
     private val bilingual = Regex("""([^()]+)\(([^()]+)\)""")
     private val version = Regex("""中文版|韩文版|日文版|英文版|汉语版|中文|韩语|日语|英语|韩文|日文|英文|普通话|韩国语|国语|主题曲|插曲|片尾曲|片头曲|原声带|翻唱|版\)|\b(english|chinese|japanese|korean|eng|chn|jpn|kor|ver|version|feat|ft|ost|explicit|edit|mix|sped up|slowed)\b""")
     private val languageEdition = Regex("""(?:中文|韩文|日文|英文|汉语|韩语|日语|英语|普通话)版|\b(?:english|chinese|japanese|korean|eng|chn|jpn|kor)\s*ver(?:sion)?\b""")

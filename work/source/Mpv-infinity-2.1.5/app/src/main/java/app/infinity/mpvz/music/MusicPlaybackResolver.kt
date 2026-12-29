@@ -79,15 +79,17 @@ internal class MusicPlaybackResolver(
       current()
       trace?.record(MusicPlaybackStage.RESOLVE_QUEUE, MusicPlaybackOutcome.OK, System.nanoTime() - start)
       val probe = ticket?.run?.probe
-      val linked = if (playback && ticket != null && probe == null && snapshot.options.autoSwitch &&
+      val groups = if (playback && ticket != null && probe == null && snapshot.options.autoSwitch &&
           snapshot.options.crossPlatform && ticket.run.audition == null)
-        repo.favoriteGroups.linked(song, snapshot.accountRevision) else emptyMap()
-      val family = if (playback && ticket != null && probe == null && snapshot.options.crossPlatform &&
-          snapshot.options.autoSwitch && ticket.run.audition == null)
-        repo.favoriteGroups.family(song, snapshot.accountRevision) else emptyList()
-      val metadata = song.copy(
-        duration = song.duration.takeIf { it > 0 } ?: family.firstOrNull { it.duration > 0 }?.duration ?: 0,
-        album = song.album.ifBlank { family.firstOrNull { it.album.isNotBlank() }?.album.orEmpty() })
+        snapshot.groups ?: repo.favoriteGroups else MusicFavoriteGroups.EMPTY
+      val recording = groups.context(song, snapshot.accountRevision)
+      val linked = recording.linked
+      val family = recording.family
+      val metadata = recording.metadata
+      fun publish(action: () -> Unit) {
+        if (!repo.ifPlaybackContextCurrent(snapshot, ticket, action))
+          throw kotlinx.coroutines.CancellationException("superseded-generation")
+      }
       val videoTarget = family.firstOrNull { MusicFavoriteGroups.titles(it.title).size > 1 }
         ?.let { metadata.copy(title = it.title) } ?: metadata
       if (family.isNotEmpty()) trace?.record(MusicPlaybackStage.MATCH, MusicPlaybackOutcome.OK,
@@ -117,7 +119,7 @@ internal class MusicPlaybackResolver(
         family.isEmpty() -> saved
         else -> {
           val epoch = snapshot.audioCacheScope?.accountEpoch
-          val others = if (epoch == null) emptyList() else repo.favoriteGroups.routePeers(song, snapshot.accountRevision).map {
+          val others = if (epoch == null) emptyList() else recording.peers.map {
             repo.routeMemory.get(MusicPlaybackMemory.key(epoch, it))
           }
           saved.withPeers(others)
@@ -125,7 +127,7 @@ internal class MusicPlaybackResolver(
       }
       if (ticket != null && routes.isEmpty()) ticket.unavailableReason =
         plan.blockedReason(planning.options) ?: if (probe != null) "指定音源没有可用的播放路径" else null
-      val cached = if (force || probe != null) null else state.cached(song, snapshot, playback, trace)
+      val cached = if (force || probe != null) null else state.cached(song, snapshot, playback, trace, recording)
       if (cached != null && cached.source !in exclude && !badLinks.blocked(cached.url) &&
         ticket?.run?.rejected?.blocked(cached.url) != true
       ) {
@@ -160,8 +162,7 @@ internal class MusicPlaybackResolver(
         recovery = (ticket?.run?.retry ?: 0) > 0,
         quarantined = { badLinks.blocked(it.url) || ticket?.run?.rejected?.blocked(it.url) == true },
         publish = { action ->
-          if (ticket == null) state.ifCurrent(snapshot.revision, action)
-          else repo.playbackRequests.ifCurrent(ticket) { state.ifCurrent(snapshot.revision, action) }
+          repo.ifPlaybackContextCurrent(snapshot, ticket, action)
         },
         resolve = { route, child, offer ->
           current()
@@ -171,7 +172,7 @@ internal class MusicPlaybackResolver(
             currentCoroutineContext().ensureActive()
             current()
             granted = true
-            if (trackHistory) songHistory.granted(historySong,route,snapshot.revision)
+            if (trackHistory) publish { songHistory.granted(historySong,route,snapshot.revision) }
             offer.offer(state.stamp(snapshot, candidate))
           }
           try {
@@ -220,17 +221,18 @@ internal class MusicPlaybackResolver(
           } catch (e: MusicResolutionException) {
             if (trackHistory && !granted) {
               currentCoroutineContext().ensureActive()
-              current()
-              songHistory.failed(historySong,route,snapshot.revision,e)
+              publish { songHistory.failed(historySong,route,snapshot.revision,e) }
             }
             throw e
           }
         },
         open = open, discard = discard,
         failed = { value, error ->
-          current()
-          reject(value, musicFailure(error) !in setOf(MusicFailureKind.TIMEOUT, MusicFailureKind.NETWORK))
-          ticket?.run?.rejected?.failed(value.url)
+          val quarantine = musicFailure(error) !in setOf(MusicFailureKind.TIMEOUT, MusicFailureKind.NETWORK)
+          publish {
+            reject(value, quarantine)
+            ticket?.run?.rejected?.failed(value.url)
+          }
         },
       )
       try {
@@ -238,18 +240,14 @@ internal class MusicPlaybackResolver(
         current()
         // A hit must not renew a signed URL's absolute or monotonic lifetime.
         val media = selection.media as? MusicMedia
-        fun publishLinkState() {
+        publish {
           if (media != null && !media.allowsCaching) {
             state.invalidate(selection.resolved)
           } else if (remember && probe == null && selection.route.provider != MusicProvider.CACHE &&
             selection.route.provider != MusicProvider.BILIBILI && selection.route.platform !in linked) {
-            state.remember(song, snapshot, selection.resolved, playback)
+            state.remember(song, snapshot, selection.resolved, playback, recording)
           }
         }
-        // 切歌可能发生在上一次 current() 之后。只在当前票据锁内提交内存状态。
-        if (ticket == null) publishLinkState()
-        else if (!repo.playbackRequests.ifCurrent(ticket) { publishLinkState() })
-          throw kotlinx.coroutines.CancellationException("superseded-generation")
         selection
       } catch (e: Throwable) {
         discard(selection.media)

@@ -7,10 +7,12 @@ import kotlinx.coroutines.*
 internal data class MusicResolutionSnapshot(
   val revision: Long, val options: MusicOptions, val sources: List<MusicSource>, val accountRevision: Long,
   val audioCacheScope: MusicAudioCacheScope? = null,
+  val groups: MusicFavoriteGroups? = null,
 )
 
 internal data class MusicLinkKey(val song: String, val revision: Long, val accountRevision: Long, val quality: String, val playback: Boolean,
-  val title: String = "", val artist: String = "", val album: String = "", val duration: Int = 0)
+  val title: String = "", val artist: String = "", val album: String = "", val duration: Int = 0,
+  val evidence: List<RecordingEvidence> = emptyList())
 
 /** Process-local only: no signed URL, cookie or credential is written to disk. */
 internal class MusicResolutionState(
@@ -43,14 +45,15 @@ internal class MusicResolutionState(
     synchronized(this@MusicResolutionState) { ensureCurrent(snapshot); jobs += job }
     try { block() } finally { synchronized(this@MusicResolutionState) { jobs -= job } }
   }
-  private fun key(song: OnlineSong, snapshot: MusicResolutionSnapshot, playback: Boolean) =
+  private fun key(song: OnlineSong, snapshot: MusicResolutionSnapshot, playback: Boolean, context: MusicRecordingContext?) =
     // 临时链接依赖解析时的版本与时长证据。补全元数据后重新验证，保留原平台身份。
     MusicLinkKey(song.key, snapshot.revision, snapshot.accountRevision, snapshot.options.quality, playback,
-      song.title, song.artist, song.album, song.duration)
+      song.title, song.artist, song.album, song.duration, context?.evidence.orEmpty())
 
-  @Synchronized fun cached(song: OnlineSong, snapshot: MusicResolutionSnapshot, playback: Boolean = true, trace: MusicPlaybackTrace? = null): ResolvedMusic? {
+  @Synchronized fun cached(song: OnlineSong, snapshot: MusicResolutionSnapshot, playback: Boolean = true, trace: MusicPlaybackTrace? = null,
+    context: MusicRecordingContext? = null): ResolvedMusic? {
     ensureCurrent(snapshot)
-    val key = key(song, snapshot, playback)
+    val key = key(song, snapshot, playback, context)
     val entry = links[key] ?: return null
     // Short conservative TTL; an explicitly supplied expiry can only shorten it.
     if (now() - entry.created >= 300_000 || entry.value.expiresAtMillis?.let { it <= wallTime() + 15_000 } == true) {
@@ -68,9 +71,10 @@ internal class MusicResolutionState(
       sourceDigest = snapshot.sources.firstOrNull { it.id == value.source }?.digest.orEmpty())
   }
 
-  @Synchronized fun remember(song: OnlineSong, snapshot: MusicResolutionSnapshot, value: ResolvedMusic, playback: Boolean = true): ResolvedMusic {
+  @Synchronized fun remember(song: OnlineSong, snapshot: MusicResolutionSnapshot, value: ResolvedMusic, playback: Boolean = true,
+    context: MusicRecordingContext? = null): ResolvedMusic {
     val stamped = stamp(snapshot, value)
-    val key = key(song, snapshot, playback)
+    val key = key(song, snapshot, playback, context)
     links.remove(key)
     // A validated stream can outlive the right to reopen its signed URL.
     if (stamped.noStore || stamped.expiresAtMillis == null || stamped.expiresAtMillis <= wallTime() + 15_000) return stamped

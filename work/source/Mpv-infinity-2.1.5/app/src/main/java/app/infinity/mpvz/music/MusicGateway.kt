@@ -85,7 +85,7 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
       }
       request.trace.record(MusicPlaybackStage.CACHE, MusicPlaybackOutcome.EMPTY, detail = "audio")
     }
-    val snapshot = repo.readySnapshot()
+    val snapshot = repo.readySnapshot().copy(groups = repo.favoriteGroups)
     val timeout = snapshot.options.timeoutSeconds * 1000L
     val startup = if (ticket != null) MUSIC_STARTUP_MS else (timeout * snapshot.options.attempts + 10_000L).coerceAtMost(90_000L)
     val mediaTimeout = if (ticket == null) timeout else timeout.coerceIn(1_000L, 4_000L)
@@ -122,7 +122,7 @@ private class RepositoryProxyBackend(private val repo: OnlineMusicRepository) : 
                       VideoPart(value.song.id, value.clipStartSeconds, value.clipEndSeconds).takeIf { it.valid() }
                     else null, request.song.title, value.song.title,
                     peers = if (snapshot.options.crossPlatform && snapshot.options.autoSwitch && ticket.run.probe == null &&
-                      ticket.run.audition == null) repo.favoriteGroups.routePeers(request.song, snapshot.accountRevision)
+                      ticket.run.audition == null) (snapshot.groups ?: MusicFavoriteGroups.EMPTY).routePeers(request.song, snapshot.accountRevision)
                         .map { MusicPlaybackMemory.key(scopeKey.accountEpoch, it) } else emptyList())
                 },
               cacheKey = cache, admission = if (cache != null && ticket != null) repo.cacheAdmission(snapshot, ticket) else null,
