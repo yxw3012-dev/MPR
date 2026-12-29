@@ -1,0 +1,309 @@
+name: MPR Recording · verified source unsigned ARM64
+
+on:
+  push:
+    branches: [build/mpr-recording-cache-arm64-8df0815]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    if: ${{ github.repository == 'yxw3012-dev/MPR' && github.event.repository.private == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      ANDROID_PROJECT: work/source/Mpv-infinity-2.1.5
+      P165_NATIVE_REFERENCE: 46abbee5362e45000d8109e4d02a2059efbd4576
+      VERIFIED_SOURCE: 8df081530b9d11ef7ae4382c9f8f3299a38ad2bf
+      P166_BASE: 0890dbb39d0aac78bd562ef878b54dd5aaf971fd
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.6.0'
+          cache-disabled: true
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0'
+
+      - name: Verify exact checkout, preserved lyrics, and prebuilt compatibility
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$VERIFIED_SOURCE"
+          test "$(git diff --name-only "$VERIFIED_SOURCE" HEAD)" = ".github/workflows/mpr-pr25-arm64.yml"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA $VERIFIED_SOURCE"
+          git merge-base --is-ancestor c7d0abca1f14b17e221bec824eea8af72055549b "$VERIFIED_SOURCE"
+          echo "Testing recording fix $VERIFIED_SOURCE"
+          PR24=b0ea6a286e2e39a85ffd264ec653ba92cdefbd6c
+          test "$(git rev-parse "$PR24^1")" = "414d3ca9c9b8b33076a7da628d679eed6f75b607"
+          test "$(git rev-parse "$PR24^2")" = "adb78d03cd6882967ef5f69e9c84e7897e041870"
+          git diff --quiet "$PR24^2" "$PR24" -- work/source work/development
+          git merge-base --is-ancestor 2a019f41b5ab262b299ca3eb3337bfcfebd76a70 "$VERIFIED_SOURCE"
+          git merge-base --is-ancestor b8ed00b5e4b58e902aecb89b396b24793b2ea457 "$VERIFIED_SOURCE"
+          grep -Fq 'MusicPageHeading("ONLINE","YOUR MUSIC, CONNECTED.")' work/development/MediaSpace-Prototype/app/src/main/java/com/mediaspace/prototype/OnlinePages.kt
+          git merge-base --is-ancestor 1e4fdcdac0c822f727bf22bfc9fa2d78d5daccad "$VERIFIED_SOURCE"
+          git merge-base --is-ancestor da52ea4bb541a672a07dcec157a872750bf8c972 "$VERIFIED_SOURCE"
+          git merge-base --is-ancestor "$P165_NATIVE_REFERENCE" HEAD
+          git merge-base --is-ancestor "$P166_BASE" HEAD
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, subprocess
+
+          root = os.environ["ANDROID_PROJECT"]
+          base = os.environ["P165_NATIVE_REFERENCE"]
+          app_gradle = root + "/app/build.gradle.kts"
+
+          # P165 verified the P163 prebuilts. Refuse to reuse them after an unreviewed
+          # native, JNI, runtime asset, packaging, or dependency change.
+          subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], check=True)
+          changed = subprocess.check_output([
+              "git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD",
+              "--", ".gitmodules", root
+          ]).split(b"\0")
+          blocked = []
+          for raw in filter(None, changed):
+              file = os.fsdecode(raw)
+              if file == app_gradle:
+                  continue  # Separately require the two exact version-only substitutions.
+              rel = file.removeprefix(root + "/")
+              if rel in ("app/src/test/playback/lab.gradle", "app/src/test/playback/instrumentation.gradle"):
+                  continue  # Standalone test harnesses; not evaluated by the Android build.
+              parts = pathlib.PurePosixPath(rel).parts
+              if (
+                  file == ".gitmodules"
+                  or rel.startswith(("gradle/", "app/libs/", "subtitle-libass/"))
+                  or rel.startswith(("app/src/main/assets/ffmpeg/", "app/src/main/assets/ytdl/"))
+                  or any(x in parts for x in ("cpp", "jni", "jniLibs", "cmake", "ndk", "native"))
+                  or pathlib.PurePosixPath(file).name in (
+                      "AndroidManifest.xml", "CMakeLists.txt", "Android.mk", "Application.mk",
+                      "Cargo.toml", "Cargo.lock", "gradle.properties", "gradlew", "gradlew.bat",
+                      "gradle.lockfile", "libs.versions.toml", ".gitmodules"
+                  )
+                  or file.endswith((
+                      ".so", ".aar", ".jar", ".a", ".c", ".cc", ".cpp", ".cxx",
+                      ".h", ".hpp", ".rs", ".cmake", ".gradle", ".gradle.kts"
+                  ))
+              ):
+                  blocked.append(file)
+          if blocked:
+              raise SystemExit("Native/prebuilt input changed; rebuild or review separately: " + ", ".join(blocked))
+          reference = subprocess.check_output(["git", "show", base + ":" + app_gradle])
+          for old, new in [
+              (b'"mediaSpace") 26000193 else', b'"mediaSpace") 26000195 else'),
+              (b'output.versionName.set("1.65-audio-lyrics-original-search")',
+               b'output.versionName.set("1.67-original-diagnostics")')
+          ]:
+              if reference.count(old) != 1:
+                  raise SystemExit("Unexpected reference version stanza")
+              reference = reference.replace(old, new, 1)
+          if pathlib.Path(app_gradle).read_bytes() != reference:
+              raise SystemExit("App build logic differs beyond the P167 version-only change; review native inputs")
+
+          sdk = pathlib.Path(root, "app/src/main/assets/music/sdk.js").read_bytes()
+          modules = list(re.finditer(rb'^"([^"\r\n]+)":function\(module,exports\)\{', sdk, re.MULTILINE))
+          expected = {
+              b"utils/musicSdk/wy/lyric": (736, "e636d827afc1140a0d0123b55eb8610402b5d23b371a2f6d4119c2d3c9049a3a"),
+              b"utils/musicSdk/tx/lyric": (1338, "b71a02cf14ded0b4b1f02d4007dd49fba6102031e4ffb9126f9230514d877da6"),
+          }
+          for module, pair in expected.items():
+              indices = [i for i, m in enumerate(modules) if m.group(1) == module]
+              if len(indices) != 1 or indices[0] + 1 >= len(modules):
+                  raise SystemExit("Missing or duplicate recovered lyric module: " + module.decode())
+              i = indices[0]
+              block = sdk[modules[i].start():modules[i+1].start()]
+              if (len(block), hashlib.sha256(block).hexdigest()) != pair:
+                  raise SystemExit("Recovered P163 lyric module changed: " + module.decode())
+          print("Original WY/QQ lyric blocks match the verified P163 APK. This does not establish the full P163 source tree.")
+          # Runner-only version overlay, derived from the byte-verified Gradle file.
+          bumped = reference
+          for old, new in [
+              (b'"mediaSpace") 26000195 else', b'"mediaSpace") 26000201 else'),
+              (b'output.versionName.set("1.67-original-diagnostics")', b'output.versionName.set("1.72-recording-cache-fix")')
+          ]:
+              if bumped.count(old) != 1:
+                  raise SystemExit("Unexpected Recording version")
+              bumped = bumped.replace(old, new, 1)
+          pathlib.Path(app_gradle).write_bytes(bumped)
+          assert pathlib.Path(app_gradle).read_bytes() == bumped
+          PY
+          git diff --exit-code -- . ":(exclude)$ANDROID_PROJECT/app/build.gradle.kts"
+          git diff --unified=0 -- "$ANDROID_PROJECT/app/build.gradle.kts"
+          git log -1 --format='Build commit %H; source tree %T'
+
+      - name: Fetch and verify pinned native inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          app="$ANDROID_PROJECT/app"
+          mkdir -p "$RUNNER_TEMP/mpr-prior" "$RUNNER_TEMP/mpr-delivery" "$app/libs"
+          gh release download v1.63.0-p163-apk --repo "$GITHUB_REPOSITORY" \
+            --pattern MPR-P163-audio-lyrics-arm64.apk --dir "$RUNNER_TEMP/mpr-prior"
+          prior="$RUNNER_TEMP/mpr-prior/MPR-P163-audio-lyrics-arm64.apk"
+          echo "17f2adba24a438b61cc326b0f6888563835cd8cba26299a2aa2aa1e10ef9e341  $prior" | sha256sum --check
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --print-certs "$prior" > "$RUNNER_TEMP/mpr-prior/cert.txt"
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: a3ed331934b572bb24da42d720f66187c33ddee8ed78f938e804d7f3e023a4a1' "$RUNNER_TEMP/mpr-prior/cert.txt"
+          upstream=https://raw.githubusercontent.com/ZHINFINITY/Mpv-infinity/v2.1.5/app/libs
+          curl --fail --location --retry 3 "$upstream/mpvlib.aar" --output "$app/libs/mpvlib.aar"
+          curl --fail --location --retry 3 "$upstream/quickjs-kt-android-1.0.5-nuvio.aar" --output "$app/libs/quickjs-kt-android-1.0.5-nuvio.aar"
+          (cd "$app"; sha256sum --check <<'CHECKSUMS'
+          ec92e628586ebdc854bee571600ee43e8b41a89801dd539a6064bd4e74fbaa85  libs/mpvlib.aar
+          7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab  libs/quickjs-kt-android-1.0.5-nuvio.aar
+          CHECKSUMS
+          )
+
+          # The released APK supplies only the six verified native outputs and
+          # non-source runtime support assets, never DEX files or assets/music.
+          python3 - "$prior" "$RUNNER_TEMP/mpr-native" "$app/src/main/assets" "$RUNNER_TEMP/mpr-prior/restored-runtime.json" <<'PY'
+          import json, pathlib, sys, zipfile
+
+          apk, native, assets, report = map(pathlib.Path, sys.argv[1:])
+          assets = assets.resolve()
+          restored = []
+          with zipfile.ZipFile(apk) as src:
+              for folder, name in [
+                  ("app", "libytdl.so"), ("app", "libqjs.so"),
+                  ("app", "libffmpeg_exec.so"), ("app", "libffprobe_exec.so"),
+                  ("app", "libpython.so"), ("subtitle", "libmedia3_subtitle_libass.so")
+              ]:
+                  dest = native / folder / "arm64-v8a" / name
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  with dest.open("xb") as out:
+                      out.write(src.read("lib/arm64-v8a/" + name))
+              for item in src.infolist():
+                  if item.is_dir() or not item.filename.startswith(("assets/ffmpeg/", "assets/ytdl/")):
+                      continue
+                  relative = pathlib.PurePosixPath(item.filename).relative_to("assets")
+                  if ".." in relative.parts:
+                      raise SystemExit("Invalid prior runtime path")
+                  dest = assets.joinpath(*relative.parts)
+                  if not dest.resolve().is_relative_to(assets):
+                      raise SystemExit("Prior runtime path escapes assets")
+                  if not dest.exists():
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      with dest.open("xb") as out:
+                          out.write(src.read(item))
+                      restored.append(item.filename)
+          report.write_text(json.dumps(restored), encoding="utf-8")
+          PY
+
+      - name: Assemble and validate the unsigned Recording ARM64
+        run: |
+          set -euo pipefail
+          args=("-PprebuiltNativeDir=$RUNNER_TEMP/mpr-native" -PndxParallelInstall=true -PtargetAbi=arm64-v8a -PprototypeUnsigned=true -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false -Pkotlin.compiler.execution.strategy=in-process --max-workers=2)
+          gradle -p "$ANDROID_PROJECT" :app:testStandardMediaSpaceUnitTest --tests app.infinity.mpvz.music.MusicFavoriteGroupsTest "${args[@]}"
+          grep -h '<testsuite ' "$ANDROID_PROJECT"/app/build/test-results/testStandardMediaSpaceUnitTest/TEST-*MusicFavoriteGroupsTest.xml
+          gradle -p "$ANDROID_PROJECT" :app:assembleStandardMediaSpace "${args[@]}"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          mapfile -d '' -t apks < <(find "$ANDROID_PROJECT/app/build/outputs/apk/standard/mediaSpace" -type f -name '*.apk' -print0)
+          test "${#apks[@]}" -eq 1
+          apk="$RUNNER_TEMP/mpr-delivery/MPR-recording-8df0815-arm64-unsigned.apk"
+          cp "${apks[0]}" "$apk"
+          if "$bt/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo 'Expected unsigned APK; refusing a signed export.' >&2
+            exit 1
+          fi
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/aapt2" dump badging "$apk" > "$RUNNER_TEMP/mpr-delivery/badging.txt"
+          grep -Fq "package: name='app.infinity.mpvz.figmapreview' versionCode='26000201' versionName='1.72-recording-cache-fix'" "$RUNNER_TEMP/mpr-delivery/badging.txt"
+          grep -Fxq "native-code: 'arm64-v8a'" "$RUNNER_TEMP/mpr-delivery/badging.txt"
+
+          python3 - "$RUNNER_TEMP/mpr-prior/MPR-P163-audio-lyrics-arm64.apk" "$apk" "$RUNNER_TEMP/mpr-prior/restored-runtime.json" <<'PY'
+          import io, json, pathlib, struct, sys, zipfile
+
+          old_apk, new_apk, restored = map(pathlib.Path, sys.argv[1:])
+          with new_apk.open("rb") as raw:
+              size = raw.seek(0, io.SEEK_END)
+              raw.seek(max(0, size - 65557))
+              tail = raw.read()
+              eocd = tail.rfind(b"PK\x05\x06")
+              if eocd < 0 or eocd + 22 > len(tail):
+                  raise SystemExit("APK ZIP central directory not found")
+              directory = struct.unpack_from("<I", tail, eocd + 16)[0]
+              if directory < 16 or directory > size:
+                  raise SystemExit("APK ZIP has an invalid central directory")
+              raw.seek(directory - 16)
+              if raw.read(16) == b"APK Sig Block 42":
+                  raise SystemExit("Unexpected signing block in unsigned APK")
+
+          with zipfile.ZipFile(old_apk) as old, zipfile.ZipFile(new_apk) as new:
+              names = new.namelist()
+              markers = {b'Lapp/infinity/mpvz/music/MusicFavoriteGroups;', b'Lapp/infinity/mpvz/music/WebLoginResetKt;'}
+              markers.update({b'Lapp/infinity/mpvz/domain/download/DownloadDrainRequests;', b'Lapp/infinity/mpvz/integration/MusicSnapshotRestore;', b'Lapp/infinity/mpvz/presentation/crash/CrashDiagnostics;'})
+              dex_files = [name for name in names if name.startswith('classes') and name.endswith('.dex') and '/' not in name]
+              for dex in dex_files:
+                  data = new.read(dex)
+                  markers = {marker for marker in markers if marker not in data}
+              if markers:
+                  raise SystemExit('Missing PR18/PR24 DEX class markers: ' + str(markers))
+              if len(names) != len(set(names)):
+                  raise SystemExit("APK contains duplicate ZIP entry names")
+              for path in names:
+                  if (
+                      path.upper().startswith("META-INF/") and path.upper().endswith((".RSA", ".DSA", ".EC", ".SF"))
+                      or path.lower().endswith((".keystore", ".jks", ".p12", ".pfx", ".pk8"))
+                      or pathlib.PurePosixPath(path).name in ("local.properties", ".env")
+                  ):
+                      raise SystemExit("Unexpected signature or key container in unsigned APK")
+              prior_libs = {n for n in old.namelist() if n.startswith("lib/arm64-v8a/") and not n.endswith("/")}
+              missing = prior_libs - set(names)
+              if missing:
+                  raise SystemExit("P163 native libraries missing from result: " + ", ".join(sorted(missing)))
+              libs = sorted(n for n in names if n.startswith('lib/') and n.endswith('.so'))
+              unaligned = []
+              for entry in libs:
+                  data = new.read(entry)
+                  if not entry.startswith('lib/arm64-v8a/') or data[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', data, 18)[0] != 183:
+                      raise SystemExit('Unexpected ABI: ' + entry)
+                  offset = struct.unpack_from('<Q', data, 32)[0]
+                  stride, count = struct.unpack_from('<HH', data, 54)
+                  loads = [struct.unpack_from('<IIQQQQQQ', data, offset + i * stride) for i in range(count)]
+                  loads = [p for p in loads if p[0] == 1]
+                  if not loads or any(p[7] < 16384 or (p[2]-p[3]) % 16384 for p in loads):
+                      unaligned.append(entry)
+              print('Recording native verification: total', len(libs), 'prior', len(prior_libs), 'ELF 16KiB exceptions', unaligned)
+              for name in (
+                  "libytdl.so", "libqjs.so", "libffmpeg_exec.so", "libffprobe_exec.so",
+                  "libpython.so", "libmedia3_subtitle_libass.so"
+              ):
+                  entry = "lib/arm64-v8a/" + name
+                  if old.read(entry) != new.read(entry):
+                      raise SystemExit("Reused native component changed: " + entry)
+              prior_assets = {n for n in old.namelist() if n.startswith(("assets/ffmpeg/", "assets/ytdl/")) and not n.endswith("/")}
+              if not prior_assets.issubset(names):
+                  raise SystemExit("Missing required P163 runtime assets")
+              for entry in json.loads(restored.read_text(encoding="utf-8")):
+                  if old.read(entry) != new.read(entry):
+                      raise SystemExit("Restored runtime asset changed: " + entry)
+              if new.testzip() is not None:
+                  raise SystemExit("APK ZIP CRC verification failed")
+          PY
+          sha256sum "$apk"
+          echo "Recording unsigned bytes=$(stat -c %s "$apk") sha256=$(sha256sum "$apk" | cut -d ' ' -f 1)"
+          {
+            echo "Verified unsigned ARM64 for current sources: $VERIFIED_SOURCE"
+            git log -1 --format='Build commit %H; source tree %T'
+            sha256sum "$apk" | cut -d ' ' -f 1
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Store unsigned APK in private draft release for owner delivery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "${{ github.event.repository.private }}" = "true"
+          apk="$RUNNER_TEMP/mpr-delivery/MPR-recording-8df0815-arm64-unsigned.apk"
+          sha256sum "$apk" > "$RUNNER_TEMP/mpr-delivery/SHA256SUMS.txt"
+          tag="mpr-private-build-8df0815-26000201"
+          gh release create "$tag" "$apk" "$RUNNER_TEMP/mpr-delivery/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY" --draft --target "$VERIFIED_SOURCE" --title "Private build 8df0815 (unsigned; do not publish)" --notes "Owner-only draft for APK handoff. Unsigned ARM64, source 8df0815, versionCode 26000201. Original signing is performed separately. Do not publish."
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets,url --jq '{isDraft,assets:[.assets[]|{name,size,digest}],url}'
