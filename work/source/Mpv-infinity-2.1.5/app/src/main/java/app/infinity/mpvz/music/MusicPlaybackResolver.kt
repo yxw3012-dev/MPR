@@ -117,7 +117,7 @@ internal class MusicPlaybackResolver(
         family.isEmpty() -> saved
         else -> {
           val epoch = snapshot.audioCacheScope?.accountEpoch
-          val others = if (epoch == null) emptyList() else family.filter { it.key != song.key }.map {
+          val others = if (epoch == null) emptyList() else repo.favoriteGroups.routePeers(song, snapshot.accountRevision).map {
             repo.routeMemory.get(MusicPlaybackMemory.key(epoch, it))
           }
           saved.withPeers(others)
@@ -238,12 +238,18 @@ internal class MusicPlaybackResolver(
         current()
         // A hit must not renew a signed URL's absolute or monotonic lifetime.
         val media = selection.media as? MusicMedia
-        if (media != null && !media.allowsCaching) {
-          state.invalidate(selection.resolved)
-        } else if (remember && probe == null && selection.route.provider != MusicProvider.CACHE &&
-          selection.route.provider != MusicProvider.BILIBILI) {
-          if (selection.route.platform !in linked) state.remember(song, snapshot, selection.resolved, playback)
+        fun publishLinkState() {
+          if (media != null && !media.allowsCaching) {
+            state.invalidate(selection.resolved)
+          } else if (remember && probe == null && selection.route.provider != MusicProvider.CACHE &&
+            selection.route.provider != MusicProvider.BILIBILI && selection.route.platform !in linked) {
+            state.remember(song, snapshot, selection.resolved, playback)
+          }
         }
+        // 切歌可能发生在上一次 current() 之后。只在当前票据锁内提交内存状态。
+        if (ticket == null) publishLinkState()
+        else if (!repo.playbackRequests.ifCurrent(ticket) { publishLinkState() })
+          throw kotlinx.coroutines.CancellationException("superseded-generation")
         selection
       } catch (e: Throwable) {
         discard(selection.media)

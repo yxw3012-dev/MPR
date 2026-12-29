@@ -9,7 +9,8 @@ internal data class MusicResolutionSnapshot(
   val audioCacheScope: MusicAudioCacheScope? = null,
 )
 
-internal data class MusicLinkKey(val song: String, val revision: Long, val accountRevision: Long, val quality: String, val playback: Boolean)
+internal data class MusicLinkKey(val song: String, val revision: Long, val accountRevision: Long, val quality: String, val playback: Boolean,
+  val title: String = "", val artist: String = "", val album: String = "", val duration: Int = 0)
 
 /** Process-local only: no signed URL, cookie or credential is written to disk. */
 internal class MusicResolutionState(
@@ -43,7 +44,9 @@ internal class MusicResolutionState(
     try { block() } finally { synchronized(this@MusicResolutionState) { jobs -= job } }
   }
   private fun key(song: OnlineSong, snapshot: MusicResolutionSnapshot, playback: Boolean) =
-    MusicLinkKey(song.key, snapshot.revision, snapshot.accountRevision, snapshot.options.quality, playback)
+    // 临时链接依赖解析时的版本与时长证据。补全元数据后重新验证，保留原平台身份。
+    MusicLinkKey(song.key, snapshot.revision, snapshot.accountRevision, snapshot.options.quality, playback,
+      song.title, song.artist, song.album, song.duration)
 
   @Synchronized fun cached(song: OnlineSong, snapshot: MusicResolutionSnapshot, playback: Boolean = true, trace: MusicPlaybackTrace? = null): ResolvedMusic? {
     ensureCurrent(snapshot)

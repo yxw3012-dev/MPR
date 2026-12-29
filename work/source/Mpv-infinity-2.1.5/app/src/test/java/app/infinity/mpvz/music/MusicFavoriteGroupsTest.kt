@@ -153,6 +153,8 @@ class MusicFavoriteGroupsTest {
     val c=kg.copy(title="Azure",artist="A、B",duration=0)
     val group=build(a,b,c)
     assertEquals(3,group.family(c,5).size)
+    assertEquals(listOf(b),group.routePeers(a,5))
+    assertTrue(group.routePeers(c,5).isEmpty())
     assertTrue(group.family(c,6).isEmpty())
     assertTrue(group.linked(c,5).isEmpty())
     val snapshot=restored(listOf(row("tx","a",a.title,a.artist,202),row("wy","1",b.title,b.artist,201),
@@ -164,6 +166,65 @@ class MusicFavoriteGroupsTest {
     assertEquals(1,snapshot.filteredFavorites("天蓝 b").size)
     assertTrue(snapshot.filteredFavorites("not-found").isEmpty())
     assertEquals(2,restored(listOf(row("tx","a","Azure","A",200),row("wy","1","Azure","A",260))).favoriteTracks().size)
+  }
+
+  @Test fun routeHistoryRequiresTimingOnBothSides() {
+    val list = kg.copy(title="Sample",artist="A",duration=0)
+    val search = wy.copy(title="Sample",artist="A",duration=254)
+    val known = list.copy(duration=254)
+    val third = tx.copy(title="Sample",artist="A",duration=253)
+    val partial = build(list,search,third)
+    assertEquals(3,partial.family(list,5).size)
+    assertTrue(partial.routePeers(list,5).isEmpty())
+    assertEquals(listOf(third),partial.routePeers(search,5))
+    assertEquals(listOf(search),partial.routePeers(third,5))
+    assertTrue(partial.routePeers(known,5).isEmpty())
+    assertEquals(listOf(search),build(known,search).routePeers(known,5))
+    assertTrue(build(known,search).routePeers(known,6).isEmpty())
+    for (other in listOf(search.copy(artist="B"),search.copy(title="Sample (Cover)"),
+        search.copy(title="Sample (Live)"),search.copy(album="伴奏"),search.copy(duration=260))) {
+      assertTrue(build(known,other).routePeers(known,5).isEmpty())
+    }
+    assertEquals(MusicPlaybackMemory.key("a",list),MusicPlaybackMemory.key("a",known))
+    assertNotEquals(MusicPlaybackMemory.key("a",list),MusicPlaybackMemory.key("a",search))
+    assertNotEquals(MusicPlaybackMemory.key("a",list),MusicPlaybackMemory.key("b",list))
+  }
+
+  @Test fun temporaryLinkRequiresUnchangedRecordingEvidence() {
+    var now = 0L
+    val state = MusicResolutionState({ now }, { now })
+    val snapshot = state.snapshot({ MusicOptions() }, { emptyList() }, { 5L })
+    val song = kg.copy(title="Sample",artist="A",duration=254)
+    val value = ResolvedMusic(song,"https://example.invalid/sample","mock","128k",
+      expiresAtMillis=60000L)
+    val saved = state.remember(song,snapshot,value)
+    assertEquals(saved,state.cached(song,snapshot))
+    for (other in listOf(song.copy(duration=0),song.copy(artist="B"),song.copy(album="Live"),
+        song.copy(title="Sample (Cover)"),song.copy(platform="wy"))) {
+      assertNull(state.cached(other,snapshot))
+    }
+    assertNull(state.cached(song,snapshot,playback=false))
+    assertNull(state.cached(song,snapshot.copy(accountRevision=6)))
+    now = 45000L
+    assertNull(state.cached(song,snapshot))
+    val scope = MusicAudioCacheScope("a",1,"128k",false)
+    assertNotEquals(scope.fileKey(song.identity),scope.fileKey(wy.identity))
+    assertNotEquals(scope.fileKey(song.identity),scope.copy(accountEpoch="b").fileKey(song.identity))
+    assertNull(scope.copy(locked=true).fileKey(song.identity))
+    assertFalse(scope.allowsCapture(song,value.copy(song=wy)))
+  }
+
+  @Test fun cancelledOrFailedTicketCannotPublishToRetry() {
+    val requests = MusicPlaybackRequests()
+    val old = requests.select(kg.identity)
+    old.failed(MusicFailureKind.NETWORK,MusicLayer.PLAYER)
+    val retry = requests.select(kg.identity,manualRetry=true)
+    assertNull(retry.failure)
+    assertFalse(requests.ifCurrent(old) { fail("stale callback") })
+    requests.cancel(old)
+    assertTrue(requests.ifCurrent(retry) { retry.run.played=true })
+    requests.cancel(retry)
+    assertFalse(requests.ifCurrent(retry) { fail("cancelled callback") })
   }
 
   @Test fun partialEvidenceOnlyQualifiesForInteraction() {

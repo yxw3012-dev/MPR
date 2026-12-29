@@ -17,6 +17,12 @@ internal class MusicFavoriteGroups private constructor(
     return metadata[song.key]?.takeIf { song in it }.orEmpty()
   }
 
+  // 元数据可用于补全时长，但来源反馈只能在双方已有时长证据的组内共享。
+  fun routePeers(song: OnlineSong, accountRevision: Long): List<OnlineSong> {
+    if (song.duration <= 0) return emptyList()
+    return family(song, accountRevision).filter { it.key != song.key && it.duration > 0 }
+  }
+
   fun linked(song: OnlineSong, accountRevision: Long): Map<String, OnlineSong> {
     if (revision != accountRevision) return emptyMap()
     val group = members[song.key] ?: return emptyMap()
