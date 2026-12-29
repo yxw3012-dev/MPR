@@ -15,7 +15,7 @@ jobs:
     env:
       ANDROID_PROJECT: work/source/Mpv-infinity-2.1.5
       P165_NATIVE_REFERENCE: 46abbee5362e45000d8109e4d02a2059efbd4576
-      VERIFIED_SOURCE: 8df081530b9d11ef7ae4382c9f8f3299a38ad2bf
+      VERIFIED_SOURCE: f0e082d8a605adc2a3720bd8df57c694ecf3f491
       P166_BASE: 0890dbb39d0aac78bd562ef878b54dd5aaf971fd
 
     steps:
@@ -39,9 +39,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$VERIFIED_SOURCE"
+          test "$(git rev-parse HEAD^)" = "4cf12f17e178b94c69176dedc9d7c49f133bf6c4"
           test "$(git diff --name-only "$VERIFIED_SOURCE" HEAD)" = ".github/workflows/mpr-pr25-arm64.yml"
-          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA $VERIFIED_SOURCE"
+          git diff --exit-code 8df081530b9d11ef7ae4382c9f8f3299a38ad2bf "$VERIFIED_SOURCE" -- . ":(exclude)work/source/Mpv-infinity-2.1.5/app/src/test/java/app/infinity/mpvz/music/MusicFavoriteGroupsTest.kt"
           git merge-base --is-ancestor c7d0abca1f14b17e221bec824eea8af72055549b "$VERIFIED_SOURCE"
           echo "Testing recording fix $VERIFIED_SOURCE"
           PR24=b0ea6a286e2e39a85ffd264ec653ba92cdefbd6c
@@ -201,7 +201,7 @@ jobs:
         run: |
           set -euo pipefail
           args=("-PprebuiltNativeDir=$RUNNER_TEMP/mpr-native" -PndxParallelInstall=true -PtargetAbi=arm64-v8a -PprototypeUnsigned=true -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false -Pkotlin.compiler.execution.strategy=in-process --max-workers=2)
-          gradle -p "$ANDROID_PROJECT" :app:testStandardMediaSpaceUnitTest --tests app.infinity.mpvz.music.MusicFavoriteGroupsTest "${args[@]}"
+          gradle -p "$ANDROID_PROJECT" :app:testStandardMediaSpaceUnitTest --tests app.infinity.mpvz.music.MusicFavoriteGroupsTest "${args[@]}" || { grep -E "failure message|at app.infinity.mpvz.music.MusicFavoriteGroupsTest" "$ANDROID_PROJECT"/app/build/test-results/testStandardMediaSpaceUnitTest/TEST-*MusicFavoriteGroupsTest.xml | head -25; exit 1; }
           grep -h '<testsuite ' "$ANDROID_PROJECT"/app/build/test-results/testStandardMediaSpaceUnitTest/TEST-*MusicFavoriteGroupsTest.xml
           gradle -p "$ANDROID_PROJECT" :app:assembleStandardMediaSpace "${args[@]}"
           bt="$ANDROID_HOME/build-tools/36.0.0"
