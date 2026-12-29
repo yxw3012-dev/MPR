@@ -13,6 +13,9 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MusicFavoriteGroupsTest {
+  // JVM fixtures use ASCII IDs and do not depend on the Android Uri implementation.
+  private val OnlineSong.fixtureUri: String get() = "lxmusic://$platform/$id"
+
   private val tx = OnlineSong("tx","a","晴天","周杰伦","叶惠美",duration=269)
   private val wy = tx.copy(platform="wy",id="123",title=" 晴天 ",album="精选",duration=272)
   private val kg = tx.copy(platform="kg",id="hash",duration=270)
@@ -213,17 +216,17 @@ class MusicFavoriteGroupsTest {
     now = 45000L
     assertNull(state.cached(song,snapshot))
     val scope = MusicAudioCacheScope("a",1,"128k",false)
-    assertNotEquals(scope.fileKey(song.identity),scope.fileKey(wy.identity))
-    assertNotEquals(scope.fileKey(song.identity),scope.copy(accountEpoch="b").fileKey(song.identity))
-    assertNull(scope.copy(locked=true).fileKey(song.identity))
+    assertNotEquals(scope.fileKey(song.fixtureUri),scope.fileKey(wy.fixtureUri))
+    assertNotEquals(scope.fileKey(song.fixtureUri),scope.copy(accountEpoch="b").fileKey(song.fixtureUri))
+    assertNull(scope.copy(locked=true).fileKey(song.fixtureUri))
     assertFalse(scope.allowsCapture(song,value.copy(song=wy)))
   }
 
   @Test fun cancelledOrFailedTicketCannotPublishToRetry() {
     val requests = MusicPlaybackRequests()
-    val old = requests.select(kg.identity)
+    val old = requests.select(kg.fixtureUri)
     old.failed(MusicFailureKind.NETWORK,MusicLayer.PLAYER)
-    val retry = requests.select(kg.identity,manualRetry=true)
+    val retry = requests.select(kg.fixtureUri,manualRetry=true)
     assertNull(retry.failure)
     assertFalse(requests.ifCurrent(old) { fail("stale callback") })
     requests.cancel(old)
@@ -282,8 +285,8 @@ class MusicFavoriteGroupsTest {
   @Test fun publicationChecksBothTicketAndConfiguration() {
     val requests = MusicPlaybackRequests()
     val state = MusicResolutionState()
-    val first = requests.select(kg.identity)
-    val retry = requests.select(kg.identity,manualRetry=true)
+    val first = requests.select(kg.fixtureUri)
+    val retry = requests.select(kg.fixtureUri,manualRetry=true)
     var updates = 0
     assertFalse(requests.publishCurrent(first,state,0L) { updates++ })
     assertTrue(requests.publishCurrent(retry,state,0L) { updates++ })
@@ -303,15 +306,15 @@ class MusicFavoriteGroupsTest {
       fun cache() = MusicAudioCache(directory,{ 1000L }) { 4096L }
       val admission = MusicCacheAdmission()
       val writer = cache()
-      writer.capture(kg.identity,bytes.inputStream(),bytes.size.toLong(),admission).use { it.readBytes() }
+      writer.capture(kg.fixtureUri,bytes.inputStream(),bytes.size.toLong(),admission).use { it.readBytes() }
       admission.decide(true)
-      val file = requireNotNull(cache().find(kg.identity))
-      assertNull(cache().find(wy.identity))
+      val file = requireNotNull(cache().find(kg.fixtureUri))
+      assertNull(cache().find(wy.fixtureUri))
       val backend = object : MusicProxyBackend {
         override val requests = MusicPlaybackRequests()
-        override fun song(identity: String) = listOf(kg,wy).firstOrNull { it.identity == identity }
+        override fun song(identity: String) = listOf(kg,wy).firstOrNull { it.fixtureUri == identity }
         override suspend fun prepare(request: MusicProxyRequest): MusicProxyMedia {
-          val local = requireNotNull(cache().find(request.song.identity))
+          val local = requireNotNull(cache().find(request.song.fixtureUri))
           return MusicProxyMedia(MusicPlayingSource(request.trace,local=local))
         }
         override fun selected(request: MusicProxyRequest, source: MusicPlayingSource) = Unit
@@ -334,13 +337,13 @@ class MusicFavoriteGroupsTest {
           response.status.requestStatus
         }
       }
-      val list = backend.requests.select(kg.identity)
+      val list = backend.requests.select(kg.fixtureUri)
       assertEquals(200,get(list))
-      val search = backend.requests.select(wy.identity)
+      val search = backend.requests.select(wy.fixtureUri)
       assertEquals(410,get(list))
       backend.requests.cancel(search)
       file.writeBytes(bytes.copyOf(256))
-      assertNull(cache().find(kg.identity))
+      assertNull(cache().find(kg.fixtureUri))
       assertFalse(file.exists())
       assertTrue(validMusicDownload(downloads,512L))
       downloads.writeBytes(bytes.copyOf(256))
