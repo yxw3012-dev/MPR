@@ -8,19 +8,24 @@ MPR 是一个 Android 媒体播放器与媒体空间，基于 [Mpv-infinity](wor
 
 在线内容取决于用户配置的音源和服务可用性。本项目不提供音乐或视频内容。
 
-## 源码从哪看
+## 1.72 开发入口
 
-| 模块 | 目录 |
-| --- | --- |
-| Android 应用与播放宿主 | [Mpv-infinity-2.1.5](work/source/Mpv-infinity-2.1.5) |
-| MediaSpace 界面与资源 | [app/src/main](work/development/MediaSpace-Prototype/app/src/main) |
-| MediaSpace 与宿主的集成 | [integration-ui](work/development/MediaSpace-Prototype/integration-ui) |
+唯一正式工程为 [work/source/Mpv-infinity-2.1.5](work/source/Mpv-infinity-2.1.5)，界面集成见 [app/src/mediaSpace](work/source/Mpv-infinity-2.1.5/app/src/mediaSpace)。交付源码为 `8df0815`，`f0e082d` 仅修正 JVM 测试。原型目录保留作设计档案。P116 说明和旧分支专用工作流见 [历史资料](docs/archive)。
 
-## 开发与构建
+## 验证
 
-先看 [Android 构建说明](work/source/Mpv-infinity-2.1.5/APK_BUILD.md)。仓库的 `Android checks` 工作流负责编译和运行 JVM 单元测试。原生播放、手势以及系统兼容性仍需在 Android 设备上验证。
+保留[手动检查](.github/workflows/mpr-release-checks.yml)中的依赖校验、离线 JS 和 JVM 全套测试。启用 PR 与 main 自动触发前先确认预算。验收通过后才推进 main，发布标签对应已验证的源码，构建产物和签名材料独立保管。
 
-从源码构建需要 Android 工具链和相应依赖。自行构建时请使用自己的签名；个人签名密钥和私用安装包不作为公开交付物。
+在仓库根目录准备好工作流指定的 Gradle 9.6.0、Android SDK、NDK 和校验过的 AAR 后执行
+
+```sh
+node --test work/source/Mpv-infinity-2.1.5/app/src/test/js/*.test.*
+cd work/source/Mpv-infinity-2.1.5
+gradle --offline :app:testStandardMediaSpaceUnitTest -PprototypeUnsigned=true
+gradle --offline :app:assembleStandardMediaSpace -PtargetAbi=x86_64 -PprototypeUnsigned=true
+```
+
+模拟器验收前检查 AAR 和 APK 中 x86_64 的 MPV、QuickJS 与依赖库。缺失即停止。仅在隔离模拟器使用获准的测试签名安装，核对包名 `app.infinity.mpvz.figmapreview` 和原生库加载日志。验证冷启动、三个首页、设置、重启、本地合成 WAV 播放、搜索、收藏、删除及崩溃记录。普通 debug 不作为验收依据。
 
 ## 许可与致谢
 

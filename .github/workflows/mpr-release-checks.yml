@@ -25,7 +25,8 @@ jobs:
     # prospective merge. The release branch always re-tests the actual merge SHA.
     if: >-
       ${{ github.repository == 'yxw3012-dev/MPR' && github.event.repository.private &&
-          ((github.event_name != 'pull_request' &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'push' &&
             (github.ref == 'refs/heads/feat/mpr-playback-source-switches' ||
              github.ref == 'refs/heads/fix/mpr-audit-repair-ui-20261226')) ||
            (github.event_name == 'pull_request' &&
