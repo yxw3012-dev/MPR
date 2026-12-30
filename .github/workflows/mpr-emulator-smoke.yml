@@ -106,8 +106,30 @@ jobs:
           grep -Ei 'KVM.*installed and usable' "$log"
           timeout 20 adb start-server >> "$log" 2>&1
           adb devices -l > evidence/adb-devices.txt
-          avdmanager create avd -n mpr -k 'system-images;android-35;default;x86_64' -d pixel_6 <<< no >> "$log" 2>&1
-          emulator -list-avds >> "$log" 2>&1
+          export ANDROID_AVD_HOME="$(realpath "$RUNNER_TEMP")/mpr-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd_dir="$ANDROID_AVD_HOME/mpr.avd"
+          ini="$ANDROID_AVD_HOME/mpr.ini"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME descriptor=$ini config=$avd_dir/config.ini" >> "$log"
+          avdmanager create avd -n mpr -p "$avd_dir" -k 'system-images;android-35;default;x86_64' -d pixel_6 <<< no >> "$log" 2>&1
+          ls -la "$ANDROID_AVD_HOME" >> "$log" 2>&1
+          for file in "$ini" "$avd_dir/config.ini"; do
+            if [[ ! -s "$file" ]]; then
+              echo "Missing or empty AVD file: $file" >> "$log"
+              exit 1
+            fi
+            stat -c '%n (%s bytes)' "$file" >> "$log"
+          done
+          grep '^path=' "$ini" >> "$log" || true
+          if ! grep -Fxq "path=$avd_dir" "$ini"; then
+            echo "AVD descriptor does not point to $avd_dir" >> "$log"
+            exit 1
+          fi
+          emulator -list-avds 2>> "$log" | tee evidence/avds.txt >> "$log"
+          if ! grep -Fxq mpr evidence/avds.txt; then
+            echo "Emulator cannot resolve mpr under $ANDROID_AVD_HOME" >> "$log"
+            exit 1
+          fi
           nohup emulator -avd mpr -port 5554 -accel on -gpu swiftshader -memory 2048 -cores 2 \
             -no-window -no-audio -no-snapshot -no-boot-anim -camera-back none -camera-front none \
             -verbose </dev/null >> "$log" 2>&1 &
