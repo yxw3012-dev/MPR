@@ -64,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y autoconf automake libtool gettext gperf nasm meson ninja-build pkg-config python3-pil
+          sudo apt-get install -y autoconf automake libtool gettext autopoint gperf nasm meson ninja-build pkg-config python3-pil
           src="$RUNNER_TEMP/libass-android"
           git init -q "$src"
           pin=8b69f3cb7a645757a32b114e089262c528953edd
