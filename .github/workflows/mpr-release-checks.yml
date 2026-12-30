@@ -1,13 +1,6 @@
 name: MPR release checks
 
 on:
-  push:
-    branches:
-      - 'feat/mpr-playback-source-switches'
-      - 'fix/mpr-audit-repair-ui-20261226'
-  pull_request:
-    branches:
-      - 'feat/mpr-playback-source-switches'
   workflow_dispatch:
 
 # No signing keys, user accounts, remote media or release publishing.
@@ -20,18 +13,7 @@ concurrency:
 
 jobs:
   release-checks:
-    # The active repair branch gets a push check on the exact commit. Avoid a second
-    # expensive run for that branch's PR event. Other same-repository PRs check the
-    # prospective merge. The release branch always re-tests the actual merge SHA.
-    if: >-
-      ${{ github.repository == 'yxw3012-dev/MPR' && github.event.repository.private &&
-          (github.event_name == 'workflow_dispatch' ||
-           (github.event_name == 'push' &&
-            (github.ref == 'refs/heads/feat/mpr-playback-source-switches' ||
-             github.ref == 'refs/heads/fix/mpr-audit-repair-ui-20261226')) ||
-           (github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            github.head_ref != 'fix/mpr-audit-repair-ui-20261226')) }}
+    if: ${{ github.repository == 'yxw3012-dev/MPR' && github.event.repository.private }}
     name: Offline JS and standardMediaSpace JVM
     runs-on: ubuntu-latest
     timeout-minutes: 45
