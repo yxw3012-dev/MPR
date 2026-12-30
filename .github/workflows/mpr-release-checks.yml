@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   release-checks:
-    if: ${{ github.repository == 'yxw3012-dev/MPR' && github.event.repository.private }}
+    if: ${{ github.repository == 'yxw3012-dev/MPR' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     name: Offline JS and standardMediaSpace JVM
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -71,7 +71,7 @@ jobs:
           gradle-version: '9.6.0'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0'
 
@@ -88,12 +88,34 @@ jobs:
           7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab  libs/quickjs-kt-android-1.0.5-nuvio.aar
           CHECKSUMS
 
+      - name: Inspect x86_64 AARs for future emulator tests
+        working-directory: work/source/Mpv-infinity-2.1.5/app
+        run: |
+          python3 - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              for name in ("mpvlib.aar", "quickjs-kt-android-1.0.5-nuvio.aar"):
+                  with zipfile.ZipFile(Path("libs") / name) as aar:
+                      libs = [n for n in aar.namelist() if n.startswith("jni/x86_64/") and n.endswith(".so")]
+                      valid = []
+                      for lib in libs:
+                          with aar.open(lib) as f:
+                              header = f.read(20)
+                          if header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00":
+                              valid.append(Path(lib).name)
+                      result = ", ".join(sorted(valid)) if valid and len(valid) == len(libs) else "BLOCKED: missing or invalid x86_64 ELF"
+                      line = f"{name} x86_64 (static only): {result}"
+                      print(line)
+                      print("- " + line, file=out)
+          PY
+
       - name: Run standardMediaSpace JVM tests
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/mpr-jvm-only/app" "$RUNNER_TEMP/mpr-jvm-only/subtitle"
           gradle -p work/source/Mpv-infinity-2.1.5 :app:testStandardMediaSpaceUnitTest \
-            "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-jvm-only" -PtargetAbi=arm64-v8a \
+            -PprototypeUnsigned=true "-PprebuiltNativeDir=$RUNNER_TEMP/mpr-jvm-only" -PtargetAbi=arm64-v8a \
             -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false \
             -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
 
