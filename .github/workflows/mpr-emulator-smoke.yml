@@ -109,14 +109,81 @@ jobs:
           python3 .github/scripts/mpr-smoke.py inspect
 
       - name: Boot offline AVD and exercise the launcher
-        timeout-minutes: 9
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          echo no | avdmanager create avd -n mpr -k 'system-images;android-35;default;x86_64' -d pixel_6
-          emulator -avd mpr -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-audio -no-snapshot -no-boot-anim -camera-back none -camera-front none > "$RUNNER_TEMP/avd.log" 2>&1 &
-          trap 'adb emu kill || true' EXIT
-          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
+          log="$RUNNER_TEMP/avd.log"
+          : > "$log"
+          pid=
+          finish() {
+            rc=$?
+            trap - EXIT
+            set +e
+            {
+              echo "step exit=$rc"
+              timeout 6 adb devices -l
+              free -m
+              df -h "$HOME" "$RUNNER_TEMP"
+              if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+                ps -p "$pid" -o pid,stat,etime,rss,comm
+                timeout 5 adb shell getprop sys.boot_completed
+                timeout 5 adb emu kill || kill "$pid" 2>/dev/null
+              fi
+            } >> evidence/adb-devices.txt 2>&1
+            # Keep host emulator output only. Never publish credentials or guest logcat.
+            sed -E '/token|secret|password|authorization|private.key|cookie|jwt|bearer|api.key/Id' "$log" > evidence/avd.log
+            if (( rc != 0 )); then
+              tail -n 60 evidence/avd.log
+              tail -n 24 evidence/adb-devices.txt
+            fi
+            exit "$rc"
+          }
+          trap finish EXIT
+          {
+            emulator -version
+            adb version
+            free -m
+            df -h "$HOME" "$RUNNER_TEMP"
+            ls -l /dev/kvm
+            emulator -accel-check
+          } >> "$log" 2>&1
+          grep -Ei 'KVM.*installed and usable' "$log"
+          timeout 20 adb start-server >> "$log" 2>&1
+          adb devices -l > evidence/adb-devices.txt
+          avdmanager create avd -n mpr -k 'system-images;android-35;default;x86_64' -d pixel_6 <<< no >> "$log" 2>&1
+          emulator -list-avds >> "$log" 2>&1
+          emulator -avd mpr -port 5554 -accel on -gpu swiftshader -memory 2048 -cores 2 \
+            -no-window -no-audio -no-snapshot -no-boot-anim -camera-back none -camera-front none \
+            -verbose >> "$log" 2>&1 &
+          pid=$!
+          deadline=$((SECONDS + 420))
+          ready=0
+          while (( SECONDS < deadline )); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              status=0
+              wait "$pid" || status=$?
+              echo "Emulator exited before readiness (exit $status)" | tee -a "$log"
+              pid=
+              exit 1
+            fi
+            state=$(timeout 5 adb get-state 2>>"$log" || true)
+            boot=
+            if [[ "$state" == device ]]; then
+              boot=$(timeout 5 adb shell getprop sys.boot_completed 2>>"$log" | tr -d '\r' || true)
+              if [[ "$boot" == 1 ]] && timeout 8 adb shell pm path android 2>>"$log" | grep -q '^package:'; then
+                ready=1
+                break
+              fi
+            fi
+            echo "elapsed=${SECONDS}s adb=${state:-absent} boot=${boot:-pending}" >> evidence/adb-devices.txt
+            sleep 4
+          done
+          if (( !ready )); then
+            echo "Emulator still running but Android not ready after 420s" | tee -a "$log"
+            exit 124
+          fi
+          echo "Android ready after ${SECONDS}s" | tee -a evidence/adb-devices.txt
           adb shell input keyevent 82
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
