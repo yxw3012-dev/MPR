@@ -1,0 +1,134 @@
+name: MPR emulator smoke
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: mpr-emulator-main
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    if: github.repository == 'yxw3012-dev/MPR' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      PROJECT: work/source/Mpv-infinity-2.1.5
+      PKG: app.infinity.mpvz.figmapreview
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check KVM and prepare evidence
+        run: |
+          mkdir evidence
+          git rev-parse HEAD | tee evidence/commit.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          python3 -m py_compile .github/scripts/mpr-smoke.py
+          test -w /dev/kvm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.6.0'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0 ndk;27.3.13750724 cmake;3.22.1 platform-tools emulator system-images;android-35;default;x86_64'
+
+      - name: Fetch and verify pinned compilation dependencies
+        working-directory: work/source/Mpv-infinity-2.1.5/app
+        run: |
+          set -euo pipefail
+          mkdir -p libs
+          upstream=https://raw.githubusercontent.com/ZHINFINITY/Mpv-infinity/v2.1.5/app/libs
+          curl --fail --location --retry 3 "$upstream/mpvlib.aar" --output libs/mpvlib.aar
+          curl --fail --location --retry 3 "$upstream/quickjs-kt-android-1.0.5-nuvio.aar" --output libs/quickjs-kt-android-1.0.5-nuvio.aar
+          sha256sum --check <<'CHECKSUMS'
+          ec92e628586ebdc854bee571600ee43e8b41a89801dd539a6064bd4e74fbaa85  libs/mpvlib.aar
+          7bbafcaf3c94feac4a329c9861f5ffc1bf470841a28a34c3c305f801cb7948ab  libs/quickjs-kt-android-1.0.5-nuvio.aar
+          CHECKSUMS
+
+      - name: Build real x86_64 application and subtitle helpers
+        timeout-minutes: 22
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y autoconf automake libtool gettext gperf nasm meson ninja-build pkg-config python3-pil
+          src="$RUNNER_TEMP/libass-android"
+          git init -q "$src"
+          pin=8b69f3cb7a645757a32b114e089262c528953edd
+          git -C "$src" fetch --depth=1 https://github.com/peerless2012/libass-android.git "$pin"
+          git -C "$src" checkout --detach "$pin"
+          git -C "$src" remote add origin https://github.com/peerless2012/libass-android.git
+          git -C "$src" submodule update --init --recursive --jobs 3
+          dep="$src/lib_ass/src/main/cpp/libass-cmake"
+          test "$(git -C "$dep" rev-parse HEAD)" = bb90da1a1b13ed455d13a3d9d72c7ea9c177b34d
+          test -f "$dep/CMakeLists.txt"
+          git -C "$src" submodule status --recursive > evidence/submodules.txt
+          if grep -Eq '^[-+U]' evidence/submodules.txt; then exit 1; fi
+          export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          for module in app subtitle-libass; do
+            build="$RUNNER_TEMP/build-$module"
+            dest="$RUNNER_TEMP/native/${module%-libass}/x86_64"
+            mkdir -p "$dest"
+            cmake -G Ninja -S "$PROJECT/$module/src/main/cpp" -B "$build" \
+              -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release \
+              -DLIBASS_ANDROID_DIR="$src" -DANDROID_STL=c++_static
+            cmake --build "$build" --parallel 2
+            cp "$build"/*.so "$dest/"
+          done
+
+      - name: Assemble standardMediaSpace with disposable debug key
+        timeout-minutes: 22
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/emulator.jks"
+          keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Android Debug,O=Android,C=US"
+          gradle -p "$PROJECT" :app:assembleStandardMediaSpace -PtargetAbi=x86_64 \
+            "-PprototypeSigningStoreFile=$key" "-PprebuiltNativeDir=$RUNNER_TEMP/native" \
+            -Pkotlin.compiler.execution.strategy=in-process --no-daemon --max-workers=2
+          mapfile -t files < <(find "$PROJECT/app/build/outputs/apk" -name '*.apk')
+          test "${#files[@]}" = 1
+          cp "${files[0]}" "$RUNNER_TEMP/test.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$RUNNER_TEMP/test.apk"
+          python3 .github/scripts/mpr-smoke.py inspect
+
+      - name: Boot offline AVD and exercise the launcher
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          echo no | avdmanager create avd -n mpr -k 'system-images;android-35;default;x86_64' -d pixel_6
+          emulator -avd mpr -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-audio -no-snapshot -no-boot-anim -camera-back none -camera-front none > "$RUNNER_TEMP/avd.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb install -g "$RUNNER_TEMP/test.apk"
+          /usr/bin/python3 .github/scripts/mpr-smoke.py navigate
+          cat evidence/steps.txt evidence/health.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mpr-emulator-evidence
+          path: evidence/
+          retention-days: 3
