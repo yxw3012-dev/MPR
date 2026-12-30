@@ -63,31 +63,91 @@ def screen(label):
         return im.size
 
 
-def view(label, pattern, target):
-    time.sleep(1.4)
-    for _ in range(4):
-        focus = next((s for s in shell("dumpsys", "window", "windows").splitlines() if "mCurrentFocus=" in s), "")
-        xml = "/data/local/tmp/mpr.xml"
-        shell("rm", "-f", xml)
-        shell("uiautomator", "dump", xml)
-        if shell("test -s " + xml + " && echo OK || echo missing") == "OK":
-            tree = ET.fromstring(shell("cat", xml))
-            for n in tree.iter("node"):
-                text = n.get("text", "") + " " + n.get("content-desc", "")
-                if n.get("package") != pkg or not re.search(pattern, text, re.I):
+def foreground(report):
+    # Store component names only, never intent extras, window titles or full dumps.
+    found = {}
+    for command, keys in [(("activity", "activities"), ("topResumedActivity", "mResumedActivity", "ResumedActivity")),
+                          (("window",), ("mCurrentFocus",))]:
+        try:
+            lines = shell("dumpsys", *command).splitlines()
+        except (subprocess.SubprocessError, UnicodeError) as exc:
+            report.append(command[0] + ": " + type(exc).__name__)
+            continue
+        for key in keys:
+            for line in lines:
+                if not re.match(r"^\s*" + key + r"\s*[:=]", line, re.I):
                     continue
-                x, y, r, b = map(int, re.findall(r"-?\d+", n.get("bounds")))
-                if pkg in focus and target in focus and x < r and y < b:
-                    w, h = screen(label)
-                    assert 0 <= x < r <= w and 0 <= y < b <= h
-                    assert shell("pidof", pkg) == pid
-                    with (evidence / "steps.txt").open("a") as log:
-                        print(label, focus.strip(), pid, file=log)
-                    print(label, "OK", flush=True)
-                    return (x+r)//2, (y+b)//2, w, h
-        time.sleep(1)
-    screen("failed-" + label)
-    raise AssertionError(label + " not visible in " + focus)
+                match = re.search(r"\b([\w.]+)/([.\w$]+)", line)
+                if match:
+                    package, cls = match.groups()
+                    found[key] = package + "/" + (package + cls if cls.startswith(".") else cls)
+                    break
+            report.append(key + "=" + found.get(key, "unavailable"))
+    return next(iter(found.values()), ""), found.get("mCurrentFocus")
+
+
+def view(label, pattern, target):
+    expected = pkg + "/" + target
+    xml = "/data/local/tmp/mpr.xml"
+    time.sleep(1.4)
+    try:
+        for attempt in range(1, 5):
+            name = f"{label}-{attempt}"
+            report = ["expected=" + expected]
+            snapshot = ET.Element("hierarchy")
+            reason = "missing UI dump"
+            try:
+                focus, window = foreground(report)
+                shell("rm", "-f", xml)
+                shell("uiautomator", "dump", xml)
+                if shell("test -s " + xml + " && echo OK || echo missing") == "OK":
+                    tree = ET.fromstring(shell("cat", xml))
+                    matches = []
+                    for n in tree.iter("node"):
+                        if n.get("package") != pkg:
+                            continue
+                        text = n.get("text", "") + " " + n.get("content-desc", "")
+                        hit = re.search(pattern, text, re.I)
+                        bounds = n.get("bounds", "")
+                        # Preserve geometry and the matched test marker only.
+                        ET.SubElement(snapshot, "node", package=pkg, bounds=bounds,
+                                      clickable=n.get("clickable", ""), marker=hit[0] if hit else "")
+                        coords = list(map(int, re.findall(r"-?\d+", bounds)))
+                        if hit and len(coords) == 4:
+                            matches.append(coords)
+                    report.append(f"UI matches={len(matches)}")
+                    if not focus:
+                        reason = "foreground component unavailable"
+                    elif focus != expected or (window and window != expected):
+                        reason = "foreground component mismatch"
+                    elif not matches:
+                        reason = "expected UI marker missing"
+                    else:
+                        w, h = screen(label)
+                        reason = "no matching node within screen bounds"
+                        for x, y, r, b in matches:
+                            if not (0 <= x < r <= w and 0 <= y < b <= h):
+                                continue
+                            assert shell("pidof", pkg) == pid, "process changed"
+                            with (evidence / "steps.txt").open("a") as log:
+                                print(label, focus, pid, file=log)
+                            reason = "OK"
+                            print(label, reason, flush=True)
+                            return (x+r)//2, (y+b)//2, w, h
+            except Exception as exc:
+                reason = type(exc).__name__ + (": " + str(exc) if isinstance(exc, AssertionError) else "")
+                raise
+            finally:
+                ET.ElementTree(snapshot).write(evidence / (name + ".xml"), encoding="utf-8")
+                (evidence / (name + ".txt")).write_text("\n".join(report + [reason]))
+            time.sleep(1)
+        raise AssertionError(label + ": " + reason)
+    except Exception:
+        try:
+            screen("failed-" + label)
+        except Exception as exc:
+            print("Failure screenshot check:", type(exc).__name__, flush=True)
+        raise
 
 
 def navigate():
@@ -112,7 +172,7 @@ def navigate():
         for label, pattern in [("04-menu", "菜单"), ("05-choice", "设置")]:
             x, y, _, _ = view(label, pattern, activity)
             shell("input", "tap", x, y)
-        view("06-settings", r"\bSETTINGS\b", "MainActivity")
+        view("06-settings", r"\bSETTINGS\b", "app.infinity.mpvz.MainActivity")
         time.sleep(2)
         assert shell("pidof", pkg) == pid
     finally:
