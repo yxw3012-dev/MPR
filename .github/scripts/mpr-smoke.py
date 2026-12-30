@@ -86,6 +86,70 @@ def foreground(report):
     return next(iter(found.values()), ""), found.get("mCurrentFocus")
 
 
+def events():
+    # Preserve timestamp, process and PID without intent extras, URLs or input data.
+    data = adb("logcat", "-b", "events", "-b", "system", "-d", "-v", "epoch",
+               "am_anr:I", "am_crash:I", "ActivityManager:E", "*:S")
+    records = []
+    with (evidence / "system-events.txt").open("a") as out:
+        print("sample", time.time(), file=out)
+        for line in data.splitlines():
+            hit = re.search(r"\b(am_anr|am_crash)\s*:\s*\[\d+,\s*(\d+),\s*([\w.:]+)", line)
+            fallback = re.search(r"\bANR in ([\w.:]+)", line)
+            if hit:
+                record = hit.groups()
+            elif fallback:
+                record = ("ANR", "-", fallback[1])
+            else:
+                continue
+            records.append(record)
+            print(line.split()[0], *record, file=out)
+    return records
+
+
+def desktop():
+    launcher = "com.android.launcher3"
+    shell("input", "keyevent", "KEYCODE_HOME")
+    recovered = False
+    stable = 0
+    for attempt in range(1, 9):
+        time.sleep(3)
+        report = []
+        focus, window = foreground(report)
+        records = events()
+        current = shell("pidof " + launcher + " || true")
+        path = "/data/local/tmp/desktop.xml"
+        shell("rm", "-f", path)
+        nodes = []
+        try:
+            shell("uiautomator", "dump", path)
+            tree = ET.fromstring(shell("cat", path))
+            nodes = list(tree.iter("node"))
+        except (ET.ParseError, subprocess.SubprocessError) as exc:
+            report.append(type(exc).__name__)
+        readable = any(n.get("package") == launcher and
+                       (n.get("text") or n.get("content-desc") or n.get("resource-id")) for n in nodes)
+        dialog = any(n.get("resource-id", "").startswith("android:id/aerr_") for n in nodes)
+        report.append(f"nodes={len(nodes)} launcher={readable} system_dialog={dialog}")
+        (evidence / f"desktop-{attempt}.txt").write_text("\n".join(report))
+        if current.isdigit() and ("am_anr", current, launcher) in records:
+            screen("launcher-anr")
+            assert not recovered, "Repeated launcher ANR"
+            recovered = True
+            stable = 0
+            shell("am", "force-stop", launcher)
+            shell("input", "keyevent", "KEYCODE_HOME")
+            continue
+        ok = (readable and not dialog and focus.startswith(launcher + "/")
+              and (not window or window.startswith(launcher + "/")))
+        stable = stable + 1 if ok else 0
+        if stable >= 2:
+            screen("desktop-ready")
+            return
+    screen("desktop-failed")
+    raise AssertionError("No stable readable launcher hierarchy before MPR installation")
+
+
 def view(label, pattern, target):
     expected = pkg + "/" + target
     xml = "/data/local/tmp/mpr.xml"
@@ -102,6 +166,7 @@ def view(label, pattern, target):
                 shell("uiautomator", "dump", xml)
                 if shell("test -s " + xml + " && echo OK || echo missing") == "OK":
                     tree = ET.fromstring(shell("cat", xml))
+                    report.append(f"total XML nodes={len(list(tree.iter('node')))}")
                     matches = []
                     for n in tree.iter("node"):
                         if n.get("package") != pkg:
@@ -157,6 +222,8 @@ def navigate():
                      "-c", "android.intent.category.LAUNCHER", pkg)
     assert component in resolved, resolved
     shell("am", "force-stop", pkg)
+    before = events()
+    assert not any(name.split(":")[0] == pkg for _, _, name in before), "MPR error before launch"
     adb("logcat", "-c")
     try:
         result = shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
@@ -182,8 +249,10 @@ def navigate():
                   or (globals().get("pid") and re.search(r"\(\s*" + pid + r"\)", line)
                       and re.search(r"FATAL EXCEPTION|UnsatisfiedLinkError|dlopen failed|Fatal signal", line))]
         (evidence / "health.txt").write_text("Crash/ANR/native error matches: " + str(len(issues)))
+        recorded = events()
+        assert not any(name.split(":")[0] == pkg for _, _, name in recorded), "MPR ANR/crash"
         assert not issues, "Crash, ANR or native load error detected"
 
 
 if __name__ == "__main__":
-    {"inspect": inspect, "navigate": navigate}[sys.argv[1]]()
+    {"events": events, "desktop": desktop, "inspect": inspect, "navigate": navigate}[sys.argv[1]]()
