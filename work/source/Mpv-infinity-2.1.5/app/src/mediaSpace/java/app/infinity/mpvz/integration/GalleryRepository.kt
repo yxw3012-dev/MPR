@@ -126,10 +126,8 @@ class GalleryRepository private constructor(private val app:Context):GalleryBack
     images.get(key)?.let{return@withPermit it}
     try{
       val uri=Uri.parse(media.uri)
-      val bitmap=if(Build.VERSION.SDK_INT>=29&&side<=512)runCatching{app.contentResolver.loadThumbnail(uri,Size(side,side),null)}.getOrNull()else null
-      val result=bitmap?:if(media.video)MediaMetadataRetriever().use{r->r.setDataSource(app,uri)
-        if(Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,side,side)else r.frameAtTime
-      }else if(Build.VERSION.SDK_INT>=28)ImageDecoder.decodeBitmap(ImageDecoder.createSource(app.contentResolver,uri)){decoder,info,_->
+      val bitmap=if(!media.video&&Build.VERSION.SDK_INT>=29&&side<=512)runCatching{app.contentResolver.loadThumbnail(uri,Size(side,side),null)}.getOrNull()else null
+      val result=bitmap?:if(media.video)loadGalleryVideoCover(app,uri,side)else if(Build.VERSION.SDK_INT>=28)ImageDecoder.decodeBitmap(ImageDecoder.createSource(app.contentResolver,uri)){decoder,info,_->
         val scale=(side.toFloat()/maxOf(info.size.width,info.size.height)).coerceAtMost(1f)
         decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1));decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
       }else{
